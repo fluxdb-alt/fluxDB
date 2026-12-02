@@ -76,8 +76,17 @@ impl NavicatMain {
         // 打开弹框时把设置里的备份目录填入输入框（默认值，用户可更换）。
         self.backup_target_dir_input
             .update(cx, |input, cx| input.set_value(target_dir.clone(), window, cx));
+        let connection_folder = self
+            .controller
+            .state()
+            .connections
+            .iter()
+            .find(|connection| connection.config.id == connection_id)
+            .map(|connection| backup_connection_folder(&connection.config))
+            .unwrap_or_else(|| format!("connection-{}", connection_id.0));
         self.pending_backup_modal = Some(BackupForm {
             connection_id,
+            connection_folder,
             database_kind: self.controller.connection_configs().iter().find(|c| c.id == connection_id).map(|c| c.kind).unwrap_or(DatabaseKind::MySql),
             selected_tables: all_tables.intersection(&preselected).cloned().collect(),
             scope_all,
@@ -531,7 +540,71 @@ impl NavicatMain {
     }
 }
 
-/// 计算最终备份文件名：配合「使用指定的文件名」门控；否则用默认 `库名_时间戳.sql`（保持旧行为）。
+/// 备份一级目录：优先用连接名（用户侧栏里看到的标签，SSH 隧道下也只有它能区分
+/// 开发/生产），为空或全非法时依次回退主机端口、SQLite 文件名、连接 id。
+fn backup_connection_folder(config: &ConnectionConfig) -> String {
+    let name = sanitize_backup_dir_segment(config.name.trim());
+    if !name.is_empty() {
+        return name;
+    }
+    match &config.endpoint {
+        Endpoint::Tcp { host, port, .. } => {
+            let fallback = sanitize_backup_dir_segment(&format!("{host}_{port}"));
+            if !fallback.is_empty() {
+                return fallback;
+            }
+        }
+        Endpoint::SqliteFile { path, .. } => {
+            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                let fallback = sanitize_backup_dir_segment(stem);
+                if !fallback.is_empty() {
+                    return fallback;
+                }
+            }
+        }
+        Endpoint::Uri { .. } => {}
+    }
+    format!("connection-{}", config.id.0)
+}
+
+/// 目录片段保留 Unicode（中文连接名不能被抹掉），只替换三平台都不合法的字符，
+/// 并处理 Windows 的尾随空格/点、保留设备名和超长目录名。
+fn sanitize_backup_dir_segment(value: &str) -> String {
+    let mut segment: String = value
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    segment = segment.trim_matches([' ', '.']).to_string();
+    if segment.chars().count() > 64 {
+        segment = segment.chars().take(64).collect();
+        segment = segment.trim_matches([' ', '.']).to_string();
+    }
+    // 全是非法字符时只剩替换出来的下划线，视同空名，让调用方走兜底。
+    if segment.trim_matches('_').is_empty() {
+        return String::new();
+    }
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED
+        .iter()
+        .any(|reserved| segment.eq_ignore_ascii_case(reserved))
+    {
+        segment.insert(0, '_');
+    }
+    segment
+}
+
+/// 计算最终备份文件名：配合「使用指定的文件名」门控；否则用默认 `时间戳.sql`。
+/// 库名已由所在目录标识，默认名不再重复，避免长库名把文件名撑长。
 fn resolve_backup_file_name(form: &BackupForm) -> String {
     let format = match form.database_kind {
         DatabaseKind::Sqlite => fluxdb_app::BackupFormat::SqliteBinary,
@@ -539,17 +612,15 @@ fn resolve_backup_file_name(form: &BackupForm) -> String {
         _ => fluxdb_app::BackupFormat::Sql,
     };
     let default = {
-        let name = form.database.clone().unwrap_or_default();
-        let name = safe_data_export_filename_segment(&name);
-        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-        format!("{name}_{timestamp}.{}", format.extension())
+        let timestamp = chrono::Local::now().format("%Y%m%d-%H%M");
+        format!("{timestamp}.{}", format.extension())
     };
     let raw = form.file_name.trim();
     if raw.is_empty() {
         return fluxdb_app::normalize_backup_file_name(default, format);
     }
     // 模板占位替换：{timestamp} / {database}
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let timestamp = chrono::Local::now().format("%Y%m%d-%H%M");
     let db = safe_data_export_filename_segment(&form.database.clone().unwrap_or_default());
     let mut resolved = raw
         .replace("{timestamp}", &timestamp.to_string())
@@ -575,10 +646,11 @@ fn backup_output_path(form: &BackupForm) -> PathBuf {
         .trim_end_matches('/')
         .trim_end_matches('\\')
         .to_string();
-    // 按库建子文件夹：每个库的备份落在 {backup_dir}/{db 安全名}/{文件名}.sql，
-    // 供备份菜单按库扫描对应文件夹反推历史（不落 sqlite）。
+    // 按「连接/库」分层：{backup_dir}/{连接目录}/{库安全名}/{文件名}.sql，
+    // 避免不同连接下的同名库备份混在同一目录；旧目录不迁移，历史记录存绝对路径。
     let db_safe = safe_data_export_filename_segment(&form.database.clone().unwrap_or_default());
     PathBuf::from(base)
+        .join(&form.connection_folder)
         .join(db_safe)
         .join(resolve_backup_file_name(form))
 }
@@ -620,4 +692,101 @@ fn backup_progress_on_ui(
             cx.notify();
         });
     });
+}
+
+#[cfg(test)]
+mod database_backup_path_tests {
+    use super::*;
+
+    fn test_config(name: &str) -> ConnectionConfig {
+        ConnectionConfig {
+            id: ConnectionId(7),
+            name: name.to_string(),
+            kind: DatabaseKind::MySql,
+            endpoint: Endpoint::Tcp {
+                host: "127.0.0.1".to_string(),
+                port: 3306,
+                database: None,
+            },
+            options: BTreeMap::new(),
+            redis_profile: None,
+            mysql_profile: None,
+            postgres_profile: None,
+            dameng_profile: None,
+            sqlserver_profile: None,
+            mongo_profile: None,
+            oracle_profile: None,
+        }
+    }
+
+    fn test_form(connection_folder: &str, file_name: &str) -> BackupForm {
+        BackupForm {
+            database_kind: DatabaseKind::MySql,
+            connection_id: ConnectionId(7),
+            connection_folder: connection_folder.to_string(),
+            database: Some("shop".to_string()),
+            mode: BackupMode::Auto,
+            target_dir: "/tmp/backup".to_string(),
+            tab: BackupTab::General,
+            file_name: file_name.to_string(),
+            selected_tables: BTreeSet::new(),
+            scope_all: true,
+            all_table_names: BTreeSet::new(),
+            all_view_names: BTreeSet::new(),
+            object_search: String::new(),
+            include_views: true,
+            lock_tables: false,
+            single_transaction: true,
+            include_routines: true,
+            include_schema: true,
+            include_data: true,
+            note: String::new(),
+            pg_include_owner: false,
+            pg_include_acl: false,
+        }
+    }
+
+    #[test]
+    fn connection_folder_keeps_unicode_and_sanitizes_illegal_chars() {
+        assert_eq!(backup_connection_folder(&test_config("生产 环境")), "生产 环境");
+        assert_eq!(
+            backup_connection_folder(&test_config("a/b:c*?")),
+            "a_b_c__"
+        );
+        assert_eq!(backup_connection_folder(&test_config(" .名称. ")), "名称");
+        assert_eq!(backup_connection_folder(&test_config("con")), "_con");
+    }
+
+    #[test]
+    fn connection_folder_falls_back_to_host_port_when_name_is_empty() {
+        assert_eq!(
+            backup_connection_folder(&test_config(" / ")),
+            "127.0.0.1_3306"
+        );
+    }
+
+    #[test]
+    fn output_path_is_layered_by_connection_then_database() {
+        let form = test_form("生产环境", "manual");
+        assert_eq!(
+            backup_output_path(&form),
+            PathBuf::from("/tmp/backup/生产环境/shop/manual.sql")
+        );
+    }
+
+    #[test]
+    fn same_database_under_different_connections_does_not_collide() {
+        assert_ne!(
+            backup_output_path(&test_form("开发环境", "")),
+            backup_output_path(&test_form("生产环境", ""))
+        );
+    }
+
+    #[test]
+    fn default_file_name_is_minute_timestamp_without_database_prefix() {
+        let name = resolve_backup_file_name(&test_form("开发环境", ""));
+        assert_eq!(name.len(), "20261202-1015.sql".len());
+        assert!(name.ends_with(".sql"));
+        assert!(!name.contains("shop"));
+    }
 }

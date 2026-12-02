@@ -1503,12 +1503,23 @@ impl NavicatMain {
         let input = modal.source_input.clone();
         #[cfg(target_os = "macos")]
         {
-            // 起始目录优先级：设置的备份目录 > 当前已填文件所在目录。
-            // 仅 macOS 的原生选择面板支持指定起始目录；其他平台走下面的 gpui 选择框。
+            // 起始目录优先级：当前连接在备份目录下的子文件夹（存在时）> 设置的备份目录
+            // > 当前已填文件所在目录。仅 macOS 的原生选择面板支持指定起始目录。
             let source_value = modal.source_input.read(cx).value().to_string();
             let backup_dir = self.controller.state().settings.backup_dir.trim().to_string();
+            let connection_folder = modal
+                .connection
+                .read(cx)
+                .selected_index(cx)
+                .and_then(|position| modal.candidates.get(position.row))
+                .map(backup_connection_folder);
             let start_dir = if !backup_dir.is_empty() {
-                backup_dir
+                connection_folder
+                    .as_deref()
+                    .map(|folder| Path::new(&backup_dir).join(folder))
+                    .filter(|dir| dir.is_dir())
+                    .map(|dir| dir.to_string_lossy().into_owned())
+                    .unwrap_or(backup_dir)
             } else {
                 Path::new(&source_value)
                     .parent()

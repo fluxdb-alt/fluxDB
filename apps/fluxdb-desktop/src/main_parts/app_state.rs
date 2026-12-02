@@ -858,11 +858,13 @@ impl RestoreTab {
 struct BackupForm {
     database_kind: DatabaseKind,
     connection_id: ConnectionId,
+    /// 备份一级目录：打开弹框时由连接配置算好，避免路径构造时再查 controller。
+    connection_folder: String,
     database: Option<String>,
     mode: BackupMode,
     target_dir: String,
     tab: BackupTab,
-    /// 常规：文件名/模板；留空用默认（库名_时间戳.sql）。
+    /// 常规：文件名/模板；留空用默认（时间戳.sql，库名已由所在目录标识）。
     file_name: String,
     /// 对象选择：已勾选的表名集合（`scope_all` 为 false 时生效）。
     selected_tables: BTreeSet<String>,
