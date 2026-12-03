@@ -100,6 +100,20 @@ MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖�
 
 ## 最近更新
 
+### v0.1.21
+
+- **Oracle 11g 支持**：内置驱动补丁补齐 11g 协议、O5LOGON 认证、TTC 与 CLR 处理；11g 分页使用 `ROWNUM`，12.1 / 11g 缺少 `INHERITED` 时推断角色继承。真库用例覆盖 11g、12c、19c 与 23ai。
+- **表概览**：双击 Tables 分组查看当前库 / schema 的表名、注释、数据量、占用空间与修改时间，支持按表名和注释搜索，双击行打开数据页。
+- **编辑与查询管理**：数据页新增可选的「编辑即提交」开关，编辑落定后无需确认；保存查询支持侧边栏右键重命名与删除。
+- **备份目录按连接拆分**：备份存放于 `{备份目录}/{连接}/{库}/{文件}`，默认文件名改为分钟级时间戳，恢复时优先打开当前连接的备份目录。
+- **MCP**：本地 HTTP 端口可配置（默认 47821），`connections_list` 返回 `database_kind` 以便选择 SQL 方言。
+- **修复**：MySQL JSON / SET / GEOMETRY 在查询结果中不再显示为 NULL；SQLite 结构视图显示生成列与表达式；编辑器长行可横向滚动到末尾且 CJK 列宽一致；MySQL 5.7 查看索引不再报 1054，8.0 以下隐藏用户与权限入口。
+
+[完整更新说明](./release-notes/v0.1.21/zh-CN.md) · [历史版本](https://github.com/fluxdb-alt/fluxDB/releases)
+
+<details>
+<summary>更早的版本</summary>
+
 ### v0.1.20
 
 - **结构同步与数据同步**：新增同步编排、分块预览与流式执行，支持跨类型建表与类型映射；结构同步覆盖 CHECK 约束、外键引用动作、索引类型 / predicate 与生成列，SQLite 支持原生索引建删。任务中心记录同步任务，向导在预览或执行前必须显式选择表。
@@ -109,10 +123,7 @@ MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖�
 - **同步完成状态与界面打磨**：新增成功 / 部分失败 / 已取消状态条与表数、行数统计；统一跟随主题的数据库品牌图标底板；结构对比增加加载态；库即 Schema 的数据库隐藏 Schema 字段。
 - **修复**：SQL Server 展开对象树报 207、MySQL 9.x `mysqldump` 拒绝 `--connect-timeout`、编辑连接无法关闭只读、MySQL 侧边栏表体积显示旧值；Redis 键类型随值内容变化、JSON 查看态长值被截断、服务端无 RedisJSON 时选 JSON 创建被静默存成 string。
 
-[完整更新说明](./release-notes/v0.1.20/zh-CN.md) · [历史版本](https://github.com/fluxdb-alt/fluxDB/releases)
-
-<details>
-<summary>更早的版本</summary>
+[完整更新说明](./release-notes/v0.1.20/zh-CN.md)
 
 ### v0.1.19
 
