@@ -100,6 +100,20 @@ After installation, choose "Add connection", select a database type, enter the c
 
 ## Latest changes
 
+### v0.1.21
+
+- **Oracle 11g support**: the bundled driver patch adds the 11g protocol, O5LOGON authentication, TTC and CLR handling. 11g pagination uses `ROWNUM`, and role inheritance on 12.1 / 11g is inferred when `INHERITED` is unavailable. Live tests cover 11g, 12c, 19c and 23ai.
+- **Table overview**: double-click a Tables group to list the current database / schema with comment, row count, size and modified time; search by name or comment and double-click a row to open its data page.
+- **Faster data editing and query management**: an optional edit-to-commit toggle applies changes without a confirmation dialog, and saved queries can be renamed or deleted from the sidebar context menu.
+- **Per-connection backup folders**: backups are stored under `{backup_dir}/{connection}/{database}/{file}` with shorter minute-level file names, and restore starts in the current connection's folder.
+- **MCP**: the local HTTP port is configurable (default 47821), and `connections_list` reports `database_kind` for dialect selection.
+- **Fixes**: MySQL JSON / SET / GEOMETRY values no longer appear as NULL in query results; the SQLite structure view shows generated columns and expressions; editor long lines scroll to the end with consistent CJK width; MySQL 5.7 index viewing no longer fails with error 1054 and users/privileges are hidden below 8.0.
+
+[Full release notes](./release-notes/v0.1.21/en.md) · [All releases](https://github.com/fluxdb-alt/fluxDB/releases)
+
+<details>
+<summary>Older releases</summary>
+
 ### v0.1.20
 
 - **Structure and data sync**: sync orchestration with chunked previews and streaming execution, cross-dialect table creation and type mapping. Structure sync covers CHECK constraints, foreign-key actions, index types / predicates and generated columns; SQLite can create and drop native indexes. The task center records sync jobs, and the wizard requires an explicit table selection before preview or execution.
@@ -109,10 +123,7 @@ After installation, choose "Add connection", select a database type, enter the c
 - **Sync completion and UI polish**: dedicated success / partial-failure / cancelled status bars with table and row totals; unified theme-aware database brand tiles; a loading state for structure comparison; the Schema field is hidden for databases where the database is the schema.
 - **Fixes**: SQL Server object-tree error 207, MySQL 9.x `mysqldump` rejecting `--connect-timeout`, read-only connections that could not be disabled when edited, stale MySQL table sizes in the sidebar, and Redis JSON display issues (key types changing with value content, long values cut off in the read-only view, and JSON keys silently stored as strings when the RedisJSON module is missing).
 
-[Full release notes](./release-notes/v0.1.20/en.md) · [All releases](https://github.com/fluxdb-alt/fluxDB/releases)
-
-<details>
-<summary>Older releases</summary>
+[Full release notes](./release-notes/v0.1.20/en.md)
 
 ### v0.1.19
 
