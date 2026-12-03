@@ -220,6 +220,18 @@ fn oracle_begin_read_only(connection: &OracleConnection) -> fluxdb_core::Result<
     Ok(())
 }
 
+/// 服务端是否 12c 之前（11g）。11g 缺少若干 12c 才有的目录列与分页语法。
+fn oracle_is_legacy(connection: &OracleConnection) -> bool {
+    connection.version().is_ok_and(|version| version.0 < 12)
+}
+
+/// 权限视图是否缺少 `INHERITED` 列。该列从 12.2 才有，12.1 与 11g 都没有。
+fn oracle_lacks_inherited_privileges(connection: &OracleConnection) -> bool {
+    connection
+        .version()
+        .is_ok_and(|version| version.0 < 12 || (version.0 == 12 && version.1 < 2))
+}
+
 /// 决定会话要切换到的 schema：请求级优先，回退连接档案默认值。
 ///
 /// 返回空串表示两者都没有，此时不发 `ALTER SESSION`，未限定名落到登录用户自己的 schema。

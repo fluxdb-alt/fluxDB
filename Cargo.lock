@@ -5472,7 +5472,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_with",
- "sha1",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "socket2",
  "stringprep",
@@ -6339,18 +6339,18 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 [[package]]
 name = "oracledb"
 version = "26.0.0-beta.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b98c7346f2bb5169ec4b2d4f066fb616529ac766b395440c5019fe88d1ef45"
 dependencies = [
  "aes 0.9.3",
  "base16ct",
  "base64ct",
  "cbc 0.2.1",
  "chrono",
+ "md-5 0.11.0",
  "pbkdf2 0.13.0",
  "pkcs8 0.11.0",
  "rand 0.10.3",
  "rustls 0.23.45",
+ "sha1 0.11.0",
  "sha2 0.11.0",
  "uuid",
  "webpki-roots 1.0.9",
@@ -8315,6 +8315,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8736,7 +8747,7 @@ dependencies = [
  "rand 0.8.8",
  "rsa",
  "serde",
- "sha1",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "smallvec",
  "sqlx-core",
