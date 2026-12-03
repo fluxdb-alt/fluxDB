@@ -23,24 +23,39 @@ fn oracle_load_user_admin_snapshot(
     }
     let connection = oracle_connect(config)?;
     let current_user = oracle_current_user(&connection)?;
-    let users = oracle_query(
-        &connection,
+    // 11g 的 ALL_USERS 没有 ORACLE_MAINTAINED / COMMON：系统账号按内置名单近似，
+    // 避免界面把 SYS/SYSTEM 之类当成可随意修改的普通用户。
+    let legacy = oracle_is_legacy(&connection);
+    let users_sql = if legacy {
+        "SELECT USERNAME, TO_CHAR(CREATED, 'YYYY-MM-DD HH24:MI:SS') \
+         FROM ALL_USERS ORDER BY USERNAME"
+    } else {
         "SELECT USERNAME, ORACLE_MAINTAINED, COMMON, TO_CHAR(CREATED, 'YYYY-MM-DD HH24:MI:SS') \
-         FROM ALL_USERS ORDER BY USERNAME",
-        &[],
-    )?
-    .iter()
-    .filter_map(|row| {
-        Some(OracleUser {
-            name: oracle_meta_text(row, 0)?,
-            oracle_maintained: oracle_meta_text(row, 1)
-                .is_some_and(|value| value.eq_ignore_ascii_case("Y")),
-            common: oracle_meta_text(row, 2)
-                .is_some_and(|value| value.eq_ignore_ascii_case("Y")),
-            created: oracle_meta_text(row, 3),
+         FROM ALL_USERS ORDER BY USERNAME"
+    };
+    let users = oracle_query(&connection, users_sql, &[])?
+        .iter()
+        .filter_map(|row| {
+            let name = oracle_meta_text(row, 0)?;
+            let (oracle_maintained, common, created) = if legacy {
+                (oracle_11g_builtin_account(&name), false, oracle_meta_text(row, 1))
+            } else {
+                (
+                    oracle_meta_text(row, 1)
+                        .is_some_and(|value| value.eq_ignore_ascii_case("Y")),
+                    oracle_meta_text(row, 2)
+                        .is_some_and(|value| value.eq_ignore_ascii_case("Y")),
+                    oracle_meta_text(row, 3),
+                )
+            };
+            Some(OracleUser {
+                name,
+                oracle_maintained,
+                common,
+                created,
+            })
         })
-    })
-    .collect();
+        .collect();
 
     let own = oracle_load_own_user_detail(&connection)?;
     let roles = oracle_role_grants(&connection)?;
@@ -72,6 +87,49 @@ fn oracle_load_user_admin_snapshot(
         role_candidates,
         system_privilege_candidates,
     })
+}
+
+/// 11g 没有 `ORACLE_MAINTAINED`，用 Oracle 自带账号名近似判断。
+fn oracle_11g_builtin_account(name: &str) -> bool {
+    matches!(
+        name.to_ascii_uppercase().as_str(),
+        "SYS"
+            | "SYSTEM"
+            | "OUTLN"
+            | "DIP"
+            | "ORACLE_OCM"
+            | "DBSNMP"
+            | "APPQOSSYS"
+            | "WMSYS"
+            | "EXFSYS"
+            | "CTXSYS"
+            | "XDB"
+            | "ANONYMOUS"
+            | "XS$NULL"
+            | "ORDSYS"
+            | "ORDDATA"
+            | "ORDPLUGINS"
+            | "SI_INFORMTN_SCHEMA"
+            | "MDSYS"
+            | "OLAPSYS"
+            | "MDDATA"
+            | "SPATIAL_WFS_ADMIN_USR"
+            | "SPATIAL_CSW_ADMIN_USR"
+            | "SYSMAN"
+            | "MGMT_VIEW"
+            | "FLOWS_FILES"
+            | "APEX_PUBLIC_USER"
+            | "APEX_030200"
+            | "APEX_040000"
+            | "OWBSYS"
+            | "OWBSYS_AUDIT"
+            | "LBACSYS"
+            | "DVSYS"
+            | "DVF"
+            | "GSMADMIN_INTERNAL"
+            | "WK_TEST"
+            | "WKPROXY"
+    )
 }
 
 fn oracle_current_user(connection: &OracleConnection) -> fluxdb_core::Result<String> {
@@ -107,47 +165,75 @@ fn oracle_load_own_user_detail(
 }
 
 fn oracle_role_grants(connection: &OracleConnection) -> fluxdb_core::Result<Vec<OracleRoleGrant>> {
-    // `USER_ROLE_PRIVS` 自带 `INHERITED`，能区分直接授予与角色传递。
-    Ok(oracle_query(
-        connection,
+    // 12.2 起 `USER_ROLE_PRIVS` 自带 `INHERITED`；更早版本（11g、12.1）没有该列，
+    // 用 `ROLE_ROLE_PRIVS` 反查「授予给某个角色」的间接角色来近似。
+    let lacks_inherited = oracle_lacks_inherited_privileges(connection);
+    let sql = if lacks_inherited {
+        "SELECT GRANTED_ROLE, ADMIN_OPTION, DEFAULT_ROLE \
+         FROM USER_ROLE_PRIVS ORDER BY GRANTED_ROLE"
+    } else {
         "SELECT GRANTED_ROLE, ADMIN_OPTION, DEFAULT_ROLE, INHERITED \
-         FROM USER_ROLE_PRIVS ORDER BY GRANTED_ROLE",
-        &[],
-    )?
-    .iter()
-    .filter_map(|row| {
-        Some(OracleRoleGrant {
-            role: oracle_meta_text(row, 0)?,
-            admin_option: oracle_meta_text(row, 1)
-                .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
-            default_role: oracle_meta_text(row, 2)
-                .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
-            inherited: oracle_meta_text(row, 3)
-                .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+         FROM USER_ROLE_PRIVS ORDER BY GRANTED_ROLE"
+    };
+    let inherited_roles: Vec<String> = if lacks_inherited {
+        oracle_query(
+            connection,
+            "SELECT DISTINCT GRANTED_ROLE FROM ROLE_ROLE_PRIVS \
+             WHERE ROLE IN (SELECT GRANTED_ROLE FROM USER_ROLE_PRIVS)",
+            &[],
+        )?
+        .iter()
+        .filter_map(|row| oracle_meta_text(row, 0))
+        .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(oracle_query(connection, sql, &[])?
+        .iter()
+        .filter_map(|row| {
+            let role = oracle_meta_text(row, 0)?;
+            Some(OracleRoleGrant {
+                inherited: if lacks_inherited {
+                    inherited_roles
+                        .iter()
+                        .any(|candidate| candidate.eq_ignore_ascii_case(&role))
+                } else {
+                    oracle_meta_text(row, 3)
+                        .is_some_and(|value| value.eq_ignore_ascii_case("YES"))
+                },
+                admin_option: oracle_meta_text(row, 1)
+                    .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+                default_role: oracle_meta_text(row, 2)
+                    .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+                role,
+            })
         })
-    })
-    .collect())
+        .collect())
 }
 
 fn oracle_system_privileges(
     connection: &OracleConnection,
 ) -> fluxdb_core::Result<Vec<OracleSystemPrivilege>> {
-    Ok(oracle_query(
-        connection,
-        "SELECT PRIVILEGE, ADMIN_OPTION, INHERITED FROM USER_SYS_PRIVS ORDER BY PRIVILEGE",
-        &[],
-    )?
-    .iter()
-    .filter_map(|row| {
-        Some(OracleSystemPrivilege {
-            privilege: oracle_meta_text(row, 0)?,
-            admin_option: oracle_meta_text(row, 1)
-                .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
-            inherited: oracle_meta_text(row, 2)
-                .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+    // `INHERITED` 从 12.2 才有；更早版本无法区分继承，只能当作直接授予。
+    let lacks_inherited = oracle_lacks_inherited_privileges(connection);
+    let sql = if lacks_inherited {
+        "SELECT PRIVILEGE, ADMIN_OPTION FROM USER_SYS_PRIVS ORDER BY PRIVILEGE"
+    } else {
+        "SELECT PRIVILEGE, ADMIN_OPTION, INHERITED FROM USER_SYS_PRIVS ORDER BY PRIVILEGE"
+    };
+    Ok(oracle_query(connection, sql, &[])?
+        .iter()
+        .filter_map(|row| {
+            Some(OracleSystemPrivilege {
+                privilege: oracle_meta_text(row, 0)?,
+                admin_option: oracle_meta_text(row, 1)
+                    .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+                inherited: !lacks_inherited
+                    && oracle_meta_text(row, 2)
+                        .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+            })
         })
-    })
-    .collect())
+        .collect())
 }
 
 /// 对象权限：`ALL_TAB_PRIVS` 里当前账号作为被授权人的行。
@@ -157,24 +243,41 @@ fn oracle_object_privileges(
     connection: &OracleConnection,
     current_user: &str,
 ) -> fluxdb_core::Result<Vec<OracleObjectPrivilege>> {
-    Ok(oracle_query(
-        connection,
+    // `INHERITED` 从 12.2 才有，11g/12.1 的 `ALL_TAB_PRIVS` 没有该列。
+    let lacks_inherited = oracle_lacks_inherited_privileges(connection);
+    let sql = if lacks_inherited {
+        "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE, GRANTABLE, GRANTOR \
+         FROM ALL_TAB_PRIVS WHERE GRANTEE = :1 \
+         ORDER BY TABLE_SCHEMA, TABLE_NAME, PRIVILEGE"
+    } else {
         "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE, GRANTABLE, INHERITED, GRANTOR \
          FROM ALL_TAB_PRIVS WHERE GRANTEE = :1 \
-         ORDER BY TABLE_SCHEMA, TABLE_NAME, PRIVILEGE",
+         ORDER BY TABLE_SCHEMA, TABLE_NAME, PRIVILEGE"
+    };
+    Ok(oracle_query(
+        connection,
+        sql,
         &[OracleBindValue::Text(current_user.to_string())],
     )?
     .iter()
     .filter_map(|row| {
+        let (inherited, grantor) = if lacks_inherited {
+            (false, oracle_meta_text(row, 4))
+        } else {
+            (
+                oracle_meta_text(row, 4)
+                    .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+                oracle_meta_text(row, 5),
+            )
+        };
         Some(OracleObjectPrivilege {
             owner: oracle_meta_text(row, 0)?,
             object: oracle_meta_text(row, 1)?,
             privilege: oracle_meta_text(row, 2)?,
             grantable: oracle_meta_text(row, 3)
                 .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
-            inherited: oracle_meta_text(row, 4)
-                .is_some_and(|value| value.eq_ignore_ascii_case("YES")),
-            grantor: oracle_meta_text(row, 5),
+            inherited,
+            grantor,
         })
     })
     .collect())

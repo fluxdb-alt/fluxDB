@@ -53,7 +53,7 @@ fn oracle_load_column_infos(
             connection,
             "SELECT C.COLUMN_NAME, C.DATA_TYPE, C.DATA_LENGTH, C.CHAR_LENGTH, C.CHAR_USED, \
                     C.DATA_PRECISION, C.DATA_SCALE, C.NULLABLE, C.DATA_DEFAULT, \
-                    C.VIRTUAL_COLUMN, C.IDENTITY_COLUMN, CC.COMMENTS, \
+                    C.VIRTUAL_COLUMN, CC.COMMENTS, \
                     CASE WHEN PK.COLUMN_NAME IS NULL THEN 0 ELSE 1 END AS IS_PK, \
                     PK.CONSTRAINT_NAME \
              FROM ALL_TAB_COLS C \
@@ -133,8 +133,8 @@ fn oracle_load_column_infos(
             ),
             nullable: oracle_meta_text(row, 7)
                 .is_some_and(|value| value.eq_ignore_ascii_case("Y")),
-            primary_key: oracle_meta_u64(row, 12).unwrap_or(0) != 0,
-            comment: oracle_meta_text(row, 11),
+            primary_key: oracle_meta_u64(row, 11).unwrap_or(0) != 0,
+            comment: oracle_meta_text(row, 10),
             // 虚拟列的 `DATA_DEFAULT` 是表达式，不能当成 DEFAULT 再写一遍。
             default_value: if is_virtual {
                 None
@@ -143,7 +143,7 @@ fn oracle_load_column_infos(
             },
             identity: identities.get(&name).cloned(),
             virtual_expression,
-            primary_key_constraint: oracle_meta_text(row, 13),
+            primary_key_constraint: oracle_meta_text(row, 12),
         });
     }
     Ok(columns)
@@ -182,7 +182,7 @@ fn oracle_synonym_target(
 }
 
 /// 身份列声明（`GENERATED ALWAYS|BY DEFAULT AS IDENTITY`）。视图不存在时返回空表，
-/// 由 `IDENTITY_COLUMN='YES'` 的兜底文本覆盖。
+/// 11g 没有身份列，`ALL_TAB_IDENTITY_COLS` 也不存在，查询失败即视为空。
 fn oracle_load_identity_columns(
     connection: &OracleConnection,
     schema: &str,

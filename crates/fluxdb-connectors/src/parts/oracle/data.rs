@@ -1,12 +1,31 @@
 // Oracle 数据页：筛选、排序、分页、导出预览。
 //
-// 分页一律 `OFFSET … ROWS FETCH NEXT … ROWS ONLY`（12c+，docs/oracle.md §6）；
-// 它要求 ORDER BY，因此没有显式排序时按主键补齐，再退化到首列——分页稳定靠排序，
-// 不靠 ROWNUM 的偶然顺序。筛选统一走编译后的表达式（`:N` 绑定），不拼接值。
+// 12c+ 用 `OFFSET … ROWS FETCH NEXT … ROWS ONLY`（docs/oracle.md §6）；
+// 11g 没有该语法，退化为 ROWNUM 双层子查询。两者都要求 ORDER BY，因此没有显式
+// 排序时按主键补齐，再退化到首列——分页稳定靠排序，不靠 ROWNUM 的偶然顺序。
+// 筛选统一走编译后的表达式（`:N` 绑定），不拼接值。
 
 /// 多取一行只用于判断 `has_more`，不展示给调用方。
 fn oracle_page_fetch_limit(limit: u64) -> u64 {
     limit.saturating_add(1)
+}
+
+/// 单行查询：12c+ 用 `FETCH FIRST 1 ROWS ONLY`，11g 用 `ROWNUM <= 1`。
+fn oracle_single_row_sql(
+    connection: &OracleConnection,
+    select: &str,
+    table: &str,
+    where_sql: &str,
+) -> String {
+    if oracle_is_legacy(connection) {
+        if where_sql.is_empty() {
+            format!("SELECT {select} FROM {table} WHERE ROWNUM <= 1")
+        } else {
+            format!("SELECT {select} FROM {table}{where_sql} AND ROWNUM <= 1")
+        }
+    } else {
+        format!("SELECT {select} FROM {table}{where_sql} FETCH FIRST 1 ROWS ONLY")
+    }
 }
 
 /// 按行身份读取单元格完整文本（CLOB 详情/编辑用）。
@@ -31,10 +50,11 @@ fn oracle_load_cell_text(
         .find(|candidate| candidate.name == column)
         .ok_or_else(|| Error::new(ErrorKind::Query, format!("字段不存在或已变更：{column}")))?;
     let (where_sql, binds) = oracle_identity_where(identity, &columns)?;
-    let sql = format!(
-        "SELECT {} FROM {}{where_sql} FETCH FIRST 1 ROWS ONLY",
-        fluxdb_core::OracleDialect.quote_identifier(column),
-        oracle_qualified_table(&schema, &path.name)
+    let sql = oracle_single_row_sql(
+        &connection,
+        &fluxdb_core::OracleDialect.quote_identifier(column),
+        &oracle_qualified_table(&schema, &path.name),
+        &where_sql,
     );
     let mut rows = oracle_query(&connection, &sql, &binds)?;
     let row = rows
@@ -85,10 +105,11 @@ fn oracle_load_cell_binary(
         .find(|candidate| candidate.name == column)
         .ok_or_else(|| Error::new(ErrorKind::Query, format!("字段不存在或已变更：{column}")))?;
     let (where_sql, binds) = oracle_identity_where(identity, &columns)?;
-    let sql = format!(
-        "SELECT {} FROM {}{where_sql} FETCH FIRST 1 ROWS ONLY",
-        fluxdb_core::OracleDialect.quote_identifier(column),
-        oracle_qualified_table(&schema, &path.name)
+    let sql = oracle_single_row_sql(
+        &connection,
+        &fluxdb_core::OracleDialect.quote_identifier(column),
+        &oracle_qualified_table(&schema, &path.name),
+        &where_sql,
     );
     let mut rows = oracle_query(&connection, &sql, &binds)?;
     let row = rows
@@ -212,10 +233,21 @@ fn oracle_load_data_with_expression(
         .join(", ");
     let fetch = oracle_page_fetch_limit(pagination.limit);
     // OFFSET/FETCH 用字面量而不是绑定：该子句只接受常量，绑定会报 ORA-01036。
-    let sql = format!(
-        "SELECT {select_list} FROM {table}{where_sql}{order} OFFSET {} ROWS FETCH NEXT {fetch} ROWS ONLY",
-        pagination.offset
-    );
+    // 11g 用 ROWNUM 双层子查询达到同样效果；外层再列一次字段，避免把行号列带出来。
+    let sql = if oracle_is_legacy(&connection) {
+        let max_row = pagination.offset.saturating_add(fetch);
+        format!(
+            "SELECT {select_list} FROM (SELECT {select_list}, ROWNUM AS FLUXDB_RN \
+             FROM (SELECT {select_list} FROM {table}{where_sql}{order}) \
+             WHERE ROWNUM <= {max_row}) WHERE FLUXDB_RN > {}",
+            pagination.offset
+        )
+    } else {
+        format!(
+            "SELECT {select_list} FROM {table}{where_sql}{order} OFFSET {} ROWS FETCH NEXT {fetch} ROWS ONLY",
+            pagination.offset
+        )
+    };
     let rows = oracle_query(&connection, &sql, &binds)?;
     let mut page_rows = Vec::with_capacity(rows.len());
     for mut row in rows {

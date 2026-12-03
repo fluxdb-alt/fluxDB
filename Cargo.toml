@@ -10,13 +10,18 @@ members = [
     "crates/fluxdb-storage",
 ]
 # Vendored third-party drivers: keep them out of workspace fmt/clippy/test gates.
-exclude = ["crates/block", "crates/dm-pure", "crates/tiberius"]
+exclude = ["crates/block", "crates/dm-pure", "crates/oracledb", "crates/tiberius"]
 resolver = "3"
 
 # block 0.1.6 已停止更新，源码里的 uninhabited static 会在新版 Rust 上产生
 # future-incompat 警告；指向仓库内副本以保持构建零警告。
+#
+# oracledb 26.0.0-beta.5 只支持 12c+；仓库内副本补上 11g 的协议版本、ACCEPT 布局、
+# O5LOGON 认证、TTC 摘要布局、CLR 分块与执行消息字段。改动清单见
+# crates/oracledb/PATCHES.md。
 [patch.crates-io]
 block = { path = "crates/block" }
+oracledb = { path = "crates/oracledb" }
 
 # 开发构建的优化档位：GPUI 应用每帧都在跑布局（taffy）与文字排版，依赖全量以
 # opt-level 0 编译时，一屏十几个展开的文档卡片就能把单帧拖到 100ms 以上（实测
