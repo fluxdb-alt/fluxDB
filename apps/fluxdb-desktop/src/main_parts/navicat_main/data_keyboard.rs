@@ -1,5 +1,6 @@
 impl NavicatMain {
-    /// 数据表格方向键导航：方向键移动当前格，Shift+方向键扩展选区。
+    /// 数据表格键盘导航：方向键移动当前格，Shift+方向键扩展选区；
+    /// Enter 编辑当前格，Shift+Enter 打开全量/多行编辑器。
     fn data_table_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -10,24 +11,46 @@ impl NavicatMain {
         if !self.focus_handle.is_focused(window) {
             return;
         }
-        // 表格右键菜单打开时不移动背后的选区。
+        // 表格右键菜单打开时不操作背后的表格。
         if self.data_cell_context_menu.is_some() || self.data_row_context_menu.is_some() {
-            return;
-        }
-        let key = event.keystroke.key.as_str();
-        if !matches!(key, "up" | "down" | "left" | "right") {
             return;
         }
         let modifiers = &event.keystroke.modifiers;
         if modifiers.control || modifiers.alt || modifiers.platform {
             return;
         }
+        let key = event.keystroke.key.as_str();
         let Some(tab_id) = self.controller.state().active_tab else {
             return;
         };
         let Some(table_state) = self.active_data_table_state(tab_id) else {
             return;
         };
+
+        if key == "enter" {
+            if modifiers.shift {
+                let target = table_state.update(cx, |table, _| {
+                    table.delegate().keyboard_detail_target()
+                });
+                if let Some((state, cells_editable)) = target {
+                    self.open_data_cell_detail(state, cells_editable, cx);
+                    cx.stop_propagation();
+                }
+            } else {
+                let target = table_state.update(cx, |table, _| {
+                    table.delegate().keyboard_inline_edit_target()
+                });
+                if let Some((state, value)) = target {
+                    self.begin_data_cell_edit_in_table(state, value, window, cx);
+                    cx.stop_propagation();
+                }
+            }
+            return;
+        }
+
+        if !matches!(key, "up" | "down" | "left" | "right") {
+            return;
+        }
         let extend = modifiers.shift;
         let changed = table_state.update(cx, |table, cx| {
             if !table.delegate_mut().keyboard_move_selection(key, extend) {

@@ -567,6 +567,8 @@ impl TableDelegate for DataPageTableDelegate {
             selection_copy_label: None,
             selection_export_label: None,
             batch_edit_source_rows: Vec::new(),
+            cell_editable: editable_cell,
+            cell_null: null_cell,
             edit_state,
         };
         let row_context_menu = DataRowContextMenu {
@@ -929,38 +931,9 @@ impl TableDelegate for DataPageTableDelegate {
                             });
                             table.delegate_mut().editing_cell = Some(edit_state.clone());
                             table.refresh(cx);
-                        } else if !cells_editable {
-                            let _ = view_for_edit.update(cx, |this, cx| {
-                                this.query_result_cell_detail.insert(
-                                    QueryPaneKey::new(tab_id, pane_id),
-                                    QueryResultCellDetail {
-                                        row: source_row_ix,
-                                        column: source_col_ix,
-                                    },
-                                );
-                                cx.notify();
-                            });
                         } else {
                             let _ = view_for_edit.update(cx, |this, cx| {
-                                this.dispatch(
-                                    AppCommand::OpenCellDetail {
-                                        tab_id,
-                                        row: source_row_ix,
-                                        column: source_col_ix,
-                                    },
-                                    cx,
-                                );
-                                let event = this
-                                    .controller
-                                    .dispatch(AppCommand::StartCellDetailEdit(tab_id));
-                                if let AppEvent::Failed(error) = &event {
-                                    this.show_message(
-                                        error.message.clone(),
-                                        AppMessageKind::Warning,
-                                        cx,
-                                    );
-                                }
-                                this.apply_app_event(&event, cx);
+                                this.open_data_cell_detail(edit_state, cells_editable, cx);
                             });
                         }
                     }
@@ -1025,6 +998,9 @@ impl TableDelegate for DataPageTableDelegate {
                         let mut menu = context_menu.clone();
                         menu.position = event.position;
                         menu.value = delegate.data_cell_full_text(row_ix, col_ix);
+                        menu.cell_null = delegate
+                            .null_cells
+                            .contains(&(menu.source_row, menu.source_col));
                         menu.value_truncated = delegate
                             .page
                             .rows

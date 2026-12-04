@@ -1529,9 +1529,9 @@ fn collection_context_menu_height(read_only: bool) -> f32 {
 }
 
 fn data_cell_context_menu_height(menu: &DataCellContextMenu) -> f32 {
-    // data_cell_context_menu：基础 10 个菜单项 + 4 个分隔符；
+    // data_cell_context_menu：基础 11 个菜单项（含「编辑」）+ 4 个分隔符；
     // 选中复制（含带列名复制共 2 项）/选中导出各追加，任一存在时追加 1 个分隔符。
-    let mut items = 10.;
+    let mut items = 11.;
     let mut separators = 4.;
     if menu.selection_copy_label.is_some() {
         items += 2.;
