@@ -652,6 +652,10 @@ struct NavicatMain {
     _object_list_search_subscription: Subscription,
     /// 表概览读取任务；同一页签同时只允许一次读取。
     _object_list_load_tasks: BTreeMap<TabId, Task<()>>,
+    /// 表概览可拖动列宽：名称与注释列，所有概览页签共用。
+    object_list_name_width: f32,
+    object_list_comment_width: f32,
+    object_list_column_resize_start: Option<ObjectListColumnResizeStart>,
     user_admin_search_input: Entity<InputState>,
     _user_admin_search_subscription: Subscription,
     user_admin_create_user_input: Entity<InputState>,

@@ -3,9 +3,39 @@
 
 const OBJECT_LIST_ROW_HEIGHT: f32 = 32.;
 const OBJECT_LIST_NAME_WIDTH: f32 = 240.;
+const OBJECT_LIST_COMMENT_WIDTH: f32 = 320.;
 const OBJECT_LIST_ROWS_WIDTH: f32 = 100.;
 const OBJECT_LIST_SIZE_WIDTH: f32 = 110.;
-const OBJECT_LIST_MODIFIED_WIDTH: f32 = 160.;
+const OBJECT_LIST_MIN_COLUMN_WIDTH: f32 = 120.;
+const OBJECT_LIST_MAX_COLUMN_WIDTH: f32 = 1200.;
+
+/// 表概览里可拖动的列；其余列宽度固定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ObjectListResizeColumn {
+    Name,
+    Comment,
+}
+
+/// 拖动开始时记录指针与列宽，后续按指针位移计算新宽度。
+#[derive(Clone, Copy, Debug)]
+struct ObjectListColumnResizeStart {
+    x: f32,
+    width: f32,
+    column: ObjectListResizeColumn,
+}
+
+#[derive(Clone, Copy)]
+struct ObjectListColumnResizeDrag;
+
+impl Render for ObjectListColumnResizeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+fn clamp_object_list_column_width(width: f32) -> f32 {
+    width.clamp(OBJECT_LIST_MIN_COLUMN_WIDTH, OBJECT_LIST_MAX_COLUMN_WIDTH)
+}
 
 impl NavicatMain {
     fn active_object_list_tab_id(&self) -> Option<TabId> {
@@ -95,7 +125,12 @@ fn object_list_content(
         .flex()
         .flex_col()
         .child(object_list_toolbar(tab_id, list.loading, this, colors, cx))
-        .child(object_list_header(colors));
+        .child(object_list_header(
+            this.object_list_name_width,
+            this.object_list_comment_width,
+            colors,
+            cx,
+        ));
 
     if let Some(error) = &list.error {
         content = content.child(object_list_error(tab_id, error, colors, cx));
@@ -134,6 +169,8 @@ fn object_list_content(
     } else {
         let item_count = objects.len();
         let rows = objects.clone();
+        let name_width = this.object_list_name_width;
+        let comment_width = this.object_list_comment_width;
         content = content.child(
             uniform_list(
                 ("object-list-rows", tab_id.0),
@@ -144,7 +181,7 @@ fn object_list_content(
                             let object = &rows[index];
                             let path = object.path.clone();
                             let row_name = object.path.name.clone();
-                            object_list_row(object, colors)
+                            object_list_row(object, name_width, comment_width, colors)
                                 .debug_selector(move || format!("object-list-row:{row_name}"))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -237,7 +274,12 @@ fn object_list_toolbar(
         )
 }
 
-fn object_list_header(colors: UiColors) -> Div {
+fn object_list_header(
+    name_width: f32,
+    comment_width: f32,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
     div()
         .debug_selector(|| "object-list-header".to_string())
         .h(px(30.))
@@ -249,15 +291,19 @@ fn object_list_header(colors: UiColors) -> Div {
         .items_center()
         .text_size(ui_text_size(12.))
         .text_color(colors.muted)
-        .child(object_list_cell(
+        .child(object_list_resizable_header_cell(
             tr("app.object_list.columns.name").to_string(),
-            Some(OBJECT_LIST_NAME_WIDTH),
+            name_width,
+            ObjectListResizeColumn::Name,
             colors,
+            cx,
         ))
-        .child(object_list_cell(
+        .child(object_list_resizable_header_cell(
             tr("app.object_list.columns.comment").to_string(),
-            None,
+            comment_width,
+            ObjectListResizeColumn::Comment,
             colors,
+            cx,
         ))
         .child(object_list_cell(
             tr("app.object_list.columns.rows").to_string(),
@@ -271,12 +317,84 @@ fn object_list_header(colors: UiColors) -> Div {
         ))
         .child(object_list_cell(
             tr("app.object_list.columns.modified").to_string(),
-            Some(OBJECT_LIST_MODIFIED_WIDTH),
+            None,
             colors,
         ))
 }
 
-fn object_list_row(object: &ObjectSummary, colors: UiColors) -> Div {
+/// 表头可拖动列：右边界 6px 热区，拖动时按指针位移调整列宽。
+fn object_list_resizable_header_cell(
+    text: String,
+    width: f32,
+    column: ObjectListResizeColumn,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let (handle_id, selector) = match column {
+        ObjectListResizeColumn::Name => ("object-list-resize-name", "object-list-header-name"),
+        ObjectListResizeColumn::Comment => (
+            "object-list-resize-comment",
+            "object-list-header-comment",
+        ),
+    };
+    object_list_cell(text, Some(width), colors)
+        .debug_selector(move || selector.to_string())
+        .relative()
+        .child(
+            div()
+                .id(handle_id)
+                .debug_selector(move || format!("{selector}-handle"))
+                .absolute()
+                .top_0()
+                .right(px(0.))
+                .bottom_0()
+                .w(px(6.))
+                .cursor_ew_resize()
+                .hover(move |style| style.bg(colors.border))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.object_list_column_resize_start =
+                            Some(ObjectListColumnResizeStart {
+                                x: f32::from(event.position.x),
+                                width,
+                                column,
+                            });
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_drag(ObjectListColumnResizeDrag, |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| *drag)
+                })
+                .on_drag_move(
+                    cx.listener(move |this, event: &DragMoveEvent<ObjectListColumnResizeDrag>, _, cx| {
+                        if let Some(start) = this.object_list_column_resize_start {
+                            let delta = f32::from(event.event.position.x) - start.x;
+                            let width = clamp_object_list_column_width(start.width + delta);
+                            match start.column {
+                                ObjectListResizeColumn::Name => {
+                                    this.object_list_name_width = width;
+                                }
+                                ObjectListResizeColumn::Comment => {
+                                    this.object_list_comment_width = width;
+                                }
+                            }
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        )
+}
+
+fn object_list_row(
+    object: &ObjectSummary,
+    name_width: f32,
+    comment_width: f32,
+    colors: UiColors,
+) -> Div {
     div()
         .w_full()
         .h(px(OBJECT_LIST_ROW_HEIGHT))
@@ -291,7 +409,7 @@ fn object_list_row(object: &ObjectSummary, colors: UiColors) -> Div {
         .hover(move |style| style.bg(colors.hover))
         .child(
             div()
-                .w(px(OBJECT_LIST_NAME_WIDTH))
+                .w(px(name_width))
                 .flex_none()
                 .h_full()
                 .px_4()
@@ -312,7 +430,7 @@ fn object_list_row(object: &ObjectSummary, colors: UiColors) -> Div {
         )
         .child(object_list_cell(
             object.comment.clone().unwrap_or_default(),
-            None,
+            Some(comment_width),
             colors,
         ))
         .child(object_list_cell(
@@ -333,7 +451,7 @@ fn object_list_row(object: &ObjectSummary, colors: UiColors) -> Div {
         ))
         .child(object_list_cell(
             object.modified_at.clone().unwrap_or_else(|| "—".to_string()),
-            Some(OBJECT_LIST_MODIFIED_WIDTH),
+            None,
             colors,
         ))
 }
