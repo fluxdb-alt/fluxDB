@@ -12,7 +12,8 @@ mod object_list_tests {
     };
     use fluxdb_storage::{FileStorage, Storage as _};
     use gpui::{
-        AppContext as _, Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext,
+        AppContext as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        TestAppContext, VisualTestContext,
     };
     use gpui_component::Root;
 
@@ -225,6 +226,45 @@ mod object_list_tests {
         assert!(
             redraw_and_bounds(cx, selector("object-list-row:recent_orders".into())).is_none(),
             "概览只展示数据表，不展示视图"
+        );
+
+        // 名称列可拖动加宽：拖右边界 120px，表头名称列与数据行同步变宽。
+        let name_header = selector("object-list-header-name".into());
+        let before = redraw_and_bounds(cx, name_header).expect("名称列表头");
+        let handle = redraw_and_bounds(cx, selector("object-list-header-name-handle".into()))
+            .expect("名称列拖动手柄");
+        let start = handle.center();
+        let end = gpui::point(start.x + gpui::px(120.), start.y);
+        cx.simulate_event(MouseDownEvent {
+            position: start,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        // 第一次移动超过拖拽阈值、建立拖拽状态；第二次移动才进入 on_drag_move。
+        cx.simulate_event(MouseMoveEvent {
+            position: gpui::point(start.x + gpui::px(60.), start.y),
+            modifiers: Modifiers::default(),
+            pressed_button: Some(MouseButton::Left),
+        });
+        cx.simulate_event(MouseMoveEvent {
+            position: end,
+            modifiers: Modifiers::default(),
+            pressed_button: Some(MouseButton::Left),
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: end,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 1,
+        });
+        let after = redraw_and_bounds(cx, name_header).expect("拖动后名称列表头");
+        assert!(
+            (f32::from(after.size.width) - f32::from(before.size.width) - 120.).abs() < 2.,
+            "名称列应加宽约 120px：before={:?} after={:?}",
+            before.size,
+            after.size
         );
 
         click(cx, orders, 2);
