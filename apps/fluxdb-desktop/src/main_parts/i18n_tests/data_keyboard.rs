@@ -6,6 +6,7 @@ fn arrow_keys_move_selection_and_escape_clears_filter(cx: &mut TestAppContext) {
     use std::collections::BTreeSet;
 
     use fluxdb_app::{AppCommand, AppEvent};
+    use gpui::MouseButton;
     use fluxdb_core::{
         CellValue, Column, ConnectionConfig, ConnectionId, DataPage, DatabaseKind, Endpoint,
         FilterCombinator, ObjectKind, ObjectPath, Row,
@@ -166,6 +167,57 @@ fn arrow_keys_move_selection_and_escape_clears_filter(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("left");
     assert_eq!(selected_cell(cx), Some((1, 1)));
     assert_eq!(selected_cells(cx), BTreeSet::from([(1, 1)]));
+
+    // Enter 进入当前格内联编辑，Esc 取消。
+    let editing = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).data_cell_editing)
+    };
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(editing(cx).is_some(), "Enter must start inline editing");
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(editing(cx).is_none(), "Esc must cancel inline editing");
+
+    // 右键菜单「编辑」同样进入内联编辑。
+    let cell = cx.debug_bounds("data-cell:1:1").expect("edit cell");
+    cx.simulate_click(cell.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_mouse_down(cell.center(), MouseButton::Right, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let edit_item = cx
+        .debug_bounds("data-cell-edit")
+        .expect("edit menu item");
+    cx.simulate_click(edit_item.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        editing(cx).is_some(),
+        "context menu Edit must start inline editing"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(editing(cx).is_none());
+
+    // Shift+Enter 打开全量/多行编辑器（数据页详情抽屉）。
+    cx.simulate_click(cell.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("shift-enter");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let (open, active) = cx.update(|_, cx| {
+        let state = view.read(cx).controller.state();
+        let fluxdb_app::TabKind::DataEditor(editor) =
+            &state.tabs.iter().find(|tab| tab.id == tab_id).unwrap().kind
+        else {
+            panic!("data editor tab");
+        };
+        (editor.cell_detail_panel.open, editor.cell_detail_panel.active_cell)
+    });
+    assert!(open, "Shift+Enter must open the full cell editor");
+    assert_eq!(
+        active.map(|cell| (cell.row, cell.column)),
+        Some((1, 0)),
+        "detail editor targets the selected cell"
+    );
 
     // 设置一条已生效筛选，Esc 应只清筛选。
     cx.update(|_, cx| {

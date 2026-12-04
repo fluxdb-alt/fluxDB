@@ -882,6 +882,7 @@ fn data_cell_context_menu(
     let can_empty = can_modify && data_type_supports_empty_string(menu.type_name.as_str());
     let can_null = can_modify && menu.nullable;
     let can_paste = can_modify;
+    let menu_for_edit = menu.clone();
     let menu_for_empty = menu.clone();
     let menu_for_null = menu.clone();
     let menu_for_delete = menu.clone();
@@ -928,6 +929,37 @@ fn data_cell_context_menu(
         .text_color(colors.text)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(
+            data_cell_action_menu_item(
+                tr("app.context.edit_cell").to_string(),
+                AppIcon::Edit,
+                menu.cell_editable,
+                &menu,
+                colors,
+                cx,
+            )
+            .debug_selector(|| "data-cell-edit".to_string())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    if menu_for_edit.cell_editable {
+                        this.data_cell_context_menu = None;
+                        let value = if menu_for_edit.cell_null {
+                            String::new()
+                        } else {
+                            menu_for_edit.value.clone()
+                        };
+                        this.begin_data_cell_edit_in_table(
+                            menu_for_edit.edit_state,
+                            value,
+                            window,
+                            cx,
+                        );
+                    }
+                    cx.stop_propagation();
+                }),
+            ),
+        )
         .child(
             data_cell_action_menu_item(
                 tr("app.context.set_empty_string").to_string(),

@@ -215,6 +215,7 @@
     "delete_selected_rows": "Delete selected rows",
     "design_table": "Design table",
     "drop_table": "Drop table",
+    "edit_cell": "Edit",
     "export": "Export",
     "export_data": "Export data",
     "export_database": "Export database",

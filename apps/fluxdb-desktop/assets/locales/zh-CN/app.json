@@ -215,6 +215,7 @@
     "delete_selected_rows": "删除选中行",
     "design_table": "设计表",
     "drop_table": "删除表",
+    "edit_cell": "编辑",
     "export": "导出",
     "export_data": "导出数据",
     "export_database": "导出数据库",

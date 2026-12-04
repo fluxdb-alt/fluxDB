@@ -1458,6 +1458,10 @@ struct DataCellContextMenu {
     selection_export_label: Option<String>,
     /// 批量填充的目标源行（同一列）；多于一行时菜单显示批量项。
     batch_edit_source_rows: Vec<usize>,
+    /// 右键单元格是否可进内联编辑；控制菜单「编辑」项。
+    cell_editable: bool,
+    /// 右键单元格是否为 NULL；编辑时输入框留空而不是显示 "NULL"。
+    cell_null: bool,
     /// 右键单元格的内联编辑状态，批量填充复用它打开输入框。
     edit_state: DataCellEditState,
 }
