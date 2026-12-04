@@ -137,6 +137,113 @@ impl DataPageTableDelegate {
         self.selection_anchor = Some(DataTableSelectionAnchor::Row { row: anchor_row });
     }
 
+    /// 键盘导航的当前格：主选单元格优先，其次选区最后一个单元格；整行选中时取该行首个数据列。
+    fn keyboard_current_cell(&self) -> Option<(usize, usize)> {
+        if let Some(cell) = self.selected_cell {
+            return Some(cell);
+        }
+        if let Some(cell) = self.effective_selected_cells().iter().next_back().copied() {
+            return Some(cell);
+        }
+        let row = self
+            .selected_row
+            .or_else(|| self.selected_rows.iter().next_back().copied())?;
+        Some((row, self.first_data_column()?))
+    }
+
+    fn first_data_column(&self) -> Option<usize> {
+        (1..self.source_column_indexes.len())
+            .find(|col| self.source_column_indexes[*col].is_some())
+    }
+
+    /// 跳过隐藏列，返回 `forward` 方向上最近的可见数据列；到边缘返回 `None`。
+    fn adjacent_data_column(&self, col: usize, forward: bool) -> Option<usize> {
+        if forward {
+            (col + 1..self.source_column_indexes.len())
+                .find(|col| self.source_column_indexes[*col].is_some())
+        } else {
+            (1..col)
+                .rev()
+                .find(|col| self.source_column_indexes[*col].is_some())
+        }
+    }
+
+    /// 方向键移动选区；`extend` 为 Shift 扩展。返回选区是否变化。
+    ///
+    /// 整行选中时上下移动保持整行模式；单元格模式跳过隐藏列，行/列都夹在有效范围内。
+    fn keyboard_move_selection(&mut self, key: &str, extend: bool) -> bool {
+        if self.page.rows.is_empty() {
+            return false;
+        }
+        let Some(first_col) = self.first_data_column() else {
+            return false;
+        };
+        let last_row = self.page.rows.len() - 1;
+
+        let row_mode = self.selected_cell.is_none()
+            && self.selected_cells.is_empty()
+            && (self.selected_row.is_some() || !self.selected_rows.is_empty());
+        if row_mode {
+            let Some(row) = self
+                .selected_row
+                .or_else(|| self.selected_rows.iter().next_back().copied())
+            else {
+                return false;
+            };
+            let row = row.min(last_row);
+            let target = match key {
+                "up" => row.saturating_sub(1),
+                "down" => (row + 1).min(last_row),
+                _ => return false,
+            };
+            if extend {
+                self.select_row_range_for_click(target);
+            } else {
+                self.select_row_for_click(target, false);
+            }
+            return true;
+        }
+
+        let Some((row, col)) = self.keyboard_current_cell() else {
+            if extend {
+                self.select_cell_range_for_click(0, first_col);
+            } else {
+                self.select_cell_for_click(0, first_col, false);
+            }
+            return true;
+        };
+        let row = row.min(last_row);
+        let col = if col > 0
+            && self
+                .source_column_indexes
+                .get(col)
+                .is_some_and(Option::is_some)
+        {
+            col
+        } else {
+            first_col
+        };
+        let target = match key {
+            "up" => (row.saturating_sub(1), col),
+            "down" => ((row + 1).min(last_row), col),
+            "left" => match self.adjacent_data_column(col, false) {
+                Some(col) => (row, col),
+                None => return false,
+            },
+            "right" => match self.adjacent_data_column(col, true) {
+                Some(col) => (row, col),
+                None => return false,
+            },
+            _ => return false,
+        };
+        if extend {
+            self.select_cell_range_for_click(target.0, target.1);
+        } else {
+            self.select_cell_for_click(target.0, target.1, false);
+        }
+        true
+    }
+
     /// 批量填充的目标源行：整行选中时取全部选中行，否则只取当前列被选中的行。
     ///
     /// 已删除的行不参与；结果为空时退回右键所在行。返回源行下标，可直接写回改动集。

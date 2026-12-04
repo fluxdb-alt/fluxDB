@@ -853,6 +853,23 @@ impl NavicatMain {
         cx.notify();
     }
 
+    /// 只清筛选、保留排序（Esc 快捷清筛选用）。
+    fn clear_data_filter_rules(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        self.data_filter_draft_rules.remove(&tab_id);
+        self.data_filter_rules.remove(&tab_id);
+        self.data_filter_grouped_tabs.remove(&tab_id);
+        self.data_filter_texts.remove(&tab_id);
+        self.data_filter_condition_completion_signatures.remove(&tab_id);
+        if self
+            .data_filter_popover
+            .is_some_and(|popover| popover.tab_id == tab_id)
+        {
+            self.data_filter_popover = None;
+            self.sync_table_hover_overlay_block(cx);
+        }
+        cx.notify();
+    }
+
     fn clear_data_filter_and_sort_rules(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         self.data_filter_draft_rules.remove(&tab_id);
         self.data_sort_draft_rules.remove(&tab_id);

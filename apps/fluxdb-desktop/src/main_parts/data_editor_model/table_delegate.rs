@@ -905,6 +905,10 @@ impl TableDelegate for DataPageTableDelegate {
                     // 普通单击才起拖；Shift 扩展和 Cmd 追加都不应把后续移动变成框选。
                     delegate.drag_selecting =
                         !additive && !range_select && event.click_count == 1;
+                    // 单击表格即把焦点交给主视图，方向键才能落到 NavicatMain 的按键处理。
+                    let _ = view_for_edit.update(cx, |this, cx| {
+                        this.focus_handle.focus(window, cx);
+                    });
                     if !is_row_index_col && event.click_count >= 2 {
                         if redis_cell {
                             // Redis 列暂不提供单元格详情/编辑入口，只保留操作列删除。

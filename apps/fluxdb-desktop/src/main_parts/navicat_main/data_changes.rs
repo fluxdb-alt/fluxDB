@@ -447,6 +447,10 @@ impl NavicatMain {
                 self.clear_data_filter_and_sort_rules(tab_id, cx);
                 self.perform_data_filter_and_sort(tab_id, cx);
             }
+            PendingDirtyDataAction::ClearFilter(tab_id) => {
+                self.clear_data_filter_rules(tab_id, cx);
+                self.perform_data_filter_and_sort(tab_id, cx);
+            }
             PendingDirtyDataAction::SetPagination {
                 tab_id,
                 offset,

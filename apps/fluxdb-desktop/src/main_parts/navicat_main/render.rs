@@ -294,6 +294,7 @@ impl Render for NavicatMain {
             .on_action(cx.listener(Self::copy_footer_sql_selection))
             .on_action(cx.listener(Self::delete_connection_shortcut))
             .on_action(cx.listener(Self::cancel_dialog))
+            .on_key_down(cx.listener(Self::data_table_key_down))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

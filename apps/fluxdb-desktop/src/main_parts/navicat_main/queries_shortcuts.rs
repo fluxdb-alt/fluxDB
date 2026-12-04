@@ -1374,11 +1374,15 @@ impl NavicatMain {
             || self.table_folder_context_menu.take().is_some()
             || self.tab_context_menu.take().is_some()
             || self.data_cell_context_menu.take().is_some()
+            || self.data_row_context_menu.take().is_some()
             || self.tab_switcher.take().is_some()
             || self.group_context_menu.take().is_some()
         {
             cx.notify();
+            return;
         }
+
+        self.clear_active_data_filter_on_escape(cx);
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
