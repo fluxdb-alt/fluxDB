@@ -194,6 +194,7 @@
   },
   "context": {
     "backup": "Backup",
+    "batch_fill_selected_rows": "Fill selected rows",
     "clear_filter_sort": "Remove all filters & sorts",
     "clipboard_empty": "Clipboard has no text to paste",
     "clone_row": "Clone as new row",

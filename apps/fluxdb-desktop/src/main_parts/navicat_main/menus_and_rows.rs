@@ -1399,6 +1399,32 @@ impl NavicatMain {
         }
     }
 
+    /// 批量填充：复用右键单元格的内联编辑框，提交时把同一个值写到选中行。
+    fn begin_batch_data_cell_edit(
+        &mut self,
+        menu: DataCellContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if menu.batch_edit_source_rows.len() < 2 {
+            return;
+        }
+        let Some(table_state) = self.active_data_table_state(menu.tab_id) else {
+            return;
+        };
+        let edit_state = menu.edit_state;
+        let value = menu.value.clone();
+        self.data_cell_context_menu = None;
+        self.begin_data_cell_edit(edit_state, value, window, cx);
+        // begin_data_cell_edit 会清空批量状态，因此必须在它之后写入。
+        self.data_cell_batch_edit_rows = Some(menu.batch_edit_source_rows);
+        table_state.update(cx, |table, cx| {
+            table.delegate_mut().editing_cell = Some(edit_state);
+            table.refresh(cx);
+        });
+        cx.notify();
+    }
+
     fn set_data_cell_value(
         &mut self,
         menu: &DataCellContextMenu,
@@ -1514,6 +1540,9 @@ fn data_cell_context_menu_height(menu: &DataCellContextMenu) -> f32 {
     if menu.selection_export_label.is_some() {
         items += 1.;
         separators += 1.;
+    }
+    if menu.batch_edit_source_rows.len() > 1 {
+        items += 1.;
     }
     context_menu_height(items, separators)
 }

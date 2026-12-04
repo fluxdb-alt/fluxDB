@@ -7,6 +7,7 @@ impl NavicatMain {
         cx: &mut Context<Self>,
     ) {
         self.data_cell_editing = Some(state);
+        self.data_cell_batch_edit_rows = None;
         self.temporal_part_editing = None;
         self.data_cell_edit_input.update(cx, |input, cx| {
             input.set_value(value, window, cx);
@@ -28,10 +29,13 @@ impl NavicatMain {
             return true;
         };
         let value = self.data_cell_edit_input.read(cx).value().to_string();
-        if self
-            .current_data_cell_value(editing)
-            .as_ref()
-            .is_some_and(|current| data_cell_edit_text_unchanged(current, value.as_str()))
+        // 批量填充时目标行里可能有值与输入相同、有的不同，不能按当前格短路。
+        let batch_edit = self.data_cell_batch_edit_rows.is_some();
+        if !batch_edit
+            && self
+                .current_data_cell_value(editing)
+                .as_ref()
+                .is_some_and(|current| data_cell_edit_text_unchanged(current, value.as_str()))
         {
             if refresh_table {
                 self.refresh_active_data_table(editing.tab_id, cx);
@@ -130,15 +134,31 @@ impl NavicatMain {
     ) {
         self.data_cell_editing = None;
         self.temporal_part_editing = None;
-        self.dispatch(
-            AppCommand::EditDataCell {
-                tab_id: editing.tab_id,
-                row: editing.source_row,
-                column: editing.source_col,
-                value,
-            },
-            cx,
-        );
+        let batch_rows = self.data_cell_batch_edit_rows.take();
+        if let Some(rows) = batch_rows {
+            // ponytail: 逐行发命令，几十行够用；超大选区再改成批量命令。
+            for row in rows {
+                self.dispatch(
+                    AppCommand::EditDataCell {
+                        tab_id: editing.tab_id,
+                        row,
+                        column: editing.source_col,
+                        value: value.clone(),
+                    },
+                    cx,
+                );
+            }
+        } else {
+            self.dispatch(
+                AppCommand::EditDataCell {
+                    tab_id: editing.tab_id,
+                    row: editing.source_row,
+                    column: editing.source_col,
+                    value,
+                },
+                cx,
+            );
+        }
         if refresh_table {
             self.refresh_active_data_table(editing.tab_id, cx);
         }
@@ -149,6 +169,7 @@ impl NavicatMain {
         let Some(editing) = self.data_cell_editing.take() else {
             return false;
         };
+        self.data_cell_batch_edit_rows = None;
         self.temporal_part_editing = None;
         self.refresh_active_data_table(editing.tab_id, cx);
         cx.notify();

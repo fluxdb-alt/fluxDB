@@ -566,6 +566,8 @@ impl TableDelegate for DataPageTableDelegate {
             selection_row_count: 0,
             selection_copy_label: None,
             selection_export_label: None,
+            batch_edit_source_rows: Vec::new(),
+            edit_state,
         };
         let row_context_menu = DataRowContextMenu {
             tab_id,
@@ -844,10 +846,20 @@ impl TableDelegate for DataPageTableDelegate {
                     },
                 ))
             })
-            .on_mouse_move(cx.listener(move |table, _, _, cx| {
+            .on_mouse_move(cx.listener(move |table, event: &MouseMoveEvent, _, cx| {
                 let delegate = table.delegate_mut();
+                let mut changed = false;
+                if !event.dragging() {
+                    // 松开鼠标后指针再移动（可能停在表格外），结束拖动框选。
+                    delegate.drag_selecting = false;
+                } else if delegate.drag_select_to(row_ix, col_ix) {
+                    changed = true;
+                }
                 if delegate.hovered_cell != Some((row_ix, col_ix)) {
                     delegate.hovered_cell = Some((row_ix, col_ix));
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }))
@@ -890,6 +902,9 @@ impl TableDelegate for DataPageTableDelegate {
                             delegate.select_cell_for_click(row_ix, col_ix, additive);
                         }
                     }
+                    // 普通单击才起拖；Shift 扩展和 Cmd 追加都不应把后续移动变成框选。
+                    delegate.drag_selecting =
+                        !additive && !range_select && event.click_count == 1;
                     if !is_row_index_col && event.click_count >= 2 {
                         if redis_cell {
                             // Redis 列暂不提供单元格详情/编辑入口，只保留操作列删除。
@@ -949,7 +964,16 @@ impl TableDelegate for DataPageTableDelegate {
                     cx.stop_propagation();
                 }),
             )
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|table, _: &MouseUpEvent, _, cx| {
+                    if table.delegate_mut().drag_selecting {
+                        table.delegate_mut().drag_selecting = false;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |table, event: &MouseDownEvent, window, cx| {
@@ -968,6 +992,7 @@ impl TableDelegate for DataPageTableDelegate {
                     }
                     table.clear_selection(cx);
                     let delegate = table.delegate_mut();
+                    delegate.drag_selecting = false;
                     if is_row_index_col {
                         if !delegate.has_row_selected(row_ix) {
                             delegate.select_row_for_click(row_ix, false);
@@ -983,10 +1008,15 @@ impl TableDelegate for DataPageTableDelegate {
                             this.show_data_row_context_menu(menu, window, cx);
                         });
                     } else {
-                        if !delegate.has_cell_selected(row_ix, col_ix) {
-                            delegate.select_cell_for_click(row_ix, col_ix, false);
-                        } else {
-                            delegate.selected_cell = Some((row_ix, col_ix));
+                        // 多行选中后右键行内单元格：保留行选区，批量操作才有目标。
+                        let keep_row_selection = delegate.selected_row_count() > 1
+                            && delegate.has_row_selected(row_ix);
+                        if !keep_row_selection {
+                            if !delegate.has_cell_selected(row_ix, col_ix) {
+                                delegate.select_cell_for_click(row_ix, col_ix, false);
+                            } else {
+                                delegate.selected_cell = Some((row_ix, col_ix));
+                            }
                         }
                         let mut menu = context_menu.clone();
                         menu.position = event.position;
@@ -1000,6 +1030,10 @@ impl TableDelegate for DataPageTableDelegate {
                         menu.selection_row_count = delegate.selected_row_count();
                         menu.selection_copy_label = delegate.selection_copy_label();
                         menu.selection_export_label = delegate.selection_export_label();
+                        if editable_cell {
+                            menu.batch_edit_source_rows =
+                                delegate.batch_edit_source_rows(row_ix, col_ix);
+                        }
                         let _ = view_for_menu.update(cx, |this, cx| {
                             this.show_data_cell_context_menu(menu, window, cx);
                         });
@@ -1009,6 +1043,7 @@ impl TableDelegate for DataPageTableDelegate {
                 }),
             )
             .on_click(cx.listener(|table, _, _, cx| {
+                table.delegate_mut().drag_selecting = false;
                 table.clear_selection(cx);
                 cx.stop_propagation();
             }))

@@ -1456,6 +1456,10 @@ struct DataCellContextMenu {
     selection_row_count: usize,
     selection_copy_label: Option<String>,
     selection_export_label: Option<String>,
+    /// 批量填充的目标源行（同一列）；多于一行时菜单显示批量项。
+    batch_edit_source_rows: Vec<usize>,
+    /// 右键单元格的内联编辑状态，批量填充复用它打开输入框。
+    edit_state: DataCellEditState,
 }
 
 #[derive(Clone, Debug)]
@@ -1835,6 +1839,8 @@ struct DataPageTableDelegate {
     selected_cells: BTreeSet<(usize, usize)>,
     selected_rows: BTreeSet<usize>,
     selection_anchor: Option<DataTableSelectionAnchor>,
+    /// 左键按下后是否进入拖动框选；Shift/Cmd 追加选区不起拖。
+    drag_selecting: bool,
     hovered_cell: Option<(usize, usize)>,
     search_matches: Vec<DataSearchMatch>,
     active_search_match: Option<DataSearchMatch>,
