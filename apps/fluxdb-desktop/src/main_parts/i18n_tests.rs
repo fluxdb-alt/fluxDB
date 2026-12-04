@@ -5,7 +5,10 @@ mod i18n_e2e_tests {
     use fluxdb_app::AppController;
     use fluxdb_core::Settings;
     use fluxdb_storage::{FileStorage, Storage as _};
-    use gpui::{AppContext as _, Modifiers, ParentElement as _, Styled as _, TestAppContext, px};
+    use gpui::{
+        AppContext as _, Modifiers, ParentElement as _, Styled as _, TestAppContext,
+        VisualTestContext, px,
+    };
     use gpui_component::Root;
 
     use crate::{
@@ -23,6 +26,8 @@ mod i18n_e2e_tests {
     include!("i18n_tests/data_auto_commit.rs");
     // 数据页左键拖动框选：真实生产视图的单元格事件驱动矩形选区。
     include!("i18n_tests/data_drag_selection.rs");
+    // 数据页键盘导航：方向键/Shift 扩展/Esc 清筛选。
+    include!("i18n_tests/data_keyboard.rs");
     include!("i18n_tests/dameng_connection.rs");
     // 生产视图里的 Redis 拓扑显式选择 + 节点列表完整落库。
     include!("i18n_tests/redis_topology.rs");

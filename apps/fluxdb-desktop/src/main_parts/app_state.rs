@@ -1598,6 +1598,7 @@ enum PendingDirtyDataAction {
     RemoveContextFilter(DataCellContextMenu),
     RemoveContextSort(DataCellContextMenu),
     ClearFilterSort(TabId),
+    ClearFilter(TabId),
     SetPagination {
         tab_id: TabId,
         offset: u64,
@@ -1608,7 +1609,9 @@ enum PendingDirtyDataAction {
 impl PendingDirtyDataAction {
     fn tab_id(&self) -> TabId {
         match self {
-            Self::ApplyFilterSort(tab_id) | Self::ClearFilterSort(tab_id) => *tab_id,
+            Self::ApplyFilterSort(tab_id)
+            | Self::ClearFilterSort(tab_id)
+            | Self::ClearFilter(tab_id) => *tab_id,
             Self::SetPagination { tab_id, .. } => *tab_id,
             Self::HeaderSort { tab_id, .. } => *tab_id,
             Self::ContextFilter { menu, .. }
