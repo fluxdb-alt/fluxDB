@@ -194,6 +194,7 @@
   },
   "context": {
     "backup": "备份",
+    "batch_fill_selected_rows": "批量填充选中行",
     "clear_filter_sort": "移除所有筛选 & 排序",
     "clipboard_empty": "剪贴板没有可粘贴的文本",
     "clone_row": "克隆为新行",

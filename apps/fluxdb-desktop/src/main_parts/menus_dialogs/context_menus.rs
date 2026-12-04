@@ -901,6 +901,7 @@ fn data_cell_context_menu(
     let menu_for_asc = menu.clone();
     let menu_for_desc = menu.clone();
     let menu_for_remove_sort = menu.clone();
+    let menu_for_batch = menu.clone();
     let menu_for_clear = menu.clone();
     let menu_for_refresh = menu.clone();
 
@@ -969,6 +970,26 @@ fn data_cell_context_menu(
                     }),
                 ),
         )
+        .when(menu.batch_edit_source_rows.len() > 1, |this| {
+            this.child(
+                data_cell_action_menu_item(
+                    tr("app.context.batch_fill_selected_rows").to_string(),
+                    AppIcon::Edit,
+                    true,
+                    &menu,
+                    colors,
+                    cx,
+                )
+                .debug_selector(|| "data-cell-batch-fill".to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.begin_batch_data_cell_edit(menu_for_batch.clone(), window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+        })
         .child(data_cell_menu_separator(colors))
         .child(
             data_cell_action_menu_item(

@@ -10,11 +10,13 @@ fn data_cell_filter_submenu(
     window: &Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    // "筛选"前有 6 个基础菜单项（选中复制含带列名复制共 2 项、选中导出 1 项）+ 3 个分隔符
-    // （任一选中项存在再 +1）；子菜单 7 项 + 1 分隔符，贴底时向上收回。
+    // "筛选"前有 6 个基础菜单项（批量填充再多 1 项；选中复制含带列名复制共 2 项、
+    // 选中导出 1 项）+ 3 个分隔符（任一选中项存在再 +1）；子菜单 7 项 + 1 分隔符，
+    // 贴底时向上收回。
     let has_selection = menu_for_eq.selection_copy_label.is_some()
         || menu_for_eq.selection_export_label.is_some();
     let items_before = 6.
+        + i32::from(menu_for_eq.batch_edit_source_rows.len() > 1) as f32
         + 2. * i32::from(menu_for_eq.selection_copy_label.is_some()) as f32
         + i32::from(menu_for_eq.selection_export_label.is_some()) as f32;
     let separators_before = 3. + i32::from(has_selection) as f32;

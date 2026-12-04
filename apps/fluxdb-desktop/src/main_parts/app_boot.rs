@@ -2900,6 +2900,7 @@ fn navicat_main_new(
         data_cell_edit_input,
         _data_cell_edit_subscription: data_cell_edit_subscription,
         data_cell_editing: None,
+        data_cell_batch_edit_rows: None,
         temporal_part_input,
         _temporal_part_subscription: temporal_part_subscription,
         temporal_part_editing: None,

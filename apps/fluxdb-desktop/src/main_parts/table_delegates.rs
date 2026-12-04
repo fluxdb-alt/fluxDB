@@ -190,6 +190,7 @@ impl DataPageTableDelegate {
             selected_cells: BTreeSet::new(),
             selected_rows: BTreeSet::new(),
             selection_anchor: None,
+            drag_selecting: false,
             hovered_cell: None,
             search_matches,
             active_search_match,

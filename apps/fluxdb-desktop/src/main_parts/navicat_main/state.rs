@@ -208,6 +208,8 @@ struct NavicatMain {
     data_cell_edit_input: Entity<InputState>,
     _data_cell_edit_subscription: Subscription,
     data_cell_editing: Option<DataCellEditState>,
+    /// 批量填充：本次内联编辑提交后要写入的源行；单格编辑为空。
+    data_cell_batch_edit_rows: Option<Vec<usize>>,
     temporal_part_input: Entity<InputState>,
     _temporal_part_subscription: Subscription,
     temporal_part_editing: Option<TemporalPartEditState>,

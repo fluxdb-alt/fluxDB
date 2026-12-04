@@ -137,6 +137,61 @@ impl DataPageTableDelegate {
         self.selection_anchor = Some(DataTableSelectionAnchor::Row { row: anchor_row });
     }
 
+    /// 批量填充的目标源行：整行选中时取全部选中行，否则只取当前列被选中的行。
+    ///
+    /// 已删除的行不参与；结果为空时退回右键所在行。返回源行下标，可直接写回改动集。
+    fn batch_edit_source_rows(&self, row_ix: usize, col_ix: usize) -> Vec<usize> {
+        let selected_rows = self.effective_selected_rows();
+        let visible_rows: BTreeSet<usize> = if selected_rows.is_empty() {
+            self.effective_selected_cells()
+                .into_iter()
+                .filter_map(|(row, col)| (col == col_ix).then_some(row))
+                .collect()
+        } else {
+            selected_rows
+        };
+
+        let mut source_rows = visible_rows
+            .into_iter()
+            .filter_map(|row| self.source_row_indexes.get(row).copied())
+            .filter(|row| !self.deleted_rows.contains(row))
+            .collect::<Vec<_>>();
+        if source_rows.is_empty()
+            && let Some(row) = self.source_row_indexes.get(row_ix).copied()
+        {
+            source_rows.push(row);
+        }
+        source_rows
+    }
+
+    /// 左键按住拖动时把选区扩展到指针所在单元格。
+    ///
+    /// 起点由按下时写入的 `selection_anchor` 决定：从行号列起拖选整行，
+    /// 从数据单元格起拖选矩形区域。返回选区是否发生变化，供调用方决定是否重绘。
+    fn drag_select_to(&mut self, row_ix: usize, col_ix: usize) -> bool {
+        if !self.drag_selecting {
+            return false;
+        }
+        match self.selection_anchor {
+            Some(DataTableSelectionAnchor::Row { .. }) => {
+                let changed = self.selected_row != Some(row_ix);
+                if changed {
+                    self.select_row_range_for_click(row_ix);
+                }
+                changed
+            }
+            Some(DataTableSelectionAnchor::Cell { .. }) => {
+                // 列 0 是行号列，不属于数据列；拖到行号列时保持最后一个有效列。
+                if col_ix == 0 || self.selected_cell == Some((row_ix, col_ix)) {
+                    return false;
+                }
+                self.select_cell_range_for_click(row_ix, col_ix);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// 选中当前页所有可见单元格（⌘A / Ctrl+A）。
     ///
     /// 只覆盖当前分页；跨页全量请用导出。空页或没有可见数据列时清空选区。
@@ -433,5 +488,24 @@ mod selection_header_tests {
     fn header_keeps_position_when_column_metadata_missing() {
         let page = page_with_columns(&["id"]);
         assert_eq!(data_table_header_text(&page, [0, 5].into_iter()), "id\t");
+    }
+
+    #[test]
+    fn drag_range_is_rectangular_in_both_directions() {
+        // 从右下往左上拖时端点顺序相反，选区仍应是同一个矩形。
+        assert_eq!(
+            data_table_cell_range(3, 4, 1, 2),
+            data_table_cell_range(1, 2, 3, 4)
+        );
+        assert_eq!(data_table_cell_range(3, 4, 1, 2).len(), 9);
+    }
+
+    #[test]
+    fn row_drag_range_is_inclusive_in_both_directions() {
+        assert_eq!(
+            data_table_index_range(5, 2),
+            BTreeSet::from([2, 3, 4, 5])
+        );
+        assert_eq!(data_table_index_range(5, 2), data_table_index_range(2, 5));
     }
 }
