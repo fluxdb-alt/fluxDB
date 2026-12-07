@@ -4183,6 +4183,7 @@
         "invalid_manifest": "更新清单元数据无效",
         "invalid_signature": "更新清单签名无效，已拒绝安装",
         "unsupported_platform": "当前平台暂不支持应用内更新",
+        "portable": "便携模式不支持应用内更新，请手动下载新版便携包",
         "download": "下载更新包失败",
         "checksum": "更新包校验失败，已拒绝安装",
         "install": "启动更新安装器失败"

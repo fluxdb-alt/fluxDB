@@ -71,10 +71,16 @@ fn acquire_single_instance_windows() -> bool {
     use windows::Win32::System::Threading::CreateMutexW;
 
     // 标识非法时退回默认互斥量名：保住单实例保护，非法标识由数据目录解析处报错退出。
-    let mutex_name_str = match fluxdb_storage::instance_profile() {
+    let mut mutex_name_str = match fluxdb_storage::instance_profile() {
         Ok(Some(profile)) => format!("Global\\FluxDBSingleInstance-{profile}"),
         _ => "Global\\FluxDBSingleInstance".to_string(),
     };
+    // 便携副本按数据目录区分：同一台机器上从不同文件夹运行互不阻塞，
+    // 与便携模式各自独立的数据目录保持一致。
+    if let Some(suffix) = fluxdb_storage::portable_lock_suffix() {
+        mutex_name_str.push('-');
+        mutex_name_str.push_str(&suffix);
+    }
     let mutex_name: Vec<u16> = format!("{mutex_name_str}\0")
         .encode_utf16()
         .collect();

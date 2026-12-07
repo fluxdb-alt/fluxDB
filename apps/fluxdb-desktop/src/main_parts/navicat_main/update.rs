@@ -312,6 +312,7 @@ impl NavicatMain {
             fluxdb_app::UpdateErrorKind::UnsupportedPlatform => {
                 "app.settings.update.error.unsupported_platform"
             }
+            fluxdb_app::UpdateErrorKind::Portable => "app.settings.update.error.portable",
             fluxdb_app::UpdateErrorKind::Download => "app.settings.update.error.download",
             fluxdb_app::UpdateErrorKind::Checksum => "app.settings.update.error.checksum",
             fluxdb_app::UpdateErrorKind::Cancelled => "app.settings.update.cancelled",

@@ -81,6 +81,8 @@ pub enum UpdateErrorKind {
     InvalidManifest,
     InvalidSignature,
     UnsupportedPlatform,
+    /// 便携模式：应用内更新会装到系统目录并脱离便携数据，只支持手动替换。
+    Portable,
     Download,
     Checksum,
     Cancelled,
@@ -156,6 +158,12 @@ fn expected_asset_kind() -> Option<UpdateAssetKind> {
 
 /// 下载并验证最新稳定版清单。自动检测与手动检测共用这一入口。
 pub fn check_for_updates(current_version: &str) -> Result<UpdateCheck, UpdateError> {
+    if fluxdb_storage::portable_mode() {
+        return Err(UpdateError::new(
+            UpdateErrorKind::Portable,
+            "便携模式不支持应用内更新，请手动下载新版便携包",
+        ));
+    }
     let current = semver::Version::parse(current_version).map_err(|error| {
         UpdateError::new(
             UpdateErrorKind::InvalidManifest,
