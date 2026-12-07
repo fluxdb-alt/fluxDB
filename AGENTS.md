@@ -41,6 +41,7 @@
 - 每个版本只发一个 Release；中英文说明分别写入 `release-notes/<tag>/zh-CN.md` 和 `en.md`。
 - 发版顺序固定：更新 Cargo 版本 → 准备中英文说明 → 手动运行三平台 CI 并全绿 → 推送 `v*` tag。
 - 更新签名密钥只配置一次，发版不得重新生成；未配置签名时跳过 `latest.json`，禁止发布未签名清单。
+- 发布完成后「Package Repositories」工作流会刷新 `bucket/`、`Casks/` 并推送 apt 仓库（gh-pages）；需合并其自动 PR。apt 仓库依赖仓库 Pages 指向 `gh-pages` 分支，首次启用后可用 `workflow_dispatch` 补发历史版本。
 
 ## 按任务必读
 | 涉及内容 | 阅读范围 |
