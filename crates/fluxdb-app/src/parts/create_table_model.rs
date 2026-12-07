@@ -83,6 +83,8 @@ pub struct CreateTableColumn {
     pub data_type: String,
     pub enum_values: Vec<String>,
     pub length: String,
+    /// 达梦字符类型的长度单位：`CHAR` / `BYTE`，空串表示沿用数据库默认。
+    pub length_unit: String,
     pub scale: String,
     pub nullable: bool,
     pub primary_key: bool,
@@ -191,6 +193,7 @@ pub enum CreateTableColumnField {
     DataType,
     CustomType,
     Length,
+    LengthUnit,
     Scale,
     DefaultValue,
     Comment,

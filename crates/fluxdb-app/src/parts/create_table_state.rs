@@ -377,6 +377,15 @@ impl CreateTableState {
                     column.length.clear();
                 }
             }
+            CreateTableColumnField::LengthUnit => {
+                let capabilities = provider.type_capabilities(&column.data_type);
+                let unit = value.trim().to_ascii_uppercase();
+                if !capabilities.length_unit {
+                    column.length_unit.clear();
+                } else if matches!(unit.as_str(), "" | "CHAR" | "BYTE") {
+                    column.length_unit = unit;
+                }
+            }
             CreateTableColumnField::Scale => {
                 if provider.type_capabilities(&column.data_type).scale {
                     column.scale = create_table_digits_only(&value);

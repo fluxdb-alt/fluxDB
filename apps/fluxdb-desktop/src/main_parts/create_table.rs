@@ -96,6 +96,7 @@ struct CreateTableFieldsTableRow {
     type_select: Entity<SelectState<SearchableVec<CreateTableTypeOption>>>,
     type_input: Entity<InputState>,
     length_input: Entity<InputState>,
+    length_unit_select: Option<Entity<SelectState<SearchableVec<CreateTableSelectOption>>>>,
     default_input: Entity<InputState>,
     comment_input: Entity<InputState>,
     comment_editor_input: Entity<InputState>,
@@ -774,6 +775,7 @@ impl NavicatMain {
             key,
             CreateTableSelectKey::ColumnCharset(..)
                 | CreateTableSelectKey::ColumnCollation(..)
+                | CreateTableSelectKey::ColumnLengthUnit(..)
                 | CreateTableSelectKey::TableEngine(..)
                 | CreateTableSelectKey::TableCharset(..)
                 | CreateTableSelectKey::TableCollation(..)
@@ -854,6 +856,15 @@ impl NavicatMain {
                                 tab_id,
                                 column_id,
                                 CreateTableColumnField::Collation,
+                                value.clone(),
+                                cx,
+                            );
+                        }
+                        CreateTableSelectKey::ColumnLengthUnit(tab_id, column_id) => {
+                            this.set_create_table_column_input(
+                                tab_id,
+                                column_id,
+                                CreateTableColumnField::LengthUnit,
                                 value.clone(),
                                 cx,
                             );
@@ -1483,6 +1494,21 @@ fn create_table_fields(
                 window,
                 cx,
             ),
+            length_unit_select: create_table_provider(create.database_kind)
+                .type_capabilities(&column.data_type)
+                .length_unit
+                .then(|| {
+                    this.create_table_select(
+                        CreateTableSelectKey::ColumnLengthUnit(tab_id, column.id),
+                        create_table_inherit_select_options(vec![
+                            "BYTE".to_string(),
+                            "CHAR".to_string(),
+                        ]),
+                        &column.length_unit,
+                        window,
+                        cx,
+                    )
+                }),
             default_input: this.create_table_input(
                 CreateTableInputKey::ColumnDefault(tab_id, column.id),
                 tr("app.create_table.field.default"),
@@ -1543,7 +1569,7 @@ fn create_table_fields(
                         .h_full()
                         .flex()
                         .flex_col()
-                        .child(create_table_field_header_row(colors))
+                        .child(create_table_field_header_row(create.database_kind, colors))
                         .child(
                             div()
                                 .flex_1()
@@ -1571,7 +1597,7 @@ fn create_table_fields(
         ))
 }
 
-fn create_table_field_header_row(colors: UiColors) -> Div {
+fn create_table_field_header_row(database_kind: DatabaseKind, colors: UiColors) -> Div {
     div()
         .h(px(32.))
         .flex_none()
@@ -1595,7 +1621,7 @@ fn create_table_field_header_row(colors: UiColors) -> Div {
         ))
         .child(create_table_field_header_cell(
             tr("app.create_table.field.length"),
-            100.,
+            create_table_length_column_width(database_kind),
             colors,
         ))
         .child(create_table_field_header_cell(
@@ -1665,6 +1691,7 @@ fn create_table_field_row(
     let row_index = row.index;
     let type_value = row.column.data_type.clone();
     let length_enabled = create_table_supports_length(database_kind, &row.column.data_type);
+    let length_width = create_table_length_column_width(database_kind);
     div()
         .h(px(34.))
         .flex_none()
@@ -1709,19 +1736,16 @@ fn create_table_field_row(
             colors,
             cx,
         ))
-        .child(
-            create_table_input_cell_enabled(
-                row.length_input,
-                100.,
-                length_enabled,
-                window,
-                colors,
-                cx,
-            )
-            .debug_selector(move || {
-                format!("create-table-length-{row_index}-enabled:{length_enabled}")
-            }),
-        )
+        .child(create_table_length_cell(
+            row.length_input,
+            row.length_unit_select,
+            length_width,
+            length_enabled,
+            row_index,
+            window,
+            colors,
+            cx,
+        ))
         .child(create_table_flag_cell(
             view.clone(),
             tab_id,
@@ -2801,6 +2825,51 @@ fn create_table_input_cell_enabled<T: 'static>(
             input,
             width - 18.,
             enabled,
+            window,
+            colors,
+            cx,
+        ))
+}
+
+fn create_table_length_cell<T: 'static>(
+    input: Entity<InputState>,
+    unit_select: Option<Entity<SelectState<SearchableVec<CreateTableSelectOption>>>>,
+    width: f32,
+    enabled: bool,
+    row_index: usize,
+    window: &mut Window,
+    colors: UiColors,
+    cx: &mut Context<T>,
+) -> Div {
+    let Some(select) = unit_select else {
+        return create_table_input_cell_enabled(input, width, enabled, window, colors, cx)
+            .debug_selector(move || format!("create-table-length-{row_index}-enabled:{enabled}"));
+    };
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .h_full()
+        .border_l_1()
+        .border_color(colors.border_soft)
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_1()
+        .debug_selector(move || format!("create-table-length-{row_index}-enabled:{enabled}"))
+        .child(create_table_input_box_enabled(
+            input,
+            width - 84.,
+            enabled,
+            window,
+            colors,
+            cx,
+        ))
+        .child(create_table_type_select_box(
+            select,
+            64.,
+            tr("app.create_table.field.length_unit"),
+            enabled,
+            false,
             window,
             colors,
             cx,
@@ -4365,6 +4434,14 @@ fn create_table_length_placeholder(database_kind: DatabaseKind, data_type: &str)
     create_table_provider(database_kind)
         .default_length(data_type)
         .unwrap_or("")
+}
+
+fn create_table_length_column_width(database_kind: DatabaseKind) -> f32 {
+    if database_kind == DatabaseKind::Dameng {
+        180.
+    } else {
+        100.
+    }
 }
 
 fn create_table_type_is_known(database_kind: DatabaseKind, data_type: &str) -> bool {
