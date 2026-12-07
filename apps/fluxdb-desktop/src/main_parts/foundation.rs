@@ -208,6 +208,16 @@ fn ui_colors_from_theme(mode: ThemeMode, cx: &App) -> UiColors {
     colors
 }
 
+/// 表格斑马纹行底色。主题的 `list_even` 在浅色主题下接近白底，行间几乎分不出，
+/// 这里固定成可辨识的淡蓝；暗色用略亮的蓝灰，避免与面板底色混在一起。
+fn table_row_stripe_bg(cx: &App) -> gpui::Rgba {
+    if cx.theme().is_dark() {
+        rgb(0x1f2732)
+    } else {
+        rgb(0xe6eef8)
+    }
+}
+
 fn apply_component_theme_colors(mode: ThemeMode, cx: &mut App) {
     let colors = ui_colors_from_theme(mode, cx);
     let accent_hsla = ComponentTheme::global(cx).primary;

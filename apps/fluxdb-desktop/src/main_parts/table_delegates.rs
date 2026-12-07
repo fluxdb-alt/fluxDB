@@ -656,6 +656,7 @@ impl TableDelegate for TableInfoTableDelegate {
 
         div()
             .id(("table-info-row", row_ix))
+            .when(row_ix % 2 == 1, |row| row.bg(table_row_stripe_bg(cx)))
             .when(highlighted, |row| row.bg(cx.theme().table_hover))
     }
 

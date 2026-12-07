@@ -1050,6 +1050,8 @@ impl TableDelegate for DataPageTableDelegate {
         div()
             .id(("row", row_ix))
             .relative()
+            // 斑马纹只画真实行；组件自带的 stripe 会补假行，故由 delegate 提供底色。
+            .when(row_ix % 2 == 1, |this| this.bg(table_row_stripe_bg(cx)))
             .when(hovered_row && !selected_row, |this| this.bg(hovered_row_bg))
             // gpui-component 会在行元素上再追加一层 hover 背景（它只在自身 selected_row 时跳过，
             // 而本表格的选中态由 delegate 自己维护），直接设置 bg 会在鼠标悬停时被覆盖掉。
