@@ -92,6 +92,22 @@ FluxDB 把 MySQL、PostgreSQL、SQL Server、Oracle、TiDB、MariaDB、人大金
 - **Windows**：运行安装器，可选创建桌面快捷方式。
 - **Linux**：面向 Ubuntu 22.04/24.04 等 Debian 系发行版，支持 X11 与 Wayland。执行 `sudo apt install ./fluxdb_<version>_amd64.deb`。
 
+也可以用包管理器安装：
+
+```sh
+# Windows (Scoop)
+scoop bucket add fluxdb https://github.com/fluxdb-alt/fluxDB
+scoop install fluxdb
+
+# macOS (Homebrew，自建 tap；会自动清除未公证应用的隔离属性)
+brew tap fluxdb-alt/fluxdb https://github.com/fluxdb-alt/fluxDB
+brew install --cask fluxdb
+
+# Linux (apt 仓库，Debian/Ubuntu)
+echo "deb [trusted=yes] https://fluxdb-alt.github.io/fluxDB stable main" | sudo tee /etc/apt/sources.list.d/fluxdb.list
+sudo apt update && sudo apt install fluxdb
+```
+
 发布包附带 `.sha256` 校验文件。暂不提供 Windows ARM64、Linux ARM64、AppImage、Flatpak 与 Snap。
 
 MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖本机的 `mysqldump` / `mariadb-dump`、`mysql` / `mariadb`、`pg_dump` / `psql`、`mongodump` / `mongorestore` 与 `mongosh`。没有 `mysqldump` / `pg_dump` 时内置逻辑 SQL 备份仍可用；基础查询和编辑不依赖这些工具。
