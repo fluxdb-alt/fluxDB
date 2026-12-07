@@ -33,6 +33,7 @@ enum CreateTableInputKey {
 enum CreateTableSelectKey {
     ColumnCharset(TabId, u64),
     ColumnCollation(TabId, u64),
+    ColumnLengthUnit(TabId, u64),
     IndexType(TabId, u64),
     IndexMethod(TabId, u64),
     ForeignKeyReferencedDatabase(TabId, u64),

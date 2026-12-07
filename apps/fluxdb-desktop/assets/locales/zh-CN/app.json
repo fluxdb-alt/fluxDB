@@ -3211,6 +3211,7 @@
       "name": "字段名",
       "type": "类型",
       "length": "长度",
+      "length_unit": "单位",
       "nullable": "可为空",
       "primary_key": "主键",
       "default": "默认值",
