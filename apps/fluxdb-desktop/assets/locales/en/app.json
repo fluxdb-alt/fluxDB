@@ -4183,6 +4183,7 @@
         "invalid_manifest": "The update manifest is invalid",
         "invalid_signature": "The update manifest signature is invalid; installation was refused",
         "unsupported_platform": "In-app updates are not supported on this platform",
+        "portable": "In-app updates are not available in portable mode. Download the new portable package manually.",
         "download": "Failed to download the update package",
         "checksum": "The update package checksum is invalid; installation was refused",
         "install": "Failed to start the update installer"

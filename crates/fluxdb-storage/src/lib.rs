@@ -38,6 +38,10 @@ pub mod sync_run_store;
 #[path = "parts/instance_profile.rs"]
 mod instance_profile;
 
+/// 便携模式：exe 同级 `portable.ini` 标记，数据目录跟随程序目录。
+#[path = "parts/portable.rs"]
+mod portable;
+
 #[path = "parts/mcp_clients.rs"]
 mod mcp_clients;
 pub use mcp_clients::McpClientLaunch;
@@ -46,6 +50,12 @@ pub use history_store::{
     QueryHistoryRecord, RedisKeySearchHistoryRecord, RedisWorkbenchHistoryRecord,
 };
 pub use instance_profile::{PROFILE_ENV, instance_profile};
+pub use portable::{PORTABLE_MARKER, lock_suffix as portable_lock_suffix};
+
+/// 当前进程是否运行在便携模式（exe 同级存在 [`PORTABLE_MARKER`]）。
+pub fn portable_mode() -> bool {
+    portable::base_dir().is_some()
+}
 pub use sync_run_store::{
     SyncRunChunkRecord, SyncRunFailureRecord, SyncRunRecord, SyncRunSampleRecord,
     SyncRunTableRecord,
@@ -136,9 +146,15 @@ impl FileStorage {
     /// 设置了实例标识（`FLUXDB_PROFILE`）时目录追加 `-标识` 后缀，使同一台机器上的
     /// 多个实例各自持有独立配置、连接、历史与凭据，可并行运行；未设置时布局不变。
     ///
+    /// 便携模式（exe 同级存在 `portable.ini`）优先：根目录改为 `<exe目录>/data`，
+    /// 同样受实例标识影响，保证配置、连接、历史与凭据跟随程序目录。
+    ///
     /// 解析失败（系统目录不存在等极端环境）返回 Err，由调用方给出可见错误；
     /// 不再静默回退到当前目录/安装目录。
     pub fn default_root() -> Result<PathBuf> {
+        if let Some(base) = portable::base_dir() {
+            return Ok(base.join(instance_profile::app_dir_name(portable::data_dir_name())?));
+        }
         #[cfg(target_os = "macos")]
         let base = dirs::data_dir();
         #[cfg(target_os = "windows")]
@@ -167,11 +183,17 @@ impl FileStorage {
     /// - Linux：`$XDG_STATE_HOME/fluxdb/logs`，缺省 `~/.local/state/fluxdb/logs`
     /// - macOS/Windows：持久化根目录下 `logs/`（与历史布局一致）
     ///
-    /// 与 `default_root` 同样受实例标识影响，保证并行实例的日志互不混淆。
+    /// 与 `default_root` 同样受实例标识与便携模式影响：便携模式下日志写入
+    /// `<exe目录>/data[-标识]/logs`，随程序目录一起搬移。
     ///
     /// 日志目录解析失败不阻断启动，回退系统临时目录（调用方应记录该降级）。
     pub fn default_log_dir() -> PathBuf {
         let fallback = || std::env::temp_dir().join("fluxdb").join("logs");
+        if portable::base_dir().is_some() {
+            return Self::default_root()
+                .map(|root| root.join("logs"))
+                .unwrap_or_else(|_| fallback());
+        }
         #[cfg(target_os = "linux")]
         {
             let state = std::env::var_os("XDG_STATE_HOME")

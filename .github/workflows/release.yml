@@ -105,6 +105,33 @@ jobs:
           "$($hash.Hash.ToLower())  $($setup[0].Name)" | Set-Content "$($setup[0].FullName).sha256"
           "artifact=$($setup[0].FullName)" | Add-Content $env:GITHUB_ENV
 
+      - name: Build Windows portable package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $name = "FluxDB-$version-windows-x64-portable"
+          $staging = "target/windows-portable/$name"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/fluxdb-desktop.exe" $staging
+          Copy-Item "apps/fluxdb-desktop/assets" "$staging/assets" -Recurse
+          # 标记文件让解压后的程序把数据写入同级 data 目录。
+          Set-Content -Path "$staging/portable.ini" -Value "; FluxDB portable mode: data is stored in the data folder next to this file."
+          $zip = "target/windows-portable/$name.zip"
+          Compress-Archive -Path "$staging/*" -DestinationPath $zip
+          $hash = Get-FileHash $zip -Algorithm SHA256
+          "$($hash.Hash.ToLower())  $name.zip" | Set-Content "$zip.sha256"
+          "portable_artifact=$zip" | Add-Content $env:GITHUB_ENV
+
+      - name: Upload Windows portable package
+        if: runner.os == 'Windows'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.portable_artifact }}
+            ${{ env.portable_artifact }}.sha256
+          fail_on_unmatched_files: true
+
       - name: Build Linux desktop binary
         if: runner.os == 'Linux'
         run: cargo build --locked --release --target ${{ matrix.target }} -p fluxdb-desktop
