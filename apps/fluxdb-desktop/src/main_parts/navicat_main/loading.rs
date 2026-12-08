@@ -776,7 +776,7 @@ impl NavicatMain {
         else {
             return;
         };
-        let Some(table_state) = self.data_table_states.get(&tab_id) else {
+        let Some(table_state) = self.data_table_states.get(&tab_id).cloned() else {
             return;
         };
         let redis_table_width = table_state.read(cx).delegate().redis_table_width();
@@ -806,7 +806,7 @@ impl NavicatMain {
         );
         self.apply_foreign_key_targets_to_delegate(tab_id, &mut delegate);
         if !delegate.redis_page {
-            self.apply_data_table_column_widths(&mut delegate);
+            self.apply_data_table_column_widths(&mut delegate, cx);
         }
         table_state.update(cx, |table, cx| {
             *table.delegate_mut() = delegate;

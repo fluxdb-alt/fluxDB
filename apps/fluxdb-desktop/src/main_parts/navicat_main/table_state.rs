@@ -120,7 +120,7 @@ impl NavicatMain {
         );
         self.apply_foreign_key_targets_to_delegate(tab_id, &mut delegate);
         if !delegate.redis_page {
-            self.apply_data_table_column_widths(&mut delegate);
+            self.apply_data_table_column_widths(&mut delegate, cx);
         }
         let table_state = cx.new(|cx| {
             TableState::new(delegate, window, cx)
@@ -187,7 +187,7 @@ impl NavicatMain {
             self.query_result_sort_handler(cx),
         );
         apply_data_table_source_row_indexes(&mut delegate, source_row_indexes);
-        self.apply_data_table_column_widths(&mut delegate);
+        self.apply_data_table_column_widths(&mut delegate, cx);
         if let Some(table_state) = self.query_result_table_states.get(&key) {
             table_state.update(cx, |table, cx| {
                 let old = table.delegate();
@@ -298,7 +298,7 @@ impl NavicatMain {
             self.query_result_sort_handler(cx),
         );
         apply_data_table_source_row_indexes(&mut delegate, &sorted_page.source_row_indexes);
-        self.apply_data_table_column_widths(&mut delegate);
+        self.apply_data_table_column_widths(&mut delegate, cx);
         table_state.update(cx, |table, cx| {
             let old = table.delegate();
             let columns_changed = !data_table_columns_match(&old.columns, &delegate.columns);
@@ -374,16 +374,34 @@ impl NavicatMain {
         }
     }
 
-    fn apply_data_table_column_widths(&self, delegate: &mut DataPageTableDelegate) {
+    /// 应用列宽：用户拖过的宽度优先，其余数据页列按内容自适应。
+    ///
+    /// 自适应结果写回宽度表，翻页/排序重建表格时不再按新一页重新估算，
+    /// 避免列宽随数据跳动；用户拖动仍会覆盖对应列的宽度。
+    fn apply_data_table_column_widths(
+        &mut self,
+        delegate: &mut DataPageTableDelegate,
+        cx: &gpui::App,
+    ) {
         let key = DataTableWidthKey {
             tab_id: delegate.tab_id,
             pane_id: delegate.pane_id,
             query_result_page_index: delegate.query_result_page_index,
         };
-        let Some(widths) = self.data_table_column_widths.get(&key) else {
-            return;
-        };
-        apply_data_table_column_widths(&mut delegate.columns, widths);
+        let auto_fit = self.controller.state().settings.data_table_auto_fit_columns;
+        let fitted = (auto_fit
+            && delegate.query_result_page_index.is_none()
+            && !delegate.redis_page)
+            .then(|| fitted_data_table_column_widths(delegate, ui_font_scale(cx)));
+        let widths = self.data_table_column_widths.entry(key).or_default();
+        for (col_ix, column) in delegate.columns.iter_mut().enumerate() {
+            if let Some(width) = widths.get(column.key.as_ref()) {
+                column.width = *width;
+            } else if let Some(width) = fitted.as_ref().and_then(|fitted| fitted.get(col_ix)) {
+                column.width = *width;
+                widths.insert(column.key.to_string(), *width);
+            }
+        }
     }
 
     fn query_result_sort_handler(&self, cx: &mut Context<Self>) -> DataTableSortHandler {
@@ -627,7 +645,7 @@ impl NavicatMain {
         };
         let mut profile = fluxdb_editor_core::EditorProfile::default();
         profile.language_id = dialect.language_id().to_string();
-        profile.show_line_numbers = true;
+        profile.show_line_numbers = settings.editor_show_line_numbers;
         profile.show_folding = true;
         profile.completion_trigger = fluxdb_editor_core::CompletionTrigger::Auto;
         profile.completion_trigger_chars = vec!['.', ' '];
@@ -642,7 +660,7 @@ impl NavicatMain {
             font: code_font_family(&settings),
             font_size: settings.editor_font_size.clamp(10, 24) as f32,
             line_height: settings.editor_line_height.clamp(13, 28) as f32,
-            gutter_line_numbers: true,
+            gutter_line_numbers: settings.editor_show_line_numbers,
         };
         let sql_editor = cx.new(|cx| {
             editor_component::Editor::new(initial_text, providers, Some(config), window, cx)
@@ -815,7 +833,7 @@ impl NavicatMain {
         };
         let mut profile = fluxdb_editor_core::EditorProfile::default();
         profile.language_id = "redis".to_string();
-        profile.show_line_numbers = true;
+        profile.show_line_numbers = settings.editor_show_line_numbers;
         profile.show_folding = false;
         profile.completion_trigger = fluxdb_editor_core::CompletionTrigger::Auto;
         profile.completion_trigger_chars = vec![' ', '.', '@'];
@@ -825,7 +843,7 @@ impl NavicatMain {
             font: code_font_family(&settings),
             font_size: settings.editor_font_size.clamp(10, 24) as f32,
             line_height: settings.editor_line_height.clamp(13, 28) as f32,
-            gutter_line_numbers: true,
+            gutter_line_numbers: settings.editor_show_line_numbers,
         };
         let editor = cx.new(|cx| {
             editor_component::Editor::new(
@@ -898,7 +916,7 @@ impl NavicatMain {
 
         let mut profile = fluxdb_editor_core::EditorProfile::default();
         profile.language_id = "plain".to_string();
-        profile.show_line_numbers = true;
+        profile.show_line_numbers = settings.editor_show_line_numbers;
         profile.show_folding = false;
         profile.completion_trigger = fluxdb_editor_core::CompletionTrigger::Auto;
         profile.completion_trigger_chars = vec!['.', '[', ' '];
@@ -907,7 +925,7 @@ impl NavicatMain {
             font: code_font_family(&settings),
             font_size: settings.editor_font_size.clamp(10, 24) as f32,
             line_height: settings.editor_line_height.clamp(13, 28) as f32,
-            gutter_line_numbers: true,
+            gutter_line_numbers: settings.editor_show_line_numbers,
         };
         // 连接已删除时仍可打开工作台（执行时才报错），但没有连接配置就不装补全，
         // 否则补全适配器会拿一份空配置去建连。

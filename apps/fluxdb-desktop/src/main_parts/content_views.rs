@@ -351,6 +351,7 @@ fn workbench_home(
 include!("settings/navigation.rs");
 include!("settings/editor.rs");
 include!("settings/appearance.rs");
+include!("settings/personalization.rs");
 include!("settings/theme_editor.rs");
 include!("settings/zed_theme.rs");
 include!("settings/vscode_theme.rs");

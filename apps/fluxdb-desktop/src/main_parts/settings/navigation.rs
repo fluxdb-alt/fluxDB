@@ -127,6 +127,7 @@ fn settings_sidebar_groups(
             item(SettingsPanelSection::Editor),
             item(SettingsPanelSection::Shortcuts),
             item(SettingsPanelSection::Appearance),
+            item(SettingsPanelSection::Personalization),
         ]),
         SidebarGroup::new(tr("app.settings.group.data_connections")).children([
             item(SettingsPanelSection::Data),
@@ -251,6 +252,17 @@ fn settings_panel_header(
                 cx,
             ))
         })
+        .when(
+            active_section == SettingsPanelSection::Personalization,
+            |this| {
+                this.child(settings_section_header_actions(
+                    SettingsPanelSection::Personalization,
+                    &state.settings,
+                    &editor_draft,
+                    cx,
+                ))
+            },
+        )
         .when(active_section == SettingsPanelSection::System, |this| {
             this.child(settings_section_header_actions(
                 SettingsPanelSection::System,
@@ -329,6 +341,9 @@ fn settings_panel_body(
             window,
             cx,
         ),
+        SettingsPanelSection::Personalization => {
+            settings_personalization_panel(&editor_draft, colors, cx)
+        }
         SettingsPanelSection::System => settings_system_panel(&editor_draft, colors, cx),
         SettingsPanelSection::Data => {
             settings_data_panel(&editor_draft, clients, data_groups, colors, window, cx)

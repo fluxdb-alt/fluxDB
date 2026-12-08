@@ -546,6 +546,7 @@ fn settings_ai_section_key(section: SettingsPanelSection) -> &'static str {
         SettingsPanelSection::Editor => "editor",
         SettingsPanelSection::Shortcuts => "shortcuts",
         SettingsPanelSection::Appearance => "appearance",
+        SettingsPanelSection::Personalization => "personalization",
         SettingsPanelSection::System => "system",
         SettingsPanelSection::Data => "data",
         SettingsPanelSection::ConnectionSecurity => "connection_security",

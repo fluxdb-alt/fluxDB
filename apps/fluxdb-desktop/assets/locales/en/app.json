@@ -3851,6 +3851,7 @@
       "editor": "Editor",
       "shortcuts": "Shortcuts",
       "appearance": "Appearance",
+      "personalization": "Personalization",
       "system": "System",
       "data": "Data",
       "connection_security": "Connections & security",
@@ -3865,6 +3866,7 @@
       "editor": "Preferences for the SQL editor and query execution",
       "shortcuts": "Review application and editor shortcuts",
       "appearance": "Theme, language, and application appearance",
+      "personalization": "Data tables, editor line numbers, and window close behavior",
       "system": "Startup, diagnostics, local data, and advanced options",
       "data": "Tables, backup folders, and database client configuration",
       "connection_security": "Connection behavior and sensitive-data policy",
@@ -3879,7 +3881,8 @@
       "pending": "Not available yet",
       "enabled": "Enabled",
       "developing": "In development",
-      "supported": "Supported"
+      "supported": "Supported",
+      "unsupported": "Not supported"
     },
     "message": {
       "saved": "Settings saved",
@@ -3893,7 +3896,29 @@
       "update_reset": "Update defaults restored. Save to apply.",
       "data_reset": "Data defaults restored. Save to apply.",
       "appearance_reset": "Appearance defaults restored. Save to apply.",
+      "personalization_reset": "Personalization defaults restored. Save to apply.",
       "word_wrap_updated": "Word wrapping updated"
+    },
+    "personalization": {
+      "group": {
+        "table": "Data table",
+        "editor": "Editor",
+        "window": "Window"
+      },
+      "striped": "Zebra striping",
+      "striped_detail": "Alternate row backgrounds in data tables for easier horizontal tracking",
+      "depth": {
+        "light": "Light",
+        "medium": "Medium",
+        "strong": "Strong"
+      },
+      "auto_fit_columns": "Fit column widths to content",
+      "auto_fit_columns_detail": "Newly opened data pages size columns from headers and content; manually dragged widths are kept",
+      "line_numbers": "Show line numbers",
+      "line_numbers_detail": "Show the line-number gutter in the SQL editor and Redis / Mongo workbench editors",
+      "close_to_tray": "Minimize to tray when closing",
+      "close_to_tray_detail": "When on, closing the main window hides it to the system tray; when off, the app quits and still confirms unsaved work",
+      "close_to_tray_unsupported": "This platform does not support minimizing to the tray; closing the window follows the system default"
     },
     "appearance": {
       "group": {

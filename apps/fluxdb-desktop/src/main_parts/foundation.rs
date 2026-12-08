@@ -26,6 +26,13 @@ fn ui_text_size(size: f32) -> gpui::Rems {
     gpui::rems(size / UI_FONT_BASE_SIZE)
 }
 
+/// 当前界面字号相对设计基准的缩放比。
+///
+/// 用于拿不到 `Window`、只能按设计字号估算尺寸的重建路径（如数据页列宽自适应）。
+fn ui_font_scale(cx: &gpui::App) -> f32 {
+    f32::from(cx.theme().font_size) / UI_FONT_BASE_SIZE
+}
+
 /// 代码/编辑器实际使用的字体族：用户选择为空时回退平台等宽字体。
 fn code_font_family(settings: &Settings) -> String {
     let family = settings.editor_font_family.trim();
@@ -49,6 +56,7 @@ fn apply_code_editor_settings(
         settings.editor_word_wrap,
         settings.editor_tab_width as usize,
     );
+    editor.set_line_numbers(settings.editor_show_line_numbers, cx);
 }
 
 /// 字体选择项。`family` 为空表示跟随平台默认，避免把「系统默认」写进持久化值。
@@ -208,14 +216,11 @@ fn ui_colors_from_theme(mode: ThemeMode, cx: &App) -> UiColors {
     colors
 }
 
-/// 表格斑马纹行底色。主题的 `list_even` 在浅色主题下接近白底，行间几乎分不出，
-/// 这里固定成可辨识的淡蓝；暗色用略亮的蓝灰，避免与面板底色混在一起。
-fn table_row_stripe_bg(cx: &App) -> gpui::Rgba {
-    if cx.theme().is_dark() {
-        rgb(0x1f2732)
-    } else {
-        rgb(0xe6eef8)
-    }
+/// 表格斑马纹行底色，统一取自主题 token `table_even`。
+fn table_row_stripe_bg(cx: &App) -> gpui::Hsla {
+    // 斑马纹底色统一取主题 token；关闭斑马纹时该 token 等于表格底色，隔行不可见。
+    // 数据页、查询结果与 Redis 详情表都走这里，保证同一个个性化开关全局一致。
+    cx.theme().tokens.table_even.color
 }
 
 fn apply_component_theme_colors(mode: ThemeMode, cx: &mut App) {
@@ -312,6 +317,23 @@ fn apply_global_theme_settings(settings: &Settings, cx: &mut App) {
         settings.global_font_family.trim().into()
     };
     theme.font_size = px(settings.effective_ui_font_size() as f32);
+    // 斑马纹底色跟随主题：以表格底色为底叠加前景色，避免写死颜色在明暗主题下失真。
+    // 0/1/2 三档分别对应约 4% / 7% / 10% 的叠加比例。
+    // 关闭斑马纹时令该 token 等于表格底色，隔行行与普通行同色；表格行仍由
+    // `table_row_stripe_bg` 无条件取此 token 绘制，因此无需改各表渲染逻辑。
+    let table_bg = theme.tokens.table.color;
+    theme.tokens.table_even = if settings.data_table_striped {
+        let stripe_overlay = match settings.data_table_stripe_depth {
+            0 => 0.04,
+            2 => 0.10,
+            _ => 0.07,
+        };
+        table_bg
+            .blend(theme.colors.foreground.opacity(stripe_overlay))
+            .into()
+    } else {
+        table_bg.into()
+    };
     // 供 gpui-component 内部的代码编辑器/等宽控件使用；自研编辑器另行注入。
     theme.mono_font_family = code_font_family(settings).into();
     if settings.reduce_motion {

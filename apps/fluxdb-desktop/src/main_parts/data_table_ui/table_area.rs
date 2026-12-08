@@ -16,6 +16,8 @@ fn component_data_table(
         .min_h(px(0.))
         .overflow_hidden()
         .child(
+            // 斑马纹由 delegate 按真实数据行绘制（组件自带的 stripe 会填充假行），
+            // 这里保持关闭，斑马纹开关与深度由主题 token `table_even` 控制。
             DataTable::new(&table_state)
                 .stripe(false)
                 .bordered(false)
