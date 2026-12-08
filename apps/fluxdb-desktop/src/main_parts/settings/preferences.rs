@@ -8,6 +8,14 @@ fn settings_editor_changed(saved: &Settings, draft: &Settings) -> bool {
         || saved.editor_word_wrap != draft.editor_word_wrap
 }
 
+fn settings_personalization_changed(saved: &Settings, draft: &Settings) -> bool {
+    saved.data_table_striped != draft.data_table_striped
+        || saved.data_table_stripe_depth != draft.data_table_stripe_depth
+        || saved.data_table_auto_fit_columns != draft.data_table_auto_fit_columns
+        || saved.editor_show_line_numbers != draft.editor_show_line_numbers
+        || saved.close_to_tray != draft.close_to_tray
+}
+
 fn settings_changed(saved: &Settings, draft: &Settings) -> bool {
     saved != draft
 }
@@ -23,6 +31,7 @@ fn settings_section_changed(
         | SettingsPanelSection::AiAgents
         | SettingsPanelSection::AiSessions => false,
         SettingsPanelSection::Editor => settings_editor_changed(saved, draft),
+        SettingsPanelSection::Personalization => settings_personalization_changed(saved, draft),
         SettingsPanelSection::Shortcuts => saved.custom_keybindings != draft.custom_keybindings,
         SettingsPanelSection::Appearance => {
             saved.theme != draft.theme
@@ -88,6 +97,9 @@ fn settings_apply_section_fields(
         | SettingsPanelSection::AiAgents
         | SettingsPanelSection::AiSessions => {}
         SettingsPanelSection::Editor => settings_apply_editor_fields(settings, draft),
+        SettingsPanelSection::Personalization => {
+            settings_apply_personalization_fields(settings, draft)
+        }
         SettingsPanelSection::Shortcuts => {
             settings.custom_keybindings = draft.custom_keybindings.clone();
             settings.table_shortcut_groups = draft.table_shortcut_groups.clone();
@@ -138,6 +150,23 @@ fn reset_settings_section(
                 defaults.performance_diagnostics;
             this.show_message(
                 tr("app.settings.message.system_reset"),
+                AppMessageKind::Info,
+                cx,
+            );
+            cx.notify();
+        }
+        SettingsPanelSection::Personalization => {
+            let defaults = Settings::default();
+            this.settings_editor_draft.data_table_striped = defaults.data_table_striped;
+            this.settings_editor_draft.data_table_stripe_depth =
+                defaults.data_table_stripe_depth;
+            this.settings_editor_draft.data_table_auto_fit_columns =
+                defaults.data_table_auto_fit_columns;
+            this.settings_editor_draft.editor_show_line_numbers =
+                defaults.editor_show_line_numbers;
+            this.settings_editor_draft.close_to_tray = defaults.close_to_tray;
+            this.show_message(
+                tr("app.settings.message.personalization_reset"),
                 AppMessageKind::Info,
                 cx,
             );
@@ -207,6 +236,19 @@ fn save_settings_section_from_ui(
     if section == SettingsPanelSection::Appearance {
         this.preview_settings(cx);
     }
+    // 个性化项保存后要立即作用于已打开的编辑器和主题（行号列宽参与布局，
+    // 斑马纹底色由主题 token 提供），不能等下次重建。这里只用已落盘的设置，
+    // 不能走 `preview_settings`，否则会把其它分区未保存的草稿一起套用。
+    if section == SettingsPanelSection::Personalization {
+        let settings = this.controller.state().settings.clone();
+        apply_registered_theme(&settings, this.theme_mode, cx);
+        apply_component_theme_colors(this.theme_mode, cx);
+        for editor in this.query_editors.values() {
+            editor.update(cx, |editor, cx| {
+                apply_code_editor_settings(editor, &settings, cx);
+            });
+        }
+    }
     this.sync_settings_tab_dirty();
     this.show_message(
         match section {
@@ -228,6 +270,14 @@ fn settings_apply_editor_fields(settings: &mut Settings, draft: &Settings) {
     settings.confirm_dangerous_redis = draft.confirm_dangerous_redis;
     settings.editor_tab_width = draft.editor_tab_width;
     settings.editor_word_wrap = draft.editor_word_wrap;
+}
+
+fn settings_apply_personalization_fields(settings: &mut Settings, draft: &Settings) {
+    settings.data_table_striped = draft.data_table_striped;
+    settings.data_table_stripe_depth = draft.data_table_stripe_depth;
+    settings.data_table_auto_fit_columns = draft.data_table_auto_fit_columns;
+    settings.editor_show_line_numbers = draft.editor_show_line_numbers;
+    settings.close_to_tray = draft.close_to_tray;
 }
 
 fn settings_default_editor_draft(saved: &Settings) -> Settings {

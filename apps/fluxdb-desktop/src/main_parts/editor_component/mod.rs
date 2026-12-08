@@ -1167,6 +1167,23 @@ impl Editor {
         }
     }
 
+    /// 设置是否绘制 gutter 行号列。
+    ///
+    /// 行号列宽参与正文布局，切换后必须清掉按宽度计算的缓存并重建展示，
+    /// 否则行号关闭后正文仍从旧偏移开始绘制。
+    pub(crate) fn set_line_numbers(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.shows_line_numbers() == enabled {
+            return;
+        }
+        self.gutter_line_numbers = enabled;
+        self.profile.show_line_numbers = enabled;
+        self.content_width_cache.borrow_mut().take();
+        self.line_width_hint.borrow_mut().take();
+        self.shaped_line_cache.borrow_mut().clear();
+        self.rebuild_display();
+        cx.notify();
+    }
+
     /// 注入主题配色（整改设计 4.2）。主题只影响绘制颜色，不影响布局几何；
     /// 宿主在主题切换时对本编辑器调用此方法。
     pub(crate) fn set_theme(&mut self, theme: EditorTheme, cx: &mut Context<Self>) {

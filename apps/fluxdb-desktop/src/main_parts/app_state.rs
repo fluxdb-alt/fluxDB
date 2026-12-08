@@ -110,6 +110,7 @@ enum SettingsPanelSection {
     Editor,
     Shortcuts,
     Appearance,
+    Personalization,
     System,
     Data,
     ConnectionSecurity,

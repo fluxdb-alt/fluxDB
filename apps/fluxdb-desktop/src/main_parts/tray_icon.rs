@@ -108,10 +108,23 @@ fn activate_main_window(cx: &mut App) {
     }
 }
 
+/// 关闭主窗口：按设置选择隐藏到托盘或走统一退出流程。
+///
+/// 退出走 `request_app_quit`，未保存内容仍会弹出确认；直接 `cx.quit()` 会绕过确认。
 #[cfg(target_os = "macos")]
 fn install_close_to_tray(window: &Window, cx: &mut App) {
-    window.on_window_should_close(cx, |_, cx| {
-        cx.hide();
+    window.on_window_should_close(cx, |window, cx| {
+        let close_to_tray = window
+            .root::<Root>()
+            .flatten()
+            .and_then(|root| navicat_main_from_root(root.read(cx)))
+            .map(|main| main.read(cx).controller.state().settings.close_to_tray)
+            .unwrap_or(true);
+        if close_to_tray {
+            cx.hide();
+        } else {
+            cx.defer(request_app_quit);
+        }
         false
     });
 }

@@ -536,6 +536,7 @@ fn settings_section_label(section: SettingsPanelSection) -> SharedString {
         SettingsPanelSection::Editor => tr("app.settings.section.editor"),
         SettingsPanelSection::Shortcuts => tr("app.settings.section.shortcuts"),
         SettingsPanelSection::Appearance => tr("app.settings.section.appearance"),
+        SettingsPanelSection::Personalization => tr("app.settings.section.personalization"),
         SettingsPanelSection::System => tr("app.settings.section.system"),
         SettingsPanelSection::Data => tr("app.settings.section.data"),
         SettingsPanelSection::ConnectionSecurity => tr("app.settings.section.connection_security"),
@@ -553,6 +554,9 @@ fn settings_section_description(section: SettingsPanelSection) -> SharedString {
         SettingsPanelSection::Editor => tr("app.settings.description.editor"),
         SettingsPanelSection::Shortcuts => tr("app.settings.description.shortcuts"),
         SettingsPanelSection::Appearance => tr("app.settings.description.appearance"),
+        SettingsPanelSection::Personalization => {
+            tr("app.settings.description.personalization")
+        }
         SettingsPanelSection::System => tr("app.settings.description.system"),
         SettingsPanelSection::Data => tr("app.settings.description.data"),
         SettingsPanelSection::ConnectionSecurity => {

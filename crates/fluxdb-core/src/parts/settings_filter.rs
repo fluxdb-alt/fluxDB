@@ -199,6 +199,21 @@ pub struct Settings {
     pub editor_tab_width: u32,
     #[serde(default)]
     pub editor_word_wrap: bool,
+    /// 代码编辑器（SQL / Redis / Mongo 工作台）是否绘制行号列。
+    #[serde(default = "default_true")]
+    pub editor_show_line_numbers: bool,
+    /// 数据表格是否显示斑马纹（隔行底色）。
+    #[serde(default)]
+    pub data_table_striped: bool,
+    /// 斑马纹与表格底色的差异程度：0 浅 / 1 中 / 2 深；仅在 `data_table_striped` 开启时可见。
+    #[serde(default = "default_data_table_stripe_depth")]
+    pub data_table_stripe_depth: u8,
+    /// 数据页是否按内容自适应列宽；关闭后使用列默认宽度，用户拖动过的列仍保留拖动值。
+    #[serde(default)]
+    pub data_table_auto_fit_columns: bool,
+    /// 关闭主窗口时是否最小化到系统托盘；false 表示直接退出（未保存内容仍会确认）。
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
     #[serde(default = "default_dangerous_sql_confirmation")]
     pub confirm_dangerous_sql: bool,
     /// Redis Workbench 执行破坏性命令（FLUSHDB/FLUSHALL 等）前是否二次确认。
@@ -330,6 +345,11 @@ impl Default for Settings {
             editor_font_family: String::new(),
             editor_tab_width: default_editor_tab_width(),
             editor_word_wrap: false,
+            editor_show_line_numbers: true,
+            data_table_striped: false,
+            data_table_stripe_depth: default_data_table_stripe_depth(),
+            data_table_auto_fit_columns: false,
+            close_to_tray: true,
             confirm_dangerous_sql: default_dangerous_sql_confirmation(),
             confirm_dangerous_redis: default_dangerous_sql_confirmation(),
             dangerous_sql_actions: default_dangerous_sql_actions(),
@@ -435,6 +455,11 @@ fn default_editor_line_height() -> u32 {
 
 fn default_editor_tab_width() -> u32 {
     4
+}
+
+/// 斑马纹默认取中间档，避免首次开启时过浅或过重。
+fn default_data_table_stripe_depth() -> u8 {
+    1
 }
 
 fn default_dangerous_sql_confirmation() -> bool {
