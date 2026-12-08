@@ -380,3 +380,119 @@ fn numbered_tabs_and_table_group_picker_work_in_production_view(cx: &mut TestApp
         "digit selection must close the picker"
     );
 }
+
+/// 打开新标签后，二级标签栏应自动横向滚动，让活动标签保持可见（issue #192）。
+#[gpui::test]
+fn opening_new_tab_scrolls_it_into_view(cx: &mut TestAppContext) {
+    use fluxdb_app::{AppCommand, AppEvent};
+    use fluxdb_core::{ConnectionConfig, ConnectionId, DatabaseKind, Endpoint};
+
+    let _guard = locale_guard();
+    let temp = tempfile::tempdir().expect("isolated profile");
+    let storage = FileStorage::new(temp.path().join("profile"));
+    let settings = Settings {
+        locale: "en".into(),
+        ..Default::default()
+    };
+    storage.save_settings(&settings).expect("settings");
+    init_i18n(
+        &app_assets_base_path().join("locales"),
+        &storage.root_dir().join("locales"),
+        "en",
+    );
+
+    let mut controller = AppController::new();
+    controller.dispatch(AppCommand::SaveSettings(settings));
+    controller.dispatch(AppCommand::ReplaceConnections(vec![ConnectionConfig {
+        id: ConnectionId(1),
+        name: "scroll-sqlite".into(),
+        kind: DatabaseKind::Sqlite,
+        endpoint: Endpoint::SqliteFile {
+            path: temp.path().join("scroll.sqlite"),
+            read_only: true,
+        },
+        options: Default::default(),
+        redis_profile: None,
+        mysql_profile: None,
+        postgres_profile: None,
+        dameng_profile: None,
+        mongo_profile: None,
+        sqlserver_profile: None,
+        oracle_profile: None,
+    }]));
+
+    // 初始标签数足够多，窄窗口下标签栏必然横向溢出。
+    for _ in 0..8 {
+        controller.dispatch(AppCommand::OpenQueryEditorInDatabase {
+            connection_id: ConnectionId(1),
+            database: Some("main".into()),
+            schema: None,
+        });
+    }
+
+    cx.update(|cx| {
+        extend_component_i18n();
+        gpui_component::init(cx);
+    });
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = navicat_main_new(
+                window,
+                cx,
+                controller,
+                storage,
+                gpui_component::ThemeMode::Light,
+            );
+            app.ai_chat.recovery_pending = false;
+            app
+        });
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(720.), gpui::px(600.)));
+    let view = cx.update(|window, cx| {
+        window
+            .root::<Root>()
+            .expect("root")
+            .expect("typed root")
+            .read(cx)
+            .view()
+            .clone()
+            .downcast::<NavicatMain>()
+            .expect("production view")
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+
+    let new_tab = cx.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            let AppEvent::TabOpened(tab_id) = app.dispatch(
+                AppCommand::OpenQueryEditorInDatabase {
+                    connection_id: ConnectionId(1),
+                    database: Some("main".into()),
+                    schema: None,
+                },
+                cx,
+            ) else {
+                panic!("new query tab");
+            };
+            tab_id
+        })
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+
+    let row = cx
+        .debug_bounds("table-tab-row")
+        .expect("table tab row should render");
+    let selector: &'static str =
+        Box::leak(format!("workspace-tab:{}", new_tab.0).into_boxed_str());
+    let tab = cx.debug_bounds(selector).expect("new tab should render");
+    assert!(
+        tab.right() <= row.right() + px(1.),
+        "new tab must be scrolled into view: tab={tab:?}, row={row:?}"
+    );
+    assert!(
+        tab.left() >= row.left() - px(1.),
+        "new tab must not be scrolled past the left edge: tab={tab:?}, row={row:?}"
+    );
+}
