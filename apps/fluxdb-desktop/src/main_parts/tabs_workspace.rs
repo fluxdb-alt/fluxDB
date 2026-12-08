@@ -1,7 +1,7 @@
 fn tabs(
     compact: bool,
     state: &AppState,
-    app: &NavicatMain,
+    app: &mut NavicatMain,
     window: &mut Window,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
@@ -9,6 +9,9 @@ fn tabs(
     let groups =
         order_first_level_tab_groups(first_level_tab_groups(state), &app.workspace_tab_order);
     let active_scope = active_first_level_scope(state);
+    // 仅在活动标签变化时滚动一次：新开表/查询窗口需要立刻可见，同时不干扰用户手动横向滚动。
+    let scroll_to_active = app.tab_scroll_active != state.active_tab;
+    app.tab_scroll_active = state.active_tab;
     let show_first_level = !groups.is_empty();
     let show_second_level = show_first_level && first_level_has_second_row(active_scope.as_ref());
     let height = if !show_first_level {
@@ -38,6 +41,8 @@ fn tabs(
                 app.hovered_first_level_tab.as_ref(),
                 compact,
                 available_width,
+                &app.first_level_tab_scroll,
+                scroll_to_active,
                 colors,
                 cx,
             ));
@@ -50,6 +55,8 @@ fn tabs(
                 &app.tab_order,
                 &app.pinned_tabs,
                 app.hovered_tab,
+                &app.table_tab_scroll,
+                scroll_to_active,
                 colors,
                 cx,
             ));
@@ -66,12 +73,20 @@ fn tabs(
             .flex_1()
             .flex()
             .min_w(px(0.))
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .track_scroll(&app.table_tab_scroll);
         let tabs = order_tab_refs(
             state.tabs.iter().collect::<Vec<_>>(),
             &app.tab_order,
             &app.pinned_tabs,
         );
+        if scroll_to_active
+            && let Some(index) = tabs
+                .iter()
+                .position(|tab| Some(tab.id) == state.active_tab)
+        {
+            app.table_tab_scroll.scroll_to_item(index);
+        }
         for tab in tabs {
             row = row.child(tab_view_with_context(
                 tab,
@@ -860,6 +875,8 @@ fn first_level_tab_row(
     hovered_scope: Option<&FirstLevelScope>,
     compact: bool,
     available_width: f32,
+    scroll: &ScrollHandle,
+    scroll_to_active: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -878,7 +895,15 @@ fn first_level_tab_row(
         .gap_1()
         .flex()
         .items_end()
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .track_scroll(scroll);
+
+    if scroll_to_active
+        && let Some(scope) = active_scope
+        && let Some(index) = groups.iter().position(|group| group.scope() == *scope)
+    {
+        scroll.scroll_to_item(index);
+    }
 
     for group in groups {
         let group_scope = group.scope();
@@ -920,6 +945,8 @@ fn table_tab_row(
     tab_order: &[TabId],
     pinned_tabs: &BTreeSet<TabId>,
     hovered_tab: Option<TabId>,
+    scroll: &ScrollHandle,
+    scroll_to_active: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -940,15 +967,25 @@ fn table_tab_row(
         .items_center()
         .gap_1()
         .px_1()
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .track_scroll(scroll);
 
     let scoped_tabs = state
         .tabs
         .iter()
         .filter(|tab| tab_matches_workspace_scope(tab, active_scope))
         .collect::<Vec<_>>();
+    let ordered_tabs = order_tab_refs(scoped_tabs, tab_order, pinned_tabs);
 
-    for tab in order_tab_refs(scoped_tabs, tab_order, pinned_tabs) {
+    if scroll_to_active
+        && let Some(index) = ordered_tabs
+            .iter()
+            .position(|tab| Some(tab.id) == state.active_tab)
+    {
+        scroll.scroll_to_item(index);
+    }
+
+    for tab in ordered_tabs {
         tab_strip = tab_strip.child(tab_view_with_context(
             tab,
             state.active_tab == Some(tab.id),

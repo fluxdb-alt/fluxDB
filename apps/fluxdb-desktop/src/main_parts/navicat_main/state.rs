@@ -583,6 +583,11 @@ struct NavicatMain {
     tab_switcher_selected: usize,
     tab_switcher_scroll: ScrollHandle,
     tab_switcher_scroll_pending: bool,
+    /// 工作区一级/二级页签的横向滚动句柄：活动标签变化时滚入可视区。
+    first_level_tab_scroll: ScrollHandle,
+    table_tab_scroll: ScrollHandle,
+    /// 上一帧已处理的活动标签，避免每帧重复滚动、覆盖用户手动横向滚动。
+    tab_scroll_active: Option<TabId>,
     tab_switcher_commit_on_ctrl_release: bool,
     query_history_search_input: Entity<InputState>,
     _query_history_search_subscription: Subscription,
