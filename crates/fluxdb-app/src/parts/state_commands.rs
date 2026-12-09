@@ -55,7 +55,9 @@ pub enum AppCommand {
     MoveConnectionToTopLevel(ConnectionId),
     TestConnection(ConnectionConfig),
     /// 从 `redis://` 等连接串导入一条 Redis 连接草稿。
-    DiscoverRedisConnection { connection_string: String },
+    DiscoverRedisConnection {
+        connection_string: String,
+    },
     /// 从 `mongodb://` / `mongodb+srv://` 连接串导入一条 MongoDB 连接草稿。
     DiscoverMongoConnection {
         connection_string: String,
@@ -661,6 +663,60 @@ pub enum AppCommand {
     },
     OpenSettings,
     OpenAiChatTab,
+    /// 打开（或复用）HTTP / API 请求工作台标签页。
+    OpenHttpRequest,
+    /// 启动时恢复上次退出前的标签与草稿。
+    RestoreWorkspace {
+        snapshot: fluxdb_core::WorkspaceSnapshot,
+    },
+    /// 更新 HTTP 请求草稿（方法 / URL / 请求头 / 请求体）。
+    UpdateHttpRequest {
+        tab_id: TabId,
+        method: crate::HttpMethod,
+        url: String,
+        headers: String,
+        body: String,
+    },
+    /// 更新 HTTP 请求名称；`None` 表示回到未命名。
+    SetHttpRequestName {
+        tab_id: TabId,
+        name: Option<String>,
+    },
+    /// 更新 HTTP 请求的拆分模式 Host；`None` 表示跟随当前环境。
+    SetHttpRequestHost {
+        tab_id: TabId,
+        host_override: Option<String>,
+    },
+    /// 更新 HTTP 请求的传输设置（超时、重定向、TLS、Cookie jar）。
+    SetHttpTransportSettings {
+        tab_id: TabId,
+        transport: fluxdb_core::HttpTransportSettings,
+    },
+    /// 标记请求开始发送；UI 立即进入 loading，真实网络往返在后台线程。
+    BeginHttpRequest {
+        tab_id: TabId,
+    },
+    /// 在后台线程执行一次 HTTP 请求；结果经 `AppEvent::HttpRequestFinished` 返回。
+    SendHttpRequest {
+        tab_id: TabId,
+        method: crate::HttpMethod,
+        url: String,
+        headers: String,
+        body: String,
+        /// 产品版本标识，由 UI 层提供，用于默认 User-Agent。
+        user_agent: String,
+        /// 被用户取消勾选的自动请求头名称（大小写不敏感）。
+        disabled_auto_headers: Vec<String>,
+        /// 鉴权配置；凭据只在发送线程内使用，`Debug` 已脱敏。
+        auth: Option<crate::HttpAuthConfig>,
+        /// 本次请求的传输设置。
+        transport: fluxdb_core::HttpTransportSettings,
+    },
+    /// 把后台请求结果写回标签页状态。
+    FinishHttpRequest {
+        tab_id: TabId,
+        outcome: std::result::Result<crate::HttpResponseState, UserFacingError>,
+    },
     OpenQueryEditorInDatabase {
         connection_id: ConnectionId,
         database: Option<String>,

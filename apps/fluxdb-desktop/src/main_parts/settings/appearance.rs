@@ -131,9 +131,10 @@ fn settings_section_header_actions(
     section: SettingsPanelSection,
     saved: &Settings,
     draft: &Settings,
+    extra_dirty: bool,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let dirty = settings_section_changed(section, saved, draft);
+    let dirty = extra_dirty || settings_section_changed(section, saved, draft);
     let save_selector = format!("settings-{section:?}-save");
     div()
         .flex()

@@ -1458,8 +1458,8 @@ mod i18n_e2e_tests {
             "Connections"
         );
         assert_eq!(
-            rust_i18n::t!("app.home.quick_start").as_ref(),
-            "Quick start"
+            rust_i18n::t!("app.home.recent_connections").as_ref(),
+            "Recent connections"
         );
         assert_eq!(
             rust_i18n::t!("app.query.summary_tab").as_ref(),

@@ -2,7 +2,8 @@ impl NavicatMain {
     pub(crate) fn dispatch(&mut self, command: AppCommand, cx: &mut Context<Self>) -> AppEvent {
         self.capture_ai_chat_tab_source(&command);
         self.sync_settings_tab_dirty();
-        if matches!(&command, AppCommand::ConfirmCloseDirtyTab(tab_id) if self.is_settings_tab(*tab_id)) {
+        if matches!(&command, AppCommand::ConfirmCloseDirtyTab(tab_id) if self.is_settings_tab(*tab_id))
+        {
             self.discard_settings_preview(cx);
         }
         let previous_query_history = self.controller.state().query_history.clone();
@@ -16,7 +17,18 @@ impl NavicatMain {
             .collect::<Vec<_>>();
         let event = self.controller.dispatch(command);
         self.apply_app_event(&event, cx);
-        self.apply_closed_tabs(previous_tabs, cx);
+        self.apply_closed_tabs(previous_tabs.clone(), cx);
+        let current_tabs = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>();
+        if current_tabs != previous_tabs {
+            // 标签结构变化立即落盘；草稿文本在退出时统一保存。
+            self.save_workspace_snapshot();
+        }
         if self.controller.state().query_history != previous_query_history {
             let _ = self.storage.save_query_history(
                 &self
@@ -83,8 +95,7 @@ impl NavicatMain {
     fn discard_settings_preview(&mut self, cx: &mut Context<Self>) {
         self.settings_editor_draft = self.controller.state().settings.clone();
         self.theme_mode = theme_mode_from_app_theme(self.settings_editor_draft.theme);
-        let locale =
-            fluxdb_i18n::effective_locale(&self.controller.state().settings.locale);
+        let locale = fluxdb_i18n::effective_locale(&self.controller.state().settings.locale);
         apply_ui_locale(&locale, cx);
         self.preview_settings(cx);
     }
@@ -109,7 +120,10 @@ impl NavicatMain {
             let _ = view.update(cx, |this, cx| {
                 if let Some(history) = query_history {
                     let _ = this.controller.dispatch(AppCommand::ReplaceQueryHistory(
-                        history.into_iter().map(query_history_record_to_entry).collect(),
+                        history
+                            .into_iter()
+                            .map(query_history_record_to_entry)
+                            .collect(),
                     ));
                 }
                 // Redis Workbench 历史：无对应 AppCommand，沿用启动时的公共 trait
@@ -149,7 +163,9 @@ impl NavicatMain {
             .iter()
             .find(|tab| tab.id == tab_id)
             .and_then(|tab| match &tab.kind {
-                TabKind::QueryEditor(editor) => Some((editor.connection_id, editor.database.clone())),
+                TabKind::QueryEditor(editor) => {
+                    Some((editor.connection_id, editor.database.clone()))
+                }
                 _ => None,
             })
         else {
@@ -208,7 +224,13 @@ impl NavicatMain {
 
     fn apply_closed_tabs(&mut self, previous_tabs: Vec<TabId>, cx: &mut Context<Self>) {
         for tab_id in previous_tabs {
-            if self.controller.state().tabs.iter().any(|tab| tab.id == tab_id) {
+            if self
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .any(|tab| tab.id == tab_id)
+            {
                 continue;
             }
             self.apply_app_event(&AppEvent::TabClosed(tab_id), cx);
@@ -222,7 +244,9 @@ impl NavicatMain {
                 .state()
                 .active_tab()
                 .and_then(|tab| match &tab.kind {
-                    TabKind::DataEditor(editor) => Some(editor.cell_detail_panel.edit_value.clone()),
+                    TabKind::DataEditor(editor) => {
+                        Some(editor.cell_detail_panel.edit_value.clone())
+                    }
                     TabKind::QueryEditor(editor) => active_query_result_editor_state(editor)
                         .map(|editor| editor.cell_detail_panel.edit_value.clone()),
                     _ => None,
@@ -298,8 +322,9 @@ impl NavicatMain {
                         Some((tab.id, active_cell.row, active_cell.column))
                     }
                     TabKind::QueryEditor(editor) => {
-                        let active_cell =
-                            active_query_result_editor_state(editor)?.cell_detail_panel.active_cell?;
+                        let active_cell = active_query_result_editor_state(editor)?
+                            .cell_detail_panel
+                            .active_cell?;
                         Some((tab.id, active_cell.row, active_cell.column))
                     }
                     _ => None,
@@ -310,7 +335,11 @@ impl NavicatMain {
 
         let key = (tab_id, row, column);
         if self._cell_binary_download_tasks.contains_key(&key) {
-            self.show_message(tr("app.data.toast.downloading").as_ref(), AppMessageKind::Warning, cx);
+            self.show_message(
+                tr("app.data.toast.downloading").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
             return;
         }
 
@@ -383,20 +412,20 @@ impl NavicatMain {
                         AppEvent::Failed(error) => return Err(error),
                         _ => {
                             return Err(fluxdb_core::UserFacingError {
-                            title: tr("app.data.error.download").to_string(),
-                            message: tr("app.data.error.binary_no_result").to_string(),
-                            detail: None,
-                            retryable: true,
+                                title: tr("app.data.error.download").to_string(),
+                                message: tr("app.data.error.binary_no_result").to_string(),
+                                detail: None,
+                                retryable: true,
                             });
                         }
                     };
 
                     fs::write(&path, &bytes).map_err(|error| fluxdb_core::UserFacingError {
-                            title: tr("app.data.error.download").to_string(),
+                        title: tr("app.data.error.download").to_string(),
                         message: tr("app.data.error.save_file")
                             .replace("%{error}", &error.to_string()),
-                            detail: None,
-                            retryable: true,
+                        detail: None,
+                        retryable: true,
                     })?;
                     Ok(fluxdb_core::format_byte_length(bytes.len() as u64))
                 })
@@ -411,8 +440,8 @@ impl NavicatMain {
                     match result {
                         Ok(size) => this.show_message(
                             tr("app.cell_detail.large_save_done").replace("%{size}", &size),
-                                AppMessageKind::Success,
-                                cx,
+                            AppMessageKind::Success,
+                            cx,
                         ),
                         Err(error) => {
                             this.show_message(error.message, AppMessageKind::Error, cx);
@@ -430,19 +459,19 @@ impl NavicatMain {
     /// 能不能替换由列类型决定（`upload_replace_kind`），与值当前长什么样无关——
     /// 这样空文本列、已截断的 CLOB 也能直接换成文件内容。
     fn upload_active_binary_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab_id, row, column)) = self
-            .controller
+        let Some((tab_id, row, column)) =
+            self.controller
                 .state()
                 .active_tab()
                 .and_then(|tab| match &tab.kind {
                     TabKind::DataEditor(editor) => {
                         let active_cell = editor.cell_detail_panel.active_cell?;
-                    Some((tab.id, active_cell.row, active_cell.column))
+                        Some((tab.id, active_cell.row, active_cell.column))
                     }
                     TabKind::QueryEditor(editor) => {
                         let editor = active_query_result_editor_state(editor)?;
                         let active_cell = editor.cell_detail_panel.active_cell?;
-                    Some((tab.id, active_cell.row, active_cell.column))
+                        Some((tab.id, active_cell.row, active_cell.column))
                     }
                     _ => None,
                 })
@@ -471,7 +500,8 @@ impl NavicatMain {
                         };
                         view.update(cx, |this, cx| {
                             this.show_message(
-                                tr("app.data.error.file_picker").replace("%{error}", &error.to_string()),
+                                tr("app.data.error.file_picker")
+                                    .replace("%{error}", &error.to_string()),
                                 AppMessageKind::Error,
                                 cx,
                             );
@@ -486,7 +516,8 @@ impl NavicatMain {
                         };
                         view.update(cx, |this, cx| {
                             this.show_message(
-                                tr("app.data.error.file_picker").replace("%{error}", &error.to_string()),
+                                tr("app.data.error.file_picker")
+                                    .replace("%{error}", &error.to_string()),
                                 AppMessageKind::Error,
                                 cx,
                             );
@@ -546,7 +577,11 @@ impl NavicatMain {
                             cx,
                         );
                         this.refresh_active_data_table(tab_id, cx);
-                        this.show_message(tr("app.data.toast.file_read").as_ref(), AppMessageKind::Success, cx);
+                        this.show_message(
+                            tr("app.data.toast.file_read").as_ref(),
+                            AppMessageKind::Success,
+                            cx,
+                        );
                     }
                     Err(error) => {
                         this.show_message(error.message, AppMessageKind::Error, cx);
@@ -578,11 +613,7 @@ impl NavicatMain {
             .columns
             .get(column)
             .and_then(|column| column.type_name.as_deref());
-        let Some(value) = page
-            .rows
-            .get(row)
-            .and_then(|row| row.values.get(column))
-        else {
+        let Some(value) = page.rows.get(row).and_then(|row| row.values.get(column)) else {
             return false;
         };
         fluxdb_core::upload_replace_kind(type_name, value).is_some()
@@ -674,10 +705,8 @@ impl NavicatMain {
             } => {
                 // 只写回仍指向同一单元格的窗口：后台期间用户可能已经切走。
                 // 事件只带标签，按标签内的屏查找；在途任务已按内容引用校验，不会串屏。
-                if let Some((_, window)) = self
-                    .large_value_windows
-                    .iter_mut()
-                    .find(|(key, window)| {
+                if let Some((_, window)) =
+                    self.large_value_windows.iter_mut().find(|(key, window)| {
                         key.tab_id == *tab_id && window.row == *row && window.column == *column
                     })
                 {
@@ -737,7 +766,9 @@ impl NavicatMain {
                 self.refresh_logical_relationships_for_scope(
                     &scope_key,
                     |rows| {
-                        if let Some(existing) = rows.iter_mut().find(|row| row.id == relationship.id) {
+                        if let Some(existing) =
+                            rows.iter_mut().find(|row| row.id == relationship.id)
+                        {
                             *existing = relationship.clone();
                         } else {
                             rows.push(relationship.clone());
@@ -769,7 +800,8 @@ impl NavicatMain {
             AppEvent::DataLoaded(tab_id, page) => {
                 if self.is_redis_data_tab(*tab_id) {
                     self.redis_key_folder_visible_cache.remove(tab_id);
-                    self.redis_data_refresh_times.insert(*tab_id, Instant::now());
+                    self.redis_data_refresh_times
+                        .insert(*tab_id, Instant::now());
                     self.ensure_redis_refresh_time_ticker(cx);
                     // 首次分录（打开标签 / 刷新）走默认分页，不经过 redis_key_list_load_more /
                     // reload_redis_key_list_for_mode，不会设置 redis_key_list_loaded。这里把「已扫描」
@@ -840,8 +872,7 @@ impl NavicatMain {
                 self.collapsed_query_outputs.remove(&key);
                 // 解释请求可能在结果返回前就把页签切到计划；结果一到就改回「结果 1」
                 // 会让用户点了解释却看不到计划。只有能解析出计划时才保留该页签。
-                let keep_plan = self.query_output_tabs.get(&key)
-                    == Some(&QueryOutputTab::Plan)
+                let keep_plan = self.query_output_tabs.get(&key) == Some(&QueryOutputTab::Plan)
                     && execution.results.last().is_some_and(|page| {
                         fluxdb_app::query_plan_from_page(
                             self.query_editor_database_kind(*tab_id),
@@ -903,9 +934,188 @@ impl NavicatMain {
                 // 新编辑器改由内部 provider 异步驱动补全，宿主不再分发 QueryCompletionsLoaded 事件；
                 // 补全结果由编辑器内部请求与注入处理。此处仅保留分支以编译。
             }
+            AppEvent::HttpRequestFinished { tab_id, result } => {
+                if self.http_cancelled_requests.remove(tab_id) {
+                    return;
+                }
+                if let Some(mut record) = self.http_pending_history.remove(tab_id) {
+                    match result {
+                        Ok(response) => {
+                            record.status = response.status;
+                            record.reason = response.reason.clone();
+                            record.response_headers = response.headers.clone();
+                            record.response_body = response.body.clone();
+                            record.body_bytes = response.body_bytes;
+                            record.truncated = response.truncated;
+                            record.elapsed_ms = response.elapsed_ms;
+                        }
+                        Err(error) => {
+                            record.error = error.message.clone();
+                            record.reason = error.title.clone();
+                        }
+                    }
+                    if let Ok(response) = result {
+                        // 关闭 Cookie jar 时不写入本次响应下发的 Cookie。
+                        let use_cookie_jar = self
+                            .controller
+                            .state()
+                            .tabs
+                            .iter()
+                            .find(|tab| tab.id == *tab_id)
+                            .and_then(|tab| match &tab.kind {
+                                TabKind::HttpRequest(request) => Some(request.transport.use_cookie_jar),
+                                _ => None,
+                            })
+                            .unwrap_or(true);
+                        if use_cookie_jar {
+                            let changed = crate::http_store_response_cookies(
+                                &record.url,
+                                &response.headers,
+                                &mut self.http_cookies,
+                            );
+                            for cookie in changed {
+                                if let Err(error) = self.storage.save_http_cookie(&cookie) {
+                                    tracing::warn!(error = %error, "HTTP Cookie 保存失败");
+                                }
+                            }
+                        }
+                        self.http_response_cookie_rows.insert(
+                            *tab_id,
+                            crate::http_response_cookie_rows(&record.url, &response.headers),
+                        );
+                    } else {
+                        self.http_response_cookie_rows.remove(tab_id);
+                    }
+                    if let Err(error) = self.storage.save_http_history(&record) {
+                        tracing::warn!(error = %error, "HTTP 请求历史保存失败");
+                    } else {
+                        self.http_history.insert(0, record);
+                        self.http_history.truncate(100);
+                        cx.notify();
+                    }
+                }
+                if let Ok(response) = result {
+                    let mut post_sources: Vec<String> = Vec::new();
+                    // 内联脚本先执行，脚本库条目按选择顺序跟在后面。
+                    let inline_source = self.http_script_source(*tab_id, true, cx);
+                    if !inline_source.trim().is_empty() {
+                        post_sources.push(inline_source);
+                    }
+                    post_sources.extend(
+                        self.http_script_selections(*tab_id, true)
+                            .iter()
+                            .filter(|selection| selection.enabled)
+                            .filter_map(|selection| {
+                                self.http_scripts
+                                    .iter()
+                                    .find(|script| script.id == selection.script_id)
+                                    .map(|script| script.source.clone())
+                            }),
+                    );
+                    if !post_sources.is_empty() {
+                        let env_vars = match self.http_active_environment.clone() {
+                            Some(id) => self.http_env_values_for_send(&id),
+                            None => std::collections::BTreeMap::new(),
+                        };
+                        let vars = self.http_variable_values_for_send(
+                            *tab_id,
+                            env_vars,
+                            &std::collections::BTreeMap::new(),
+                        );
+                        let request_state = self
+                                    .controller
+                                    .state()
+                                    .tabs
+                                    .iter()
+                                    .find(|tab| tab.id == *tab_id)
+                                    .and_then(|tab| match &tab.kind {
+                                        TabKind::HttpRequest(request) => Some(request.clone()),
+                                        _ => None,
+                                    })
+                                    .unwrap_or_else(HttpRequestState::new);
+                                let script_input = fluxdb_http_script::ScriptInput {
+                                    method: request_state.method.as_str().to_string(),
+                                    url: request_state.url.clone(),
+                                    body: request_state.body.clone(),
+                                    headers: parse_http_header_lines(&request_state.headers),
+                                    variables: vars.clone(),
+                                    response: Some(fluxdb_http_script::ScriptResponse {
+                                        code: response.status,
+                                        status: response.reason.clone(),
+                                        headers: response.headers.clone(),
+                                        body: response.body.clone(),
+                                        elapsed_ms: response.elapsed_ms,
+                                    }),
+                                };
+                                let libraries = self.http_script_libraries();
+                                let script_http = http_script_http_executor(request_state.transport);
+                                let tab = *tab_id;
+                                // 响应后脚本也在后台线程执行，避免超时上限卡住 UI。
+                                self.spawn_background_task(
+                                    move || {
+                                        fluxdb_http_script::run_scripts_with_libraries_and_http(
+                                            &post_sources,
+                                            &script_input,
+                                            &libraries,
+                                            Some(script_http),
+                                        )
+                                    },
+                                    move |this, result, cx| match result {
+                                        Ok(output) => {
+                                            // 只合并脚本新写入的变量，避免把环境变量整表复制进脚本作用域。
+                                            let mut written = std::collections::BTreeMap::new();
+                                            for (name, value) in &output.variables {
+                                                if vars.get(name) != Some(value) {
+                                                    written.insert(name.clone(), value.clone());
+                                                }
+                                            }
+                                            if !written.is_empty() {
+                                                this.http_script_variables
+                                                    .entry(tab)
+                                                    .or_default()
+                                                    .extend(written);
+                                            }
+                                        }
+                                        Err(error) => {
+                                            this.show_message(
+                                                tr("app.http.scripts_error")
+                                                    .replace("%{message}", error.message()),
+                                                AppMessageKind::Error,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                    cx,
+                                )
+                                .detach();
+                    }
+                }
+                let source = self
+                    .http_response_test_inputs
+                    .get(tab_id)
+                    .map(|input| input.read(cx).value().to_string())
+                    .unwrap_or_default();
+                let results = match result {
+                    Ok(response) => crate::evaluate_http_tests(
+                        &source,
+                        response.status,
+                        &response.headers,
+                        &response.body,
+                    ),
+                    Err(_) => Vec::new(),
+                };
+                self.http_response_test_results.insert(*tab_id, results);
+                let event = self.controller.dispatch(AppCommand::FinishHttpRequest {
+                    tab_id: *tab_id,
+                    outcome: result.clone(),
+                });
+                self.apply_app_event(&event, cx);
+            }
             AppEvent::TabActivated(tab_id) => {
                 self.sync_query_editor_text(*tab_id, None, cx);
                 self.start_completion_index_warmup_for_tab(*tab_id, cx);
+                // 恢复的表标签首次激活时才加载数据；已加载的标签由内部守卫跳过。
+                self.start_data_page_load_if_needed(*tab_id, cx);
                 // 激活标签切换时让 Redis 历史抽屉跟随当前 scope（connection_id + database），
                 // 切换 / 关闭后不残留旧连接、旧库的历史数据。
                 self.sync_redis_history_scope(cx);
@@ -947,6 +1157,97 @@ impl NavicatMain {
                     .retain(|key, _| !owned_by_tab(key));
                 self.redis_workbench_inputs.remove(tab_id);
                 self._redis_workbench_input_subscriptions.remove(tab_id);
+                self.http_request_section.remove(tab_id);
+                self.http_auth_kind.remove(tab_id);
+                self.http_auth_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_auth_textareas
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_auth_scrolls.remove(tab_id);
+                self.http_response_section.remove(tab_id);
+                self.http_header_row_counts.remove(tab_id);
+                self.http_header_key_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_header_value_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_header_enabled
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_header_row_subscriptions
+                    .retain(|(owner, _, _), _| owner != tab_id);
+                self.http_param_row_counts.remove(tab_id);
+                self.http_param_name_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_param_value_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_param_description_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_param_enabled
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_body_kinds.remove(tab_id);
+                self.http_body_languages.remove(tab_id);
+                self.http_body_language_texts.remove(tab_id);
+                self.http_body_row_counts.remove(tab_id);
+                self.http_body_name_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_body_value_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_body_enabled
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_body_scrolls.remove(tab_id);
+                self.http_body_search_open.remove(tab_id);
+                self.http_body_search_replace_mode.remove(tab_id);
+                self.http_body_search_inputs.remove(tab_id);
+                self.http_body_search_replace_inputs.remove(tab_id);
+                self.http_body_search_subscriptions.remove(tab_id);
+                self.http_body_search_widths.remove(tab_id);
+                self.http_response_test_inputs.remove(tab_id);
+                self.http_response_test_results.remove(tab_id);
+                self.http_pre_script_selections.remove(tab_id);
+                self.http_post_script_selections.remove(tab_id);
+                self.http_script_row_expanded
+                    .retain(|(tab, _, _)| tab != tab_id);
+                self.http_script_section_collapsed
+                    .retain(|(tab, _)| tab != tab_id);
+                self.http_script_variables.remove(tab_id);
+                if self
+                    .http_param_bulk_modal
+                    .as_ref()
+                    .is_some_and(|m| m.tab_id == *tab_id)
+                {
+                    self.http_param_bulk_modal = None;
+                }
+                self.http_param_input_subscriptions
+                    .retain(|(tab, _, _), _| tab != tab_id);
+                if self
+                    .http_var_completion
+                    .as_ref()
+                    .is_some_and(|completion| completion.tab_id == *tab_id)
+                {
+                    self.http_var_completion = None;
+                }
+                self.http_url_inputs.remove(tab_id);
+                self.http_url_subscriptions.remove(tab_id);
+                self.http_host_inputs.remove(tab_id);
+                self.http_host_subscriptions.remove(tab_id);
+                self.http_headers_inputs.remove(tab_id);
+                self.http_body_inputs.remove(tab_id);
+                self.http_body_validation_subscriptions.remove(tab_id);
+                self.http_send_tasks.remove(tab_id);
+                self.http_cancelled_requests.remove(tab_id);
+                self.http_tab_saved_id.remove(tab_id);
+                self.http_tab_history_id.remove(tab_id);
+                if self.http_title_edit == Some(*tab_id) {
+                    self.http_title_edit = None;
+                }
+                if self.http_pending_folders.remove(tab_id).is_some() {
+                    // 仍是草稿：关闭即丢弃，不静默落盘。
+                    self.show_message(
+                        tr("app.http.discard_draft"),
+                        AppMessageKind::Info,
+                        cx,
+                    );
+                }
+                self.http_pending_history.remove(tab_id);
                 self.mongo_workbench_inputs.remove(tab_id);
                 self.mongo_workbench_completion.remove(tab_id);
                 self._mongo_workbench_input_subscriptions.remove(tab_id);
@@ -969,8 +1270,7 @@ impl NavicatMain {
                     .retain(|key, _| !owned_by_tab(key));
                 self._query_completion_tasks
                     .retain(|(task_tab_id, _), _| task_tab_id != tab_id);
-                self.query_output_tabs
-                    .retain(|key, _| !owned_by_tab(key));
+                self.query_output_tabs.retain(|key, _| !owned_by_tab(key));
                 self.query_plan_selected_nodes
                     .retain(|key, _| !owned_by_tab(key));
                 self.query_plan_view_modes
@@ -979,8 +1279,7 @@ impl NavicatMain {
                     .retain(|key| !owned_by_tab(key));
                 self.query_output_heights
                     .retain(|key, _| !owned_by_tab(key));
-                self.query_output_widths
-                    .retain(|key, _| !owned_by_tab(key));
+                self.query_output_widths.retain(|key, _| !owned_by_tab(key));
                 self.query_result_sort_rules
                     .retain(|key, _| key.tab_id != *tab_id);
                 self.query_result_table_states
@@ -1073,7 +1372,8 @@ impl NavicatMain {
                             .into_iter()
                             .find(|c| c.id == er.connection_id)
                     {
-                        self.controller.er_columns_cancel(&config, &er.database, None);
+                        self.controller
+                            .er_columns_cancel(&config, &er.database, None);
                     }
                     self.er_save_view_state(*tab_id);
                 }
@@ -1084,7 +1384,9 @@ impl NavicatMain {
                 self.er_relation_tasks.remove(tab_id);
                 self.er_pending_columns.remove(tab_id);
                 self.er_column_debounce_tasks.remove(tab_id);
-                self.er_canvas.borrow_mut().er_node_scroll_px
+                self.er_canvas
+                    .borrow_mut()
+                    .er_node_scroll_px
                     .retain(|(task_tab_id, _), _| *task_tab_id != *tab_id);
                 self.er_canvas.borrow_mut().er_selected_table.remove(tab_id);
                 let clear_er_scroll_drag = self
@@ -1096,7 +1398,13 @@ impl NavicatMain {
                 if clear_er_scroll_drag {
                     self.er_canvas.borrow_mut().er_scroll_drag = None;
                 }
-                if self.er_canvas.borrow().er_node_drag.as_ref().is_some_and(|(drag_tab, ..)| *drag_tab == *tab_id) {
+                if self
+                    .er_canvas
+                    .borrow()
+                    .er_node_drag
+                    .as_ref()
+                    .is_some_and(|(drag_tab, ..)| *drag_tab == *tab_id)
+                {
                     self.er_canvas.borrow_mut().er_node_drag = None;
                 }
                 // 字段手动连线拖拽/悬停/本帧节点缓存均为 tab 级状态，随 tab 关闭回收。
@@ -1112,7 +1420,10 @@ impl NavicatMain {
                 self.er_canvas.borrow_mut().er_row_hover.remove(tab_id);
                 self.er_canvas.borrow_mut().er_port_hover.remove(tab_id);
                 self.er_canvas.borrow_mut().er_frame_nodes.remove(tab_id);
-                self.er_canvas.borrow_mut().er_scene_positions.remove(tab_id);
+                self.er_canvas
+                    .borrow_mut()
+                    .er_scene_positions
+                    .remove(tab_id);
                 self.er_canvas.borrow_mut().er_pinned.remove(tab_id);
                 self.er_user_interacted.remove(tab_id);
                 self.er_layout_applied.remove(tab_id);
@@ -1127,7 +1438,10 @@ impl NavicatMain {
                 self.er_canvas.borrow_mut().er_canvas_origins.remove(tab_id);
                 self.er_all_edges.remove(tab_id);
                 self.er_center_refs.remove(tab_id);
-                self.er_canvas.borrow_mut().er_field_highlights.remove(tab_id);
+                self.er_canvas
+                    .borrow_mut()
+                    .er_field_highlights
+                    .remove(tab_id);
                 self.er_last_updated.remove(tab_id);
                 self.er_refreshing.remove(tab_id);
                 self.er_search_input.remove(tab_id);
@@ -1358,7 +1672,8 @@ impl NavicatMain {
                     .remove(&redis_list_item_mutation_task_id(*tab_id));
                 self.data_filter_modes.remove(tab_id);
                 self.data_filter_texts.remove(tab_id);
-                self.data_filter_condition_completion_signatures.remove(tab_id);
+                self.data_filter_condition_completion_signatures
+                    .remove(tab_id);
                 self.data_sort_texts.remove(tab_id);
                 self.data_filter_panel_heights.remove(tab_id);
                 if self
@@ -1408,5 +1723,4 @@ impl NavicatMain {
             _ => {}
         }
     }
-
 }

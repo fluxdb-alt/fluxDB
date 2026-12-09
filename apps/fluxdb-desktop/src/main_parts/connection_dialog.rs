@@ -37,6 +37,56 @@ fn topbar_icon_button(
         .child(app_icon_box(icon, 30., 17., colors.muted))
 }
 
+impl NavicatMain {
+    /// 打开数据库模块：有数据库标签就激活最近一个，否则在首页展开连接树。
+    fn open_database_module(&mut self, cx: &mut Context<Self>) {
+        self.show_connection_browser = true;
+        self.home_sidebar_is_http = false;
+        let last = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .rev()
+            .find(|tab| tab_workspace_scope(tab).is_some())
+            .map(|tab| tab.id);
+        match last {
+            Some(tab_id) => {
+                self.home_sidebar_visible = false;
+                self.dispatch(AppCommand::ActivateTab(tab_id), cx);
+            }
+            None => {
+                self.home_sidebar_visible = true;
+                self.dispatch(AppCommand::DeactivateTab, cx);
+            }
+        }
+    }
+
+    /// 打开 API 模块：有 API 标签就激活最近一个，否则在首页展开 API 面板。
+    fn open_http_module(&mut self, cx: &mut Context<Self>) {
+        self.show_connection_browser = true;
+        self.home_sidebar_is_http = true;
+        let last = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .rev()
+            .find(|tab| tab_first_level_scope(tab) == Some(FirstLevelScope::Http))
+            .map(|tab| tab.id);
+        match last {
+            Some(tab_id) => {
+                self.home_sidebar_visible = false;
+                self.dispatch(AppCommand::ActivateTab(tab_id), cx);
+            }
+            None => {
+                self.home_sidebar_visible = true;
+                self.dispatch(AppCommand::DeactivateTab, cx);
+            }
+        }
+    }
+}
+
 /// 顶部栏连接信息文本：超长省略 + 悬停 tooltip 展示完整连接名。
 fn connection_info_label(name: String, colors: UiColors) -> Stateful<Div> {
     let tooltip_name = name.clone();
@@ -101,7 +151,12 @@ fn topbar(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.show_connection_browser = !this.show_connection_browser;
+                    // 首页侧边栏默认隐藏，开关落在首页自己的标记上，不污染离开首页后的状态。
+                    if this.controller.state().active_tab().is_none() {
+                        this.home_sidebar_visible = !this.home_sidebar_visible;
+                    } else {
+                        this.show_connection_browser = !this.show_connection_browser;
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -111,11 +166,51 @@ fn topbar(
             topbar_icon_button(AppIcon::Home, tr("app.topbar.home"), true, colors).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.home_sidebar_visible = false;
                     this.dispatch(AppCommand::DeactivateTab, cx);
                     cx.stop_propagation();
                 }),
             ),
         )
+        // 模块切换：数据库 / API 请求。侧边栏内容跟随活动标签所属模块；
+        // 这里只负责切到该模块最近打开的标签，没有则回到首页或新建一个请求。
+        .when(state.settings.database_enabled, |this| {
+            this.child(
+                topbar_icon_button(
+                    AppIcon::Database,
+                    tr("app.topbar.database_module"),
+                    true,
+                    colors,
+                )
+                .debug_selector(|| "topbar-database-module".into())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_database_module(cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+        })
+        .when(state.settings.http_enabled, |this| {
+            this.child(
+                topbar_icon_button(
+                    AppIcon::Broadcast,
+                    tr("app.topbar.http_module"),
+                    true,
+                    colors,
+                )
+                // 无头端到端用例按这个选择器切到 API 模块。
+                .debug_selector(|| "topbar-open-http-request".into())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _window, cx| {
+                        this.open_http_module(cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+        })
         .when_some(connection_info, |this, name| {
             // 当前打开的数据库连接信息（文本），与活动表/库保持关联。
             this.child(
@@ -432,8 +527,9 @@ fn exit_confirm_modal(colors: UiColors, cx: &mut Context<NavicatMain>) -> Div {
                                 .label(tr("app.exit.quit"))
                                 .danger()
                                 .small()
-                                .on_click(cx.listener(|_, _, _, cx| {
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     tracing::info!(target: "fluxdb_desktop", "用户确认退出，退出应用");
+                                    this.save_workspace_snapshot();
                                     cx.quit();
                                 })),
                         ),

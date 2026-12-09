@@ -407,6 +407,11 @@ pub enum AppEvent {
     TabCloseRequested(TabId),
     TabCloseCancelled(TabId),
     TabActivated(TabId),
+    /// HTTP 请求后台往返完成；UI 发 `FinishHttpRequest` 把结果落回标签页。
+    HttpRequestFinished {
+        tab_id: TabId,
+        result: std::result::Result<crate::HttpResponseState, UserFacingError>,
+    },
     /// 服务器面板后台读取完成；由 UI 发 Finish 命令落状态。
     ServerPanelLoaded {
         tab_id: TabId,

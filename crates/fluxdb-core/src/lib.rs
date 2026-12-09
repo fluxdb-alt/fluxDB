@@ -25,6 +25,7 @@ include!("parts/oracle_user_admin.rs");
 include!("parts/postgres_identity.rs");
 include!("parts/postgres_user_admin.rs");
 include!("parts/object_query.rs");
+include!("parts/workspace.rs");
 include!("parts/sql_context.rs");
 include!("parts/completion_filter.rs");
 include!("parts/settings_filter.rs");

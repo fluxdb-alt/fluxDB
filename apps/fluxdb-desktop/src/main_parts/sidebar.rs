@@ -62,50 +62,6 @@ fn connection_browser_titlebar(
         )
 }
 
-/// 收起状态下的窄侧边栏：固定宽纵向两个图标（首页 / 数据库）。
-/// 数据库图标同时负责展开连接浏览器；当前页面态通过图标高亮体现：
-/// - 首页：无活动标签（active_tab 为空）时高亮。
-/// - 数据库：存在数据库/表相关活动标签（非 Settings）时高亮。
-fn connection_browser_restore_button(
-    state: &AppState,
-    colors: UiColors,
-    cx: &mut Context<NavicatMain>,
-) -> Div {
-    let on_home = state.active_tab().is_none();
-    let on_database = state
-        .active_tab()
-        .is_some_and(|tab| tab_workspace_scope(tab).is_some());
-    div()
-        .w(px(52.))
-        .h_full()
-        .bg(colors.sidebar_bg)
-        .border_r_1()
-        .border_color(colors.border)
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_3()
-        .pt_3()
-        .child(
-            sidebar_title_button(AppIcon::Home, tr("app.topbar.home"), on_home, colors).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.dispatch(AppCommand::DeactivateTab, cx);
-                    cx.stop_propagation();
-                }),
-            ),
-        )
-        .child(
-            sidebar_title_button(AppIcon::Database, tr("app.sidebar.databases"), on_database, colors)
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    // 展开侧边栏并显示数据库连接及对象列表（连接浏览器）。
-                    this.show_connection_browser = true;
-                    cx.stop_propagation();
-                    cx.notify();
-                })),
-        )
-}
-
 fn clamp_connection_browser_width(width: f32) -> f32 {
     width.clamp(CONNECTION_BROWSER_MIN_WIDTH, CONNECTION_BROWSER_MAX_WIDTH)
 }
@@ -186,6 +142,8 @@ fn tab_view_with_context(
     active: bool,
     compact: bool,
     show_database_context: bool,
+    // 新建但尚未保存的请求草稿：标签标题前显示圆点。
+    http_draft: bool,
     // 表注释：仅用于表 Tab 的悬停提示，其他类型 Tab 为 None。
     table_comment: Option<&str>,
     connection_color_hex: Option<&str>,
@@ -294,6 +252,15 @@ fn tab_view_with_context(
             )
         })
         .child(tab_icon(tab, active, colors))
+        .when(http_draft, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(colors.warning),
+            )
+        })
         .when(pane_count > 1, |this| {
             // 分屏数直接标在标签上：用户不切回该标签也能看出它还开着几屏。
             this.child(
@@ -491,6 +458,7 @@ fn tab_width(tab: &TabState, compact: bool) -> f32 {
         TabKind::BackupList(_) => 210.,
         TabKind::ErDiagram(_) => 210.,
         TabKind::MongoCollection(_) => 210.,
+        TabKind::HttpRequest(_) => 210.,
     };
 
     if compact { base.min(180.) } else { base }
@@ -513,6 +481,23 @@ fn tab_title(tab: &TabState, show_database_context: bool) -> String {
 fn localized_tab_title(tab: &TabState) -> String {
     match &tab.kind {
         TabKind::Settings(_) => tr("app.tabs.settings").to_string(),
+        // 命名后直接用请求名区分标签；未命名时回退到「方法 URL」。
+        TabKind::HttpRequest(request) => {
+            if let Some(name) = request
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                return name.to_string();
+            }
+            let url = request.url.trim();
+            if url.is_empty() {
+                tr("app.tabs.http_request").to_string()
+            } else {
+                format!("{} {}", request.method.as_str(), url)
+            }
+        }
         TabKind::AiChat { .. } => tr("app.tabs.ai_chat").to_string(),
         TabKind::UserAdmin(_) => tr("app.tabs.user_admin").to_string(),
         TabKind::ServerPanel(panel) => tr("app.tabs.server_panel")
@@ -590,6 +575,7 @@ fn tab_icon(
         TabKind::BackupList(_) => AppIcon::Save,
         TabKind::ErDiagram(_) => AppIcon::Schema,
         TabKind::MongoCollection(_) => AppIcon::Table,
+        TabKind::HttpRequest(_) => AppIcon::Broadcast,
     };
     let color = if active { colors.text } else { colors.muted };
 

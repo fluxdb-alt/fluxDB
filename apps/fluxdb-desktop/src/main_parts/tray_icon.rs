@@ -110,7 +110,13 @@ fn activate_main_window(cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 fn install_close_to_tray(window: &Window, cx: &mut App) {
-    window.on_window_should_close(cx, |_, cx| {
+    window.on_window_should_close(cx, |window, cx| {
+        // 关闭到托盘不等于退出，但先把当前标签与草稿记下来。
+        if let Some(root) = window.root::<Root>().flatten()
+            && let Some(main) = navicat_main_from_root(&root.read(cx))
+        {
+            main.update(cx, |main, _| main.save_workspace_snapshot());
+        }
         cx.hide();
         false
     });

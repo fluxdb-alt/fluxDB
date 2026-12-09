@@ -22,6 +22,11 @@ base64 = "0.22"
 url = "2"
 ring = "0.17.14"
 sha2 = "0.10.9"
+# API 请求鉴权签名：JWT/OAuth1/Hawk/AWS/Akamai/Digest/NTLM 的本地计算。
+hmac = "0.12"
+sha1 = "0.10"
+md-5 = "0.10"
+time = "0.3"
 semver = "1.0.28"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 # 附件 CSV 流式分段解析（引号转义/嵌入换行交给 crate，不手写状态机）。

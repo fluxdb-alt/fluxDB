@@ -797,6 +797,18 @@ impl NavicatMain {
             return;
         }
 
+        if let Some((tab_id, request)) = self.controller.state().active_tab().and_then(|tab| {
+            match &tab.kind {
+                TabKind::HttpRequest(request) => Some((tab.id, request.clone())),
+                _ => None,
+            }
+        }) {
+            let (url, headers, body, _) =
+                self.http_request_inputs(tab_id, &request, window, cx);
+            self.save_http_request(tab_id, &url, &headers, &body, window, cx);
+            return;
+        }
+
         if self
             .controller
             .state()

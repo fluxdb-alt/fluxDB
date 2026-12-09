@@ -777,6 +777,7 @@ impl TabState {
                 database: panel.database.clone(),
             }),
             TabKind::Settings(_) => None,
+            TabKind::HttpRequest(_) => None,
             TabKind::AiChat { workspace } => workspace.clone(),
         }
     }
@@ -791,10 +792,145 @@ pub struct TabWorkspace {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsTabState;
 
+/// HTTP 请求方法；持久化文本为用户可见的大写形式。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+}
+
+impl HttpMethod {
+    pub const ALL: [HttpMethod; 7] = [
+        HttpMethod::Get,
+        HttpMethod::Post,
+        HttpMethod::Put,
+        HttpMethod::Patch,
+        HttpMethod::Delete,
+        HttpMethod::Head,
+        HttpMethod::Options,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HttpMethod::Get => "GET",
+            HttpMethod::Post => "POST",
+            HttpMethod::Put => "PUT",
+            HttpMethod::Patch => "PATCH",
+            HttpMethod::Delete => "DELETE",
+            HttpMethod::Head => "HEAD",
+            HttpMethod::Options => "OPTIONS",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_uppercase().as_str() {
+            "GET" => Some(HttpMethod::Get),
+            "POST" => Some(HttpMethod::Post),
+            "PUT" => Some(HttpMethod::Put),
+            "PATCH" => Some(HttpMethod::Patch),
+            "DELETE" => Some(HttpMethod::Delete),
+            "HEAD" => Some(HttpMethod::Head),
+            "OPTIONS" => Some(HttpMethod::Options),
+            _ => None,
+        }
+    }
+
+    /// 是否支持请求体。HEAD/GET/OPTIONS 按 HTTP 语义不发送正文。
+    pub fn supports_body(self) -> bool {
+        matches!(
+            self,
+            HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch | HttpMethod::Delete
+        )
+    }
+}
+
+/// 一次 HTTP 请求的响应快照。正文超过上限时只保留前 `MAX_BODY_BYTES`。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HttpResponseState {
+    pub status: u16,
+    pub reason: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    /// 原始正文字节数；用于提示正文是否被截断。
+    pub body_bytes: usize,
+    pub truncated: bool,
+    /// 从发起请求到正文读完的总耗时。
+    pub elapsed_ms: u64,
+    /// 分阶段耗时：准备、等待响应头（TTFB）、下载正文、收尾处理。
+    pub prepare_ms: u64,
+    pub wait_ms: u64,
+    pub download_ms: u64,
+    pub process_ms: u64,
+    /// 连接阶段耗时：DNS 解析、TCP 握手、TLS 握手（含重定向，累加）。
+    /// `wait_ms` 包含这三段，展示 TTFB 时需扣减。
+    pub dns_ms: u64,
+    pub tcp_ms: u64,
+    pub tls_ms: u64,
+    /// 网络信息：本机出口 IP 与解析出的远端 IP（不含端口）。
+    pub local_addr: String,
+    pub remote_addr: String,
+    /// 请求/响应头与请求体的字节数估算，用于大小明细。
+    pub request_header_bytes: usize,
+    pub request_body_bytes: usize,
+    pub response_header_bytes: usize,
+    /// 响应使用的 HTTP 版本，如 `HTTP/1.1`。
+    pub http_version: String,
+}
+
+/// HTTP / API 请求工作台的单个标签页状态。
+#[derive(Clone, Debug, PartialEq)]
+pub struct HttpRequestState {
+    /// 请求名称；`None` 表示尚未命名，标签标题回退到方法 + URL。
+    pub name: Option<String>,
+    pub method: HttpMethod,
+    pub url: String,
+    /// 拆分模式下的自定义 Host；`None` 表示跟随当前环境前置 URL。
+    pub host_override: Option<String>,
+    /// 请求头文本，每行 `Name: Value`。
+    pub headers: String,
+    /// 请求体；仅 `method.supports_body()` 时发送。
+    pub body: String,
+    pub sending: bool,
+    pub response: Option<HttpResponseState>,
+    pub error: Option<UserFacingError>,
+    /// 传输设置；随草稿与已保存请求一起保留。
+    pub transport: fluxdb_core::HttpTransportSettings,
+}
+
+impl HttpRequestState {
+    pub fn new() -> Self {
+        Self {
+            name: None,
+            method: HttpMethod::Get,
+            url: String::new(),
+            host_override: None,
+            headers: String::new(),
+            body: String::new(),
+            sending: false,
+            response: None,
+            error: None,
+            transport: fluxdb_core::HttpTransportSettings::default(),
+        }
+    }
+}
+
+impl Default for HttpRequestState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabKind {
     /// 单例 AI 会话的显示宿主；会话本身仍由 ai_conversation 管理。
-    AiChat { workspace: Option<TabWorkspace> },
+    AiChat {
+        workspace: Option<TabWorkspace>,
+    },
     ObjectList(ObjectListState),
     DataEditor(DataEditorState),
     QueryEditor(QueryEditorState),
@@ -806,6 +942,8 @@ pub enum TabKind {
     CreateTable(CreateTableState),
     UserAdmin(UserAdminState),
     Settings(SettingsTabState),
+    /// HTTP / API 请求工作台（全局一级标签，不归属数据库连接）。
+    HttpRequest(HttpRequestState),
     /// 数据库备份列表 tab（侧边栏「备份」节点单击打开，按库一个）。
     BackupList(BackupListState),
     /// ER 关系图 tab（侧边栏「ER 图」节点单击打开，按库一个；画布原型）。
@@ -2227,7 +2365,11 @@ pub struct QueryEditorState {
 }
 
 impl QueryEditorState {
-    pub fn new(connection_id: ConnectionId, database: Option<String>, schema: Option<String>) -> Self {
+    pub fn new(
+        connection_id: ConnectionId,
+        database: Option<String>,
+        schema: Option<String>,
+    ) -> Self {
         let pane_id = QueryPaneId(1);
         Self {
             connection_id,
@@ -2297,20 +2439,18 @@ impl QueryEditorState {
     }
 
     /// 在 `target` 旁拆出一屏，新屏成为聚焦屏。返回新屏 ID。
-    pub fn split_pane(&mut self, target: QueryPaneId, direction: QuerySplitDirection) -> Option<QueryPaneId> {
+    pub fn split_pane(
+        &mut self,
+        target: QueryPaneId,
+        direction: QuerySplitDirection,
+    ) -> Option<QueryPaneId> {
         self.pane(target)?;
         let pane_id = QueryPaneId(self.next_pane_id);
         self.next_pane_id += 1;
         let node_id = self.next_layout_node_id;
         self.next_layout_node_id += 1;
         self.panes.push(QueryPaneState::new(pane_id));
-        let (layout, replaced) = split_layout(
-            &self.layout,
-            target,
-            node_id,
-            direction,
-            pane_id,
-        );
+        let (layout, replaced) = split_layout(&self.layout, target, node_id, direction, pane_id);
         if !replaced {
             // 布局与屏集合必须一致；理论上不可达，回滚动作保持状态自洽。
             self.panes.retain(|pane| pane.id != pane_id);
@@ -2344,9 +2484,7 @@ impl QueryEditorState {
 
     pub fn has_unsaved_sql(&self) -> bool {
         let active_saved = match (&self.origin, self.saved_fingerprint) {
-            (Some(_), Some(saved)) => {
-                saved == QueryFingerprint::for_text(&self.active().text)
-            }
+            (Some(_), Some(saved)) => saved == QueryFingerprint::for_text(&self.active().text),
             _ => false,
         };
         if !active_saved {
@@ -2755,7 +2893,8 @@ mod server_panel_state_tests {
     }
 
     fn panel_with(sessions: Vec<ServerSession>) -> ServerPanelState {
-        let mut panel = ServerPanelState::new(ConnectionId(7), "local".to_string(), "demo".to_string());
+        let mut panel =
+            ServerPanelState::new(ConnectionId(7), "local".to_string(), "demo".to_string());
         panel.activity = Some(ServerActivity {
             version: "8.0".to_string(),
             current_user: "app".to_string(),
@@ -2777,7 +2916,10 @@ mod server_panel_state_tests {
         let visible = panel.visible_sessions();
         assert_eq!(visible.len(), 2);
         assert_eq!(
-            visible.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
+            visible
+                .iter()
+                .map(|session| session.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["1", "2"]
         );
     }
@@ -2787,7 +2929,9 @@ mod server_panel_state_tests {
         let mut panel = panel_with(vec![session("1", true)]);
         panel.selected_session = Some("1".to_string());
         assert_eq!(
-            panel.selected_session_detail().map(|session| session.id.as_str()),
+            panel
+                .selected_session_detail()
+                .map(|session| session.id.as_str()),
             Some("1")
         );
         panel.activity = None;

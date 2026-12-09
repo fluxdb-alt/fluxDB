@@ -28,7 +28,8 @@ impl Default for Pagination {
 }
 
 /// 「默认分页行数」设置项的可选档位（升序）。数据表页大小只能取这些值。
-pub const DATA_TABLE_PAGE_SIZE_CHOICES: [(&str, u64); 3] = [("100", 100), ("500", 500), ("1000", 1000)];
+pub const DATA_TABLE_PAGE_SIZE_CHOICES: [(&str, u64); 3] =
+    [("100", 100), ("500", 500), ("1000", 1000)];
 
 /// 数据表页大小 / 数据页 SQL 面板里 LIMIT 的封顶值 —— 取可选档位里最大的一档。
 ///
@@ -264,6 +265,271 @@ pub struct Settings {
     /// 应用内 MCP HTTP 端点监听端口；默认 47821。修改后需重启端点生效（保存设置时自动重启）。
     #[serde(default = "default_mcp_http_port")]
     pub mcp_http_port: u16,
+    /// 功能模块开关：数据库客户端（连接、对象浏览、查询编辑器）。
+    /// 关闭后首页与侧边栏隐藏数据库入口，并关闭数据库相关标签页。
+    #[serde(default = "default_true")]
+    pub database_enabled: bool,
+    /// 功能模块开关：HTTP / API 请求工作台。
+    /// 关闭后隐藏 API 入口，并关闭 API 请求标签页。
+    #[serde(default = "default_true")]
+    pub http_enabled: bool,
+    /// HTTP 请求工作台的环境列表；发送前替换 `{{变量名}}`。
+    /// 变量值随设置一起保存（明文配置，不放凭据）。
+    #[serde(default)]
+    pub http_environments: Vec<HttpEnvironment>,
+    /// API 请求工作台当前生效的环境 id；`None` 表示无环境。
+    /// 只存 id，不重复保存变量值；删除环境时自动清空。
+    #[serde(default)]
+    pub http_active_environment_id: Option<String>,
+    /// 用户显式创建的请求集合（文件夹）路径，`/` 分隔表示层级。
+    /// 已保存请求的 `collection` 也会并入树；这里只用于保留空文件夹。
+    #[serde(default)]
+    pub http_collections: Vec<String>,
+}
+
+/// HTTP 请求工作台的一整套环境变量。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpEnvironment {
+    /// 稳定 id：改名不影响引用与当前生效环境。
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// 前置 URL / Host；普通配置，不含凭据。拆分模式下接口路径拼在它后面。
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub variables: Vec<HttpEnvironmentVariable>,
+}
+
+/// 单个环境变量。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpEnvironmentVariable {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+/// 表单类请求体的一行（urlencoded / form-data 文本字段）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpBodyField {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "http_body_field_enabled")]
+    pub enabled: bool,
+}
+
+fn http_body_field_enabled() -> bool {
+    true
+}
+
+/// 脚本库中的一段可复用 JS 模块。整条记录以密文落 SQLite。
+/// 不派生 `Debug`：脚本可能内嵌密钥。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SavedHttpScript {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+}
+
+/// 单个 API 请求的传输设置；随请求保存，旧数据用默认值。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HttpTransportSettings {
+    /// 总超时，毫秒；`0` 表示不设超时。
+    pub timeout_ms: u64,
+    /// 是否自动跟随 3xx 重定向。
+    pub follow_redirects: bool,
+    /// 是否校验 TLS 证书；关闭用于自签测试环境。
+    pub verify_tls: bool,
+    /// 是否读取并保存 Cookie jar。
+    pub use_cookie_jar: bool,
+}
+
+impl Default for HttpTransportSettings {
+    fn default() -> Self {
+        Self {
+            timeout_ms: 60_000,
+            follow_redirects: true,
+            verify_tls: true,
+            use_cookie_jar: true,
+        }
+    }
+}
+
+/// 已保存的 API 请求。整条记录以密文落 SQLite；这里只用于内存与加密载荷。
+/// 不派生 `Debug`：请求头/请求体可能含凭据，调试输出不应把它们打印出来。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SavedHttpRequest {
+    pub id: String,
+    pub name: String,
+    /// HTTP 方法字符串（GET/POST/...），避免 core 依赖 app 层的 `HttpMethod`。
+    pub method: String,
+    pub url: String,
+    /// 拆分模式下的自定义 Host；`None` 表示跟随当前环境前置 URL。
+    #[serde(default)]
+    pub host_override: Option<String>,
+    pub headers: String,
+    pub body: String,
+    /// 请求体类型：`none` / `raw` / `urlencoded` / `form_data`；旧数据缺省按 `raw`。
+    #[serde(default)]
+    pub body_kind: String,
+    /// raw 请求体的语言：`json` / `text` / `xml` / `html` / `javascript`。
+    #[serde(default)]
+    pub body_language: String,
+    /// 表单类请求体的字段；raw / none 时为空。
+    #[serde(default)]
+    pub body_fields: Vec<HttpBodyField>,
+    pub environment_id: Option<String>,
+    /// 兼容旧数据的集合路径；新记录以 `folder_id` 为准，保存时同步写路径便于导出。
+    #[serde(default)]
+    pub collection: String,
+    /// 所属文件夹 id；`None` 表示直接挂在集合最外层。
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    /// 同一父级内的排序序号，升序展示。
+    #[serde(default)]
+    pub sort_order: i64,
+    /// 选中的脚本库条目，按顺序执行；随整条记录加密落库。
+    #[serde(default)]
+    pub pre_request_scripts: Vec<HttpScriptSelection>,
+    #[serde(default)]
+    pub post_response_scripts: Vec<HttpScriptSelection>,
+    /// 请求内联的前置 / 后置脚本源码；先于选中的脚本库条目执行。
+    /// 整条记录加密落库，可能内嵌密钥，不进入导出载荷。
+    #[serde(default)]
+    pub pre_request_source: String,
+    #[serde(default)]
+    pub post_response_source: String,
+    /// 鉴权类型与表单字段；整条记录加密落库，不进入导出载荷。
+    #[serde(default)]
+    pub auth_kind: String,
+    #[serde(default)]
+    pub auth_fields: std::collections::BTreeMap<String, String>,
+    /// 传输设置（超时、重定向、TLS、Cookie jar）。
+    #[serde(default)]
+    pub transport: HttpTransportSettings,
+}
+
+/// API 请求侧边栏的文件夹。名称不是凭据，明文存 SQLite；请求内容仍整条加密。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpFolder {
+    pub id: String,
+    /// 父文件夹 id；`None` 表示集合最外层。
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    pub name: String,
+    /// 同一父级内的排序序号，升序展示。
+    #[serde(default)]
+    pub sort_order: i64,
+}
+
+/// 请求里选中的一条脚本库脚本。`enabled` 只影响执行，不删除选择。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpScriptSelection {
+    pub script_id: String,
+    #[serde(default = "script_enabled_default")]
+    pub enabled: bool,
+}
+
+fn script_enabled_default() -> bool {
+    true
+}
+
+/// 一次 HTTP 发送的历史记录（含请求与响应，整条加密落库）。
+/// 不派生 `Debug`：请求头/体与响应正文可能含凭据。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpHistoryRecord {
+    pub id: String,
+    pub created_at_ms: u64,
+    pub method: String,
+    pub url: String,
+    pub headers: String,
+    pub body: String,
+    pub environment_id: Option<String>,
+    #[serde(default)]
+    pub collection: String,
+    pub status: u16,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub response_headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub response_body: String,
+    #[serde(default)]
+    pub body_bytes: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub error: String,
+}
+
+/// 全局参数作用位置。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpGlobalParamKind {
+    #[default]
+    Header,
+    Cookie,
+    Query,
+    Body,
+}
+
+impl HttpGlobalParamKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Header => "header",
+            Self::Cookie => "cookie",
+            Self::Query => "query",
+            Self::Body => "body",
+        }
+    }
+}
+
+/// 一条全局参数；值可能含凭据，整组以密文落 SQLite，不派生 `Debug`。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpGlobalParam {
+    pub kind: HttpGlobalParamKind,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub description: String,
+}
+
+impl Default for HttpGlobalParam {
+    fn default() -> Self {
+        Self {
+            kind: HttpGlobalParamKind::Header,
+            name: String::new(),
+            value: String::new(),
+            enabled: true,
+            description: String::new(),
+        }
+    }
+}
+
+/// 一条 Cookie；值可能含凭据，整条以密文落 SQLite，不派生 `Debug`。
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct HttpCookie {
+    /// `domain|path|name`，作为加密 AAD 与去重主键。
+    pub id: String,
+    pub domain: String,
+    pub path: String,
+    pub name: String,
+    pub value: String,
+    /// Unix 毫秒；0 表示会话 Cookie。
+    #[serde(default)]
+    pub expires_at_ms: u64,
+    #[serde(default)]
+    pub secure: bool,
 }
 
 /// 表级快捷组。
@@ -349,6 +615,11 @@ impl Default for Settings {
             pg_client_dir: String::new(),
             pg_client_download_source: String::new(),
             mcp_http_port: default_mcp_http_port(),
+            database_enabled: true,
+            http_enabled: true,
+            http_environments: Vec::new(),
+            http_active_environment_id: None,
+            http_collections: Vec::new(),
         }
     }
 }

@@ -1,0 +1,4568 @@
+// HTTP 环境变量的无头端到端用例：真实生产视图 + 真实文件存储 + 真实本地 HTTP 服务。
+//
+// 只走用户路径：API 标签行右侧菜单按钮打开「环境管理」弹框 → 新建环境 →
+// 输入变量 → 点保存；标签行选择环境 → 新建 API 请求 → 填模板 → 点发送。
+// 断言落在磁盘（config.toml）与真实网络请求上，而不是只看视图内存。
+
+mod http_env_e2e_tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    use fluxdb_app::{AppCommand, AppController, TabKind, TabWorkspace};
+    use fluxdb_core::{
+        HttpEnvironment, HttpEnvironmentVariable, HttpGlobalParam, HttpGlobalParamKind, Settings,
+    };
+    use fluxdb_storage::{FileStorage, Storage as _};
+    use gpui::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
+    use gpui_component::Root;
+    use gpui_component::input::{EditorState, InputState, TextareaState};
+
+    use crate::{
+        FirstLevelScope, HttpBodyKind, HttpParamBulkMode, NavicatMain, TabId, WorkspaceTabGroup,
+        app_assets_base_path, extend_component_i18n, first_level_tab_groups, init_i18n,
+        navicat_main_new, parse_http_param_bulk, tab_first_level_scope,
+        tab_matches_workspace_scope,
+    };
+
+    fn selector(text: String) -> &'static str {
+        Box::leak(text.into_boxed_str())
+    }
+
+    fn redraw_and_bounds(
+        cx: &mut VisualTestContext,
+        selector: &'static str,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.debug_bounds(selector)
+    }
+
+    fn wait_until<R>(
+        cx: &mut VisualTestContext,
+        label: &str,
+        mut probe: impl FnMut(&mut VisualTestContext) -> Option<R>,
+    ) -> R {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.run_until_parked();
+            if let Some(value) = probe(cx) {
+                return value;
+            }
+            assert!(std::time::Instant::now() < deadline, "等待超时：{label}");
+            std::thread::yield_now();
+        }
+    }
+
+    fn click(cx: &mut VisualTestContext, label: &str, selector: &'static str) {
+        let bounds = wait_until(cx, label, |cx| redraw_and_bounds(cx, selector));
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    /// 顶栏入口展开 API 面板；用例需要编辑器时从面板点「新建请求」。
+    fn open_http_request_module(cx: &mut VisualTestContext) {
+        click(cx, "API 模块", selector("topbar-open-http-request".into()));
+        click(cx, "新建请求", selector("http-new-request".into()));
+    }
+
+    /// 起一个隔离 profile 的生产视图。
+    fn launch_app(
+        cx: &mut TestAppContext,
+        settings: Settings,
+    ) -> (
+        gpui::Entity<NavicatMain>,
+        FileStorage,
+        &mut VisualTestContext,
+    ) {
+        launch_app_with_snapshot(cx, settings, None)
+    }
+
+    fn launch_app_with_snapshot(
+        cx: &mut TestAppContext,
+        settings: Settings,
+        snapshot: Option<fluxdb_core::WorkspaceSnapshot>,
+    ) -> (
+        gpui::Entity<NavicatMain>,
+        FileStorage,
+        &mut VisualTestContext,
+    ) {
+        let temp = tempfile::tempdir().expect("isolated profile");
+        let storage = FileStorage::new(temp.path().join("profile"));
+        storage.save_settings(&settings).expect("settings");
+        if let Some(snapshot) = snapshot {
+            storage
+                .save_workspace_snapshot(&snapshot)
+                .expect("workspace snapshot");
+        }
+        init_i18n(
+            &app_assets_base_path().join("locales"),
+            &storage.root_dir().join("locales"),
+            "en",
+        );
+        let mut controller = AppController::new();
+        controller.set_ai_storage(storage.clone());
+        controller.dispatch(AppCommand::SaveSettings(settings));
+        cx.update(|cx| {
+            extend_component_i18n();
+            gpui_component::init(cx);
+            // 用例直接建视图，不跑 app boot；补上被测的保存快捷键。
+            cx.bind_keys([gpui::KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-s"
+                } else {
+                    "ctrl-s"
+                },
+                crate::SaveOrApply,
+                None,
+            )]);
+        });
+        let profile = storage.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut app = navicat_main_new(
+                    window,
+                    cx,
+                    controller,
+                    profile,
+                    gpui_component::ThemeMode::Light,
+                );
+                // 跳过首帧会话恢复，避免后台存储任务越过用例边界。
+                app.ai_chat.recovery_pending = false;
+                app
+            });
+            Root::new(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1500.), px(950.)));
+        let view = cx.update(|window, cx| {
+            window
+                .root::<Root>()
+                .expect("root")
+                .expect("typed root")
+                .read(cx)
+                .view()
+                .clone()
+                .downcast::<NavicatMain>()
+                .expect("production view")
+        });
+        // tempdir 随 storage 一起活到用例结束：storage 只存路径。
+        std::mem::forget(temp);
+        (view, storage, cx)
+    }
+
+    /// 清空 → 聚焦 → 用真实键盘文本事件输入。
+    ///
+    /// 清空用静默 `set_value`（只做测试前置）；真正被测的是随后的键盘输入——
+    /// 它会发 `InputEvent::Change`，草稿同步与保存按钮脏检查都走这条路径。
+    fn type_input(
+        cx: &mut VisualTestContext,
+        view: &gpui::Entity<NavicatMain>,
+        pick: impl Fn(&NavicatMain) -> gpui::Entity<InputState>,
+        text: &str,
+    ) {
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                let input = pick(app);
+                input.update(cx, |input, cx| {
+                    input.set_value(String::new(), window, cx);
+                    input.focus(window, cx);
+                });
+            });
+            // 聚焦后必须再画一帧，输入 handler 才会挂到窗口上。
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    fn type_textarea(
+        cx: &mut VisualTestContext,
+        view: &gpui::Entity<NavicatMain>,
+        pick: impl Fn(&NavicatMain) -> gpui::Entity<TextareaState>,
+        text: &str,
+    ) {
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                let input = pick(app);
+                input.update(cx, |input, cx| {
+                    input.set_value(String::new(), window, cx);
+                    input.focus(window, cx);
+                });
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    /// 请求体是代码编辑器；输入路径与 Textarea 相同。
+    fn type_editor(
+        cx: &mut VisualTestContext,
+        view: &gpui::Entity<NavicatMain>,
+        pick: impl Fn(&NavicatMain) -> gpui::Entity<EditorState>,
+        text: &str,
+    ) {
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                let input = pick(app);
+                input.update(cx, |input, cx| {
+                    input.set_value(String::new(), window, cx);
+                    input.focus(window, cx);
+                });
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    /// 通过脚本库弹框新建一条脚本，返回脚本 id。
+    fn create_library_script(
+        cx: &mut VisualTestContext,
+        view: &gpui::Entity<NavicatMain>,
+        name: &str,
+        source: &str,
+    ) -> String {
+        click(cx, "脚本库", selector("http-script-library-open".into()));
+        click(cx, "新建脚本", selector("http-script-library-new".into()));
+        type_input(cx, view, |app| app.http_script_name_input.clone(), name);
+        type_editor(cx, view, |app| app.http_script_source_input.clone(), source);
+        click(cx, "保存脚本", selector("http-script-library-save".into()));
+        click(
+            cx,
+            "关闭脚本库",
+            selector("http-script-library-close".into()),
+        );
+        cx.update(|_, cx| {
+            view.read(cx)
+                .http_scripts
+                .iter()
+                .find(|script| script.name == name)
+                .map(|script| script.id.clone())
+                .expect("新建的脚本应出现在脚本库")
+        })
+    }
+
+    /// 用「添加前置/后置操作」下拉选中一条脚本库脚本。
+    fn add_selected_script(
+        cx: &mut VisualTestContext,
+        tab_id: TabId,
+        phase: &str,
+        script_id: &str,
+    ) {
+        click(
+            cx,
+            "添加脚本下拉",
+            selector(format!("http-script-add:{phase}:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "选择脚本",
+            selector(format!(
+                "http-script-add-item:{phase}:{}:{script_id}",
+                tab_id.0
+            )),
+        );
+    }
+
+    #[gpui::test]
+    fn settings_page_persists_environment_variables(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+
+        // 先进 API 模块：环境入口只在 API 标签行出现，设置页已不再提供。
+        open_http_request_module(cx);
+
+        // 下拉里的「管理环境…」也要能打开弹框（图 2 入口）；关掉后再走三横线入口。
+        click(
+            cx,
+            "环境选择器",
+            selector("http-env-selector-trigger".into()),
+        );
+        click(
+            cx,
+            "管理环境菜单项",
+            selector("http-env-manage-item".into()),
+        );
+        cx.update(|_, cx| {
+            assert!(
+                view.read(cx).http_env_manager_open,
+                "下拉里的管理环境项必须打开弹框"
+            );
+        });
+        click(
+            cx,
+            "关闭环境管理弹框",
+            selector("http-env-manager-cancel".into()),
+        );
+
+        // 三横线入口：打开弹框后直接新建环境。
+        click(cx, "环境管理按钮", selector("http-env-manage".into()));
+        click(cx, "新建环境按钮", selector("http-env-add".into()));
+
+        let env_id = cx.update(|_, cx| {
+            view.read(cx)
+                .settings_editor_draft
+                .http_environments
+                .first()
+                .map(|env| env.id.clone())
+                .expect("新建环境后草稿里必须有环境")
+        });
+
+        type_input(
+            cx,
+            &view,
+            |app| app.http_env_name_input.clone(),
+            "e2e-local",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| app.http_env_base_input.clone(),
+            "http://127.0.0.1:1",
+        );
+        // 变量表格：添加两行，分别填变量名与值。
+        let row_input =
+            |app: &NavicatMain, index: usize, want_name: bool| -> gpui::Entity<InputState> {
+                let row = app
+                    .http_env_rows
+                    .get(&env_id)
+                    .expect("当前环境必须已建行")
+                    .get(index)
+                    .expect("变量行必须存在");
+                if want_name {
+                    row.name_input.clone()
+                } else {
+                    row.value_input.clone()
+                }
+            };
+        click(cx, "添加变量", selector("http-env-add-var".into()));
+        type_input(cx, &view, |app| row_input(app, 0, true), "base");
+        type_input(
+            cx,
+            &view,
+            |app| row_input(app, 0, false),
+            "http://127.0.0.1:1",
+        );
+        click(cx, "添加变量", selector("http-env-add-var".into()));
+        type_input(cx, &view, |app| row_input(app, 1, true), "who");
+        type_input(cx, &view, |app| row_input(app, 1, false), "alice");
+
+        click(
+            cx,
+            "保存环境管理弹框",
+            selector("http-env-manager-save".into()),
+        );
+
+        // 磁盘上的设置：变量名与值都落盘。
+        let saved = storage.load_settings().expect("reload settings");
+        let env = saved
+            .http_environments
+            .iter()
+            .find(|env| env.id == env_id)
+            .expect("保存后必须有该环境");
+        assert_eq!(env.name, "e2e-local");
+        assert_eq!(env.base_url, "http://127.0.0.1:1");
+        let base = env
+            .variables
+            .iter()
+            .find(|var| var.name == "base")
+            .expect("变量 base 必须落盘");
+        assert_eq!(base.value, "http://127.0.0.1:1");
+        let who = env
+            .variables
+            .iter()
+            .find(|var| var.name == "who")
+            .expect("变量 who 必须落盘");
+        assert_eq!(who.value, "alice");
+    }
+
+    /// 记录本地服务收到的原始请求，并回一个固定响应。
+    /// 单个环境变量，供需要 `{{name}}` 模板的用例使用。
+    fn settings_with_var(base_url: &str, name: &str, value: &str) -> Settings {
+        Settings {
+            locale: "en".into(),
+            http_environments: vec![HttpEnvironment {
+                id: "env-var".into(),
+                name: "vars".into(),
+                base_url: base_url.into(),
+                variables: vec![HttpEnvironmentVariable {
+                    name: name.into(),
+                    value: value.into(),
+                }],
+            }],
+            http_active_environment_id: Some("env-var".into()),
+            ..Default::default()
+        }
+    }
+
+    fn spawn_echo_server() -> (String, mpsc::Receiver<String>) {
+        spawn_echo_server_count(1)
+    }
+
+    /// 顺序接受 `count` 个连接；用于同一标签页连发多条请求的用例。
+    fn spawn_echo_server_count(count: usize) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local server");
+        let address = listener.local_addr().expect("local addr");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => raw.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let header_end = raw
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .map(|index| index + 4)
+                    .unwrap_or(raw.len());
+                let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + content_length {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => raw.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let body = String::from_utf8_lossy(&raw[header_end..]).to_string();
+                let _ = tx.send(format!("{head}\n{body}"));
+                let response =
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong";
+                let _ = stream.write_all(response);
+            }
+        });
+        (format!("http://{address}"), rx)
+    }
+
+    fn spawn_json_server() -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local server");
+        let address = listener.local_addr().expect("local addr");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => raw.extend_from_slice(&chunk[..read]),
+                }
+            }
+            // 请求体可能晚于请求头到达，按 Content-Length 读完再断言。
+            if let Some(header_end) = raw
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .map(|index| index + 4)
+            {
+                let content_length = String::from_utf8_lossy(&raw[..header_end])
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + content_length {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => raw.extend_from_slice(&chunk[..read]),
+                    }
+                }
+            }
+            let head = String::from_utf8_lossy(&raw).to_string();
+            let _ = tx.send(head);
+            let body = br#"{"data":{"token":"abc","items":[1,9]}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                String::from_utf8_lossy(body)
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        (format!("http://{address}"), rx)
+    }
+
+    /// 第一次响应下发 Cookie，第二次记录请求是否带回 Cookie。
+    fn spawn_cookie_server() -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind cookie server");
+        let address = listener.local_addr().expect("local addr");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for round in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => raw.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let head_end = raw
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .map(|index| index + 4)
+                    .unwrap_or(raw.len());
+                let _ = tx.send(String::from_utf8_lossy(&raw[..head_end]).to_string());
+                let response: &[u8] = if round == 0 {
+                    b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=cookie-secret; Path=/\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                };
+                let _ = stream.write_all(response);
+            }
+        });
+        (format!("http://{address}"), rx)
+    }
+
+    fn seeded_settings(base_url: &str) -> Settings {
+        Settings {
+            locale: "en".into(),
+            http_environments: vec![HttpEnvironment {
+                id: "env-e2e".into(),
+                name: "local".into(),
+                base_url: base_url.into(),
+                variables: vec![
+                    HttpEnvironmentVariable {
+                        name: "base".into(),
+                        value: base_url.into(),
+                    },
+                    HttpEnvironmentVariable {
+                        name: "who".into(),
+                        value: "alice".into(),
+                    },
+                    HttpEnvironmentVariable {
+                        name: "token".into(),
+                        value: "tok-123".into(),
+                    },
+                ],
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn new_tab_opens_at_end_after_workspace_restore(cx: &mut TestAppContext) {
+        let settings = seeded_settings("http://127.0.0.1:1");
+        let query = |title: &str| fluxdb_core::WorkspaceTab::Query {
+            connection_id: 7,
+            database: Some("main".into()),
+            schema: None,
+            text: String::new(),
+            title: title.into(),
+        };
+        let snapshot = fluxdb_core::WorkspaceSnapshot {
+            tabs: vec![query("A"), query("B"), query("C")],
+            active: Some(1),
+        };
+        let (view, _storage, cx) = launch_app_with_snapshot(cx, settings, Some(snapshot));
+        let before = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(before.len(), 3);
+        cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.dispatch(
+                    AppCommand::OpenQueryEditorInDatabase {
+                        connection_id: fluxdb_core::ConnectionId(7),
+                        database: Some("main".into()),
+                        schema: None,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            let after = app
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>();
+            assert_eq!(after.len(), 4, "快捷键应新开查询标签");
+            assert_eq!(
+                &after[..3],
+                before.as_slice(),
+                "恢复的标签顺序必须保持不变"
+            );
+            assert_eq!(
+                app.tab_order,
+                after,
+                "恢复标签后新开标签必须排在末尾"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn workspace_tabs_and_drafts_are_restored_on_startup(cx: &mut TestAppContext) {
+        let settings = seeded_settings("http://127.0.0.1:1");
+        let snapshot = fluxdb_core::WorkspaceSnapshot {
+            tabs: vec![
+                fluxdb_core::WorkspaceTab::Query {
+                    connection_id: 42,
+                    database: Some("main".into()),
+                    schema: None,
+                    text: "select 'restored'".into(),
+                    title: "Query 1".into(),
+                },
+                fluxdb_core::WorkspaceTab::Http {
+                    title: "API 请求".into(),
+                    name: None,
+                    method: "POST".into(),
+                    url: "https://example.com/restored".into(),
+                    host_override: None,
+                    headers: "X-Restored: 1".into(),
+                    body: "{\"restored\":true}".into(),
+                    transport: fluxdb_core::HttpTransportSettings::default(),
+                },
+            ],
+            active: Some(1),
+        };
+        let (view, _storage, cx) = launch_app_with_snapshot(cx, settings, Some(snapshot));
+        cx.update(|_, cx| {
+            let state = view.read(cx).controller.state();
+            assert_eq!(state.tabs.len(), 2, "退出前的标签必须恢复");
+            assert_eq!(state.active_tab, Some(state.tabs[1].id), "恢复活动标签");
+            match &state.tabs[0].kind {
+                TabKind::QueryEditor(editor) => {
+                    assert_eq!(editor.active().text, "select 'restored'");
+                }
+                other => panic!("expected restored query, got {other:?}"),
+            }
+            match &state.tabs[1].kind {
+                TabKind::HttpRequest(request) => {
+                    assert_eq!(request.url, "https://example.com/restored");
+                    assert_eq!(request.headers, "X-Restored: 1");
+                    assert_eq!(request.body, "{\"restored\":true}");
+                }
+                other => panic!("expected restored HTTP draft, got {other:?}"),
+            }
+            assert!(
+                state.connections.is_empty(),
+                "恢复标签不得自动建立数据库连接"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn active_environment_is_restored_on_startup(cx: &mut TestAppContext) {
+        let mut settings = seeded_settings("http://127.0.0.1:1");
+        settings.http_active_environment_id = Some("env-e2e".into());
+        let (view, _storage, _cx) = launch_app(cx, settings);
+        _cx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx).http_active_environment.as_deref(),
+                Some("env-e2e"),
+                "启动时必须恢复已保存的当前环境"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn active_environment_is_substituted_into_the_real_request(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = seeded_settings(&base_url);
+        let (view, storage, cx) = launch_app(cx, settings);
+
+        // 顶栏切到 API 模块：没有请求标签时新建一个。
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        // HTTP 标签必须自成一级分组；旧实现无作用域时会漏进当前数据库的二级行。
+        cx.update(|_, cx| {
+            let state = view.read(cx).controller.state();
+            let http_tab = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .expect("HTTP 标签");
+            assert_eq!(tab_first_level_scope(http_tab), Some(FirstLevelScope::Http));
+            assert!(
+                !tab_matches_workspace_scope(
+                    http_tab,
+                    Some(&FirstLevelScope::Database(TabWorkspace {
+                        connection_id: fluxdb_core::ConnectionId(1),
+                        database: "community".into(),
+                    }))
+                ),
+                "API 请求不得落进 community 的二级行"
+            );
+            assert_eq!(
+                first_level_tab_groups(state)
+                    .iter()
+                    .filter(|group| matches!(group, WorkspaceTabGroup::Http { .. }))
+                    .count(),
+                1,
+                "所有 API 请求只应聚合出一个一级标签"
+            );
+        });
+        assert!(
+            redraw_and_bounds(cx, selector(format!("first-level-tab:{}", tab_id.0))).is_some(),
+            "一级行必须有独立的 API 请求入口"
+        );
+        // 侧边栏跟随模块：显示 API 面板与当前请求行，而不是连接树。
+        assert!(
+            redraw_and_bounds(cx, "http-sidebar").is_some(),
+            "活动标签是 API 请求时，侧边栏必须切到 API 面板"
+        );
+        assert!(
+            redraw_and_bounds(cx, "http-sidebar-filter").is_some(),
+            "API 侧边栏必须显示集合过滤器"
+        );
+
+        // 环境选择器固定在 API 一级标签行右端，只在 API 作用域出现。
+        assert!(
+            redraw_and_bounds(cx, "http-env-selector-trigger").is_some(),
+            "API 作用域必须显示环境选择器"
+        );
+        // 展开 → 选中 e2e 环境。
+        click(
+            cx,
+            "环境选择器",
+            selector("http-env-selector-trigger".into()),
+        );
+        click(cx, "环境选项", selector("http-env-option:env-e2e".into()));
+        cx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx).http_active_environment.as_deref(),
+                Some("env-e2e"),
+                "顶栏选择后当前环境必须生效"
+            );
+        });
+        assert_eq!(
+            storage
+                .load_settings()
+                .expect("reload settings")
+                .http_active_environment_id
+                .as_deref(),
+            Some("env-e2e"),
+            "当前环境 id 必须落盘，重启后才能恢复"
+        );
+
+        // 方法切到 POST（带回显请求体），填模板 URL / 请求头 / 请求体。
+        click(
+            cx,
+            "方法下拉",
+            selector(format!("http-method-trigger:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "POST 方法",
+            selector(format!("http-method:POST:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("URL 输入框必须已创建")
+            },
+            "{{base}}/hello/{{who}}",
+        );
+        // 请求头表格默认没有行；先切到请求头分区，再点表格底部「添加请求头」行创建一行。
+        click(
+            cx,
+            "请求头分区",
+            selector(format!("http-request-section:headers:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "添加请求头行",
+            selector(format!("http-header-add-row:{}", tab_id.0)),
+        );
+        // 请求头表格行输入要实时写回发送链路使用的文本。
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_header_key_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("请求头 Key 输入框必须已创建")
+            },
+            "X-Table",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_header_value_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("请求头 Value 输入框必须已创建")
+            },
+            "row",
+        );
+        let table_headers = cx.update(|_, cx| {
+            view.read(cx)
+                .http_headers_inputs
+                .get(&tab_id)
+                .cloned()
+                .expect("请求头输入框必须已创建")
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert!(
+            table_headers.contains("X-Table: row"),
+            "表格行应写回请求头文本: {table_headers}"
+        );
+        // 请求头表格右上角的批量编辑入口。
+        click(
+            cx,
+            "批量编辑请求头",
+            selector(format!("http-header-bulk:{}", tab_id.0)),
+        );
+        type_textarea(
+            cx,
+            &view,
+            |app| {
+                app.http_headers_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("请求头输入框必须已创建")
+            },
+            "X-Token: {{token}}",
+        );
+        // 「表格」切回表格视图：解析回行后文本不能丢。
+        click(
+            cx,
+            "切回表格",
+            selector(format!("http-header-table-toggle:{}", tab_id.0)),
+        );
+        let headers_text = cx.update(|_, cx| {
+            view.read(cx)
+                .http_headers_inputs
+                .get(&tab_id)
+                .cloned()
+                .expect("请求头输入框必须已创建")
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert!(
+            headers_text.contains("X-Token: {{token}}"),
+            "批量编辑切回表格后请求头文本不应丢失: {headers_text}"
+        );
+        // 请求体分区是标签页，切过去后输入框才会挂载到窗口。
+        click(
+            cx,
+            "请求体分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("请求体输入框必须已创建")
+            },
+            "{\"who\":\"{{who}}\"}",
+        );
+
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+
+        // 真实服务收到请求：路径、密钥请求头、请求体都必须已替换。
+        let raw = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("本地服务必须收到请求");
+        assert!(raw.starts_with("POST /hello/alice HTTP/1.1"), "{raw}");
+        assert!(
+            raw.to_ascii_lowercase().contains("x-token: tok-123"),
+            "密钥变量未替换：{raw}"
+        );
+        assert!(raw.contains("{\"who\":\"alice\"}"), "请求体未替换：{raw}");
+        // 自动请求头必须真实上线，界面展示与发送内容一致。
+        let lower = raw.to_ascii_lowercase();
+        for expected in [
+            "cache-control: no-cache",
+            "connection: keep-alive",
+            "user-agent: fluxdb/",
+            "accept: */*",
+            "accept-encoding: gzip",
+        ] {
+            assert!(lower.contains(expected), "缺少自动请求头 {expected}：{raw}");
+        }
+
+        // 响应回到标签页状态。
+        let body = wait_until(cx, "响应落地", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .and_then(|tab| match &tab.kind {
+                        TabKind::HttpRequest(request) => request.response.as_ref(),
+                        _ => None,
+                    })
+                    .map(|response| response.body.clone())
+            })
+        });
+        assert_eq!(body, "pong");
+
+        // 历史加密落库：请求/响应内容都不可在 SQLite 里读到明文。
+        let history = storage.load_http_history().expect("load http history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].status, 200);
+        assert_eq!(history[0].response_body, "pong");
+        assert_eq!(history[0].method, "POST");
+        let history_id = history[0].id.clone();
+        let db = std::fs::read(storage.root_dir().join("fluxdb.sqlite")).expect("sqlite db");
+        let db_text = String::from_utf8_lossy(&db);
+        assert!(!db_text.contains("tok-123"));
+        assert!(!db_text.contains("pong"));
+        click(
+            cx,
+            "打开历史记录",
+            selector(format!("http-history:{}", history_id)),
+        );
+        let replayed = wait_until(cx, "历史回放落地", |cx| {
+            cx.update(|_, cx| {
+                let state = view.read(cx).controller.state();
+                let tabs = state
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| match &tab.kind {
+                        TabKind::HttpRequest(request) => Some(request),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                (tabs.len() > 1
+                    && tabs
+                        .iter()
+                        .any(|request| request.response.as_ref().is_some_and(|r| r.body == "pong")))
+                .then_some(())
+            })
+        });
+        let _ = replayed;
+
+        // 切回数据库模块：侧边栏换回连接树，API 标签仍保留。
+        click(cx, "数据库模块", selector("topbar-database-module".into()));
+        assert!(
+            redraw_and_bounds(cx, "connection-browser").is_some(),
+            "切回数据库模块后侧边栏必须显示连接树"
+        );
+        assert!(
+            redraw_and_bounds(cx, "http-env-selector-trigger").is_none(),
+            "数据库作用域不得出现 API 环境选择器"
+        );
+        let http_tabs = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .filter(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .count()
+        });
+        assert_eq!(http_tabs, 2, "模块切换不得关闭 API 标签");
+    }
+
+    #[gpui::test]
+    fn auto_generated_headers_show_and_hide(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        click(
+            cx,
+            "请求头分区",
+            selector(format!("http-request-section:headers:{}", tab_id.0)),
+        );
+
+        // 默认折叠：8 行自动头不占表格空间。
+        let host_row = selector(format!("http-header-auto:{}:host", tab_id.0));
+        assert!(
+            redraw_and_bounds(cx, host_row).is_none(),
+            "默认应隐藏自动请求头"
+        );
+
+        // 点开后才渲染 Apifox 同款 8 个自动请求头。
+        click(
+            cx,
+            "显示自动请求头",
+            selector(format!("http-auto-headers-toggle:{}", tab_id.0)),
+        );
+        wait_until(cx, "自动请求头 Host 行", |cx| {
+            redraw_and_bounds(cx, host_row)
+        });
+        wait_until(cx, "自动请求头 User-Agent 行", |cx| {
+            redraw_and_bounds(
+                cx,
+                selector(format!("http-header-auto:{}:user-agent", tab_id.0)),
+            )
+        });
+        // “添加请求头”在自动头上面：新行紧挨按钮向下追加，不会跑到自动头上面。
+        let add_row = redraw_and_bounds(cx, selector(format!("http-header-add-row:{}", tab_id.0)))
+            .expect("添加请求头行");
+        let host = redraw_and_bounds(cx, host_row).expect("Host 行");
+        assert!(
+            add_row.origin.y < host.origin.y,
+            "添加请求头行应位于自动头之上：{} vs {}",
+            add_row.origin.y,
+            host.origin.y
+        );
+        // 行数超过表格最大高度时必须产生可滚动范围，而不是被裁掉。
+        let scroll = cx.update(|_, cx| {
+            view.read(cx)
+                .http_header_scrolls
+                .get(&tab_id)
+                .cloned()
+                .expect("请求头表格必须挂滚动句柄")
+        });
+        assert!(
+            scroll.max_offset().y > px(0.),
+            "请求头表格内容超出高度时必须可滚动"
+        );
+    }
+
+    #[gpui::test]
+    fn unchecked_auto_header_is_not_sent(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        let (base_url, received) = spawn_echo_server();
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("URL 输入框必须已创建")
+            },
+            &format!("{base_url}/ping"),
+        );
+        click(
+            cx,
+            "请求头分区",
+            selector(format!("http-request-section:headers:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "显示自动请求头",
+            selector(format!("http-auto-headers-toggle:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "取消 User-Agent",
+            selector(format!("http-header-auto-enabled:{}:user-agent", tab_id.0)),
+        );
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+
+        let raw = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("本地服务必须收到请求");
+        let lower = raw.to_ascii_lowercase();
+        assert!(
+            !lower.contains("user-agent:"),
+            "取消勾选后不应发送 User-Agent：{raw}"
+        );
+        assert!(
+            lower.contains("accept: */*"),
+            "未取消的自动头仍应发送：{raw}"
+        );
+    }
+
+    /// 四种请求体类型都要生成正确的正文与 Content-Type。
+    #[gpui::test]
+    fn body_types_serialize_and_set_content_type_on_wire(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        let (base_url, received) = spawn_echo_server_count(4);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| app.http_url_inputs.get(&tab_id).cloned().expect("url"),
+            &format!("{base_url}/echo"),
+        );
+        click(
+            cx,
+            "方法选择器",
+            selector(format!("http-method-trigger:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "POST 方法",
+            selector(format!("http-method:POST:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "请求体分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+
+        // form-data：文本字段拼成 multipart，并自动带 boundary。
+        click(
+            cx,
+            "form-data",
+            selector(format!("http-body-kind:form_data:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "添加字段",
+            selector(format!("http-body-add-row:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_name_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("字段名")
+            },
+            "user",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_value_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("字段值")
+            },
+            "alice",
+        );
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+        let raw = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("form-data 请求");
+        let lower = raw.to_ascii_lowercase();
+        assert!(
+            lower.contains("content-type: multipart/form-data; boundary="),
+            "{raw}"
+        );
+        assert!(raw.contains("name=\"user\""), "{raw}");
+        assert!(raw.contains("alice"), "{raw}");
+        wait_send_done(cx, &view, tab_id);
+
+        // urlencoded：键值按表单编码，Content-Type 自动切换。
+        click(
+            cx,
+            "x-www-form-urlencoded",
+            selector(format!("http-body-kind:urlencoded:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "添加字段",
+            selector(format!("http-body-add-row:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_name_inputs
+                    .get(&(tab_id, 1))
+                    .cloned()
+                    .expect("字段名")
+            },
+            "age",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_value_inputs
+                    .get(&(tab_id, 1))
+                    .cloned()
+                    .expect("字段值")
+            },
+            "30",
+        );
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+        let raw = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("urlencoded 请求");
+        let lower = raw.to_ascii_lowercase();
+        assert!(
+            lower.contains("content-type: application/x-www-form-urlencoded"),
+            "{raw}"
+        );
+        assert!(raw.contains("user=alice&age=30"), "{raw}");
+        wait_send_done(cx, &view, tab_id);
+
+        // raw + Text：正文原样发送，Content-Type 跟随语言。
+        click(
+            cx,
+            "raw",
+            selector(format!("http-body-kind:raw:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "Text 语言",
+            selector(format!("http-body-language:text:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("body input")
+            },
+            "hello raw",
+        );
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+        let raw = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("raw 请求");
+        let lower = raw.to_ascii_lowercase();
+        assert!(lower.contains("content-type: text/plain"), "{raw}");
+        assert!(raw.ends_with("hello raw"), "{raw}");
+        wait_send_done(cx, &view, tab_id);
+
+        // none：不发送正文，也不自动补 Content-Type。
+        click(
+            cx,
+            "none",
+            selector(format!("http-body-kind:none:{}", tab_id.0)),
+        );
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+        let raw = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("none 请求");
+        let lower = raw.to_ascii_lowercase();
+        assert!(!lower.contains("content-type:"), "{raw}");
+        assert!(!raw.contains("hello raw"), "{raw}");
+    }
+
+    /// raw 各语言各自保留正文：切到别的语言不应继承上一段文本，切回来要还原。
+    #[gpui::test]
+    fn raw_body_languages_keep_separate_text(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        click(
+            cx,
+            "请求体分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        let value = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("body input")
+                    .read(cx)
+                    .value()
+                    .to_string()
+            })
+        };
+        click(
+            cx,
+            "XML 语言",
+            selector(format!("http-body-language:xml:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("body input")
+            },
+            "<root/>",
+        );
+        assert_eq!(value(cx), "<root/>");
+
+        click(
+            cx,
+            "JSON 语言",
+            selector(format!("http-body-language:json:{}", tab_id.0)),
+        );
+        assert_eq!(value(cx), "", "JSON 不应继承 XML 正文");
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("body input")
+            },
+            "{\"a\":1}",
+        );
+
+        click(
+            cx,
+            "切回 XML",
+            selector(format!("http-body-language:xml:{}", tab_id.0)),
+        );
+        assert_eq!(value(cx), "<root/>", "切回 XML 必须还原自己的正文");
+        click(
+            cx,
+            "切回 JSON",
+            selector(format!("http-body-language:json:{}", tab_id.0)),
+        );
+        assert_eq!(value(cx), "{\"a\":1}", "切回 JSON 必须还原自己的正文");
+    }
+
+    /// raw JSON 正文实时校验：语法错误挂红色诊断，改对后清空。
+    #[gpui::test]
+    fn raw_body_json_shows_parse_diagnostic(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        click(
+            cx,
+            "请求体分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        let diagnostics = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("body input")
+                    .read(cx)
+                    .diagnostics()
+                    .map(|set| {
+                        set.iter()
+                            .map(|entry| entry.diagnostic.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        let pick = |app: &NavicatMain| {
+            app.http_body_inputs
+                .get(&tab_id)
+                .cloned()
+                .expect("body input")
+        };
+
+        // 缺逗号：serde_json 报错，编辑器应挂一条 Error 诊断。
+        type_editor(cx, &view, pick, "{\"a\":1 \"b\":2}");
+        let found = diagnostics(cx);
+        assert_eq!(found.len(), 1, "语法错误应产生一条诊断");
+        assert_eq!(
+            found[0].severity,
+            gpui_kit::base::input::DiagnosticSeverity::Error
+        );
+        assert!(
+            !found[0].message.is_empty(),
+            "诊断必须带 serde_json 的错误信息"
+        );
+
+        // 补上逗号：诊断清空。
+        type_editor(cx, &view, pick, "{\"a\":1,\"b\":2}");
+        assert!(diagnostics(cx).is_empty(), "合法 JSON 不应有诊断");
+    }
+
+    /// 切换批量编辑模式时，输入框占位提示要跟着变。
+    #[gpui::test]
+    fn param_bulk_placeholder_follows_mode(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| app.http_param_bulk_open(tab_id, window, cx));
+        });
+        cx.run_until_parked();
+
+        let mode = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_param_bulk_modal
+                    .as_ref()
+                    .expect("批量编辑弹框")
+                    .mode
+            })
+        };
+        assert_eq!(mode(cx), HttpParamBulkMode::Comma);
+
+        click(cx, "等号模式", selector("http-param-bulk-equals".into()));
+        assert_eq!(mode(cx), HttpParamBulkMode::Equals);
+
+        click(cx, "冒号模式", selector("http-param-bulk-colon".into()));
+        assert_eq!(mode(cx), HttpParamBulkMode::Colon);
+
+        // 每个模式的占位提示必须是不同的 key，否则切模式后提示不跟着变。
+        assert_ne!(
+            HttpParamBulkMode::Comma.format_key(),
+            HttpParamBulkMode::Colon.format_key()
+        );
+        assert_ne!(
+            HttpParamBulkMode::Colon.format_key(),
+            HttpParamBulkMode::Equals.format_key()
+        );
+    }
+
+    fn wait_send_done(cx: &mut VisualTestContext, view: &gpui::Entity<NavicatMain>, tab_id: TabId) {
+        wait_until(cx, "发送完成", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .and_then(|tab| match &tab.kind {
+                        TabKind::HttpRequest(request) => (!request.sending).then_some(()),
+                        _ => None,
+                    })
+            })
+        });
+    }
+
+    /// 请求体编辑器右上角浮层：Cmd+F 查找、Cmd+Shift+F 替换，替换写回正文。
+    #[gpui::test]
+    fn body_editor_floating_search_and_replace(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        click(
+            cx,
+            "请求体分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| app.http_body_inputs.get(&tab_id).cloned().expect("body"),
+            "fluxdb fluxdb",
+        );
+
+        let focus_body = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |app, cx| {
+                    app.http_body_inputs
+                        .get(&tab_id)
+                        .cloned()
+                        .expect("请求体编辑器")
+                        .update(cx, |body, cx| body.focus(window, cx));
+                });
+                window.draw(cx).clear(cx);
+            });
+        };
+        let overlay_state = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let app = view.read(cx);
+                (
+                    app.http_body_search_open
+                        .get(&tab_id)
+                        .copied()
+                        .unwrap_or(false),
+                    app.http_body_search_replace_mode
+                        .get(&tab_id)
+                        .copied()
+                        .unwrap_or(false),
+                )
+            })
+        };
+
+        focus_body(cx);
+        #[cfg(target_os = "macos")]
+        cx.simulate_keystrokes("cmd-f");
+        #[cfg(not(target_os = "macos"))]
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        assert_eq!(overlay_state(cx), (true, false), "Cmd+F 应打开查找浮层");
+        assert!(
+            redraw_and_bounds(cx, selector(format!("http-body-search:{}", tab_id.0))).is_some(),
+            "查找浮层应渲染在请求体右上角"
+        );
+
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_search_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("查找框")
+            },
+            "fluxdb",
+        );
+        let matches = cx.update(|_, cx| {
+            view.read(cx)
+                .http_body_inputs
+                .get(&tab_id)
+                .expect("body")
+                .read(cx)
+                .search_session()
+                .matcher
+                .len()
+        });
+        assert_eq!(matches, 2, "查找框输入后应实时高亮 2 处");
+
+        #[cfg(target_os = "macos")]
+        cx.simulate_keystrokes("cmd-shift-f");
+        #[cfg(not(target_os = "macos"))]
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        assert_eq!(overlay_state(cx), (true, true), "Cmd+Shift+F 应展开替换行");
+
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_search_replace_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("替换框")
+            },
+            "db",
+        );
+        click(
+            cx,
+            "全部替换",
+            selector(format!("http-body-search-replace-all:{}", tab_id.0)),
+        );
+        let body = cx.update(|_, cx| {
+            view.read(cx)
+                .http_body_inputs
+                .get(&tab_id)
+                .expect("body")
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert_eq!(body, "db db", "全部替换应写回正文");
+    }
+
+    /// 请求体类型与表单字段随加密保存请求往返。
+    #[gpui::test]
+    fn saved_request_keeps_body_kind_and_fields(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| app.http_url_inputs.get(&tab_id).cloned().expect("url"),
+            "http://example.test/form",
+        );
+        click(
+            cx,
+            "请求体分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "urlencoded",
+            selector(format!("http-body-kind:urlencoded:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "添加字段",
+            selector(format!("http-body-add-row:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_name_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("字段名")
+            },
+            "user",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_value_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("字段值")
+            },
+            "alice",
+        );
+        click(cx, "保存请求", selector(format!("http-save:{}", tab_id.0)));
+        let saved_id = wait_until(cx, "保存完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_tab_saved_id.get(&tab_id).cloned())
+        });
+        let saved = storage
+            .load_http_saved_requests()
+            .expect("load saved requests");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].body_kind, "urlencoded");
+        assert_eq!(saved[0].body_fields.len(), 1);
+        assert_eq!(saved[0].body_fields[0].name, "user");
+        assert_eq!(saved[0].body_fields[0].value, "alice");
+        assert!(saved[0].body_fields[0].enabled);
+
+        // 解除当前标签绑定，点击侧边栏行时从存储新建标签回填。
+        cx.update(|_, cx| {
+            view.update(cx, |app, _| {
+                app.http_tab_saved_id.remove(&tab_id);
+            });
+        });
+        click(
+            cx,
+            "打开已保存请求",
+            selector(format!("http-saved-request:{}", saved_id)),
+        );
+        wait_until(cx, "新标签打开", |cx| {
+            cx.update(|_, cx| {
+                let count = view
+                    .read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .filter(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                    .count();
+                (count > 1).then_some(())
+            })
+        });
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            let new_tab_id = app
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find_map(|tab| match &tab.kind {
+                    TabKind::HttpRequest(_) if tab.id != tab_id => Some(tab.id),
+                    _ => None,
+                })
+                .expect("新开的请求标签");
+            assert_eq!(
+                app.http_body_kinds.get(&new_tab_id),
+                Some(&HttpBodyKind::Urlencoded)
+            );
+            assert_eq!(app.http_body_row_counts.get(&new_tab_id), Some(&1));
+            assert_eq!(
+                app.http_body_name_inputs
+                    .get(&(new_tab_id, 0))
+                    .map(|input| input.read(cx).value().to_string()),
+                Some("user".to_string())
+            );
+            assert_eq!(
+                app.http_body_value_inputs
+                    .get(&(new_tab_id, 0))
+                    .map(|input| input.read(cx).value().to_string()),
+                Some("alice".to_string())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn inline_pre_script_rewrites_method_url_headers_and_body(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = seeded_settings(&base_url);
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("URL 输入框必须已创建")
+            },
+            &format!("{base_url}/before"),
+        );
+        click(
+            cx,
+            "请求体分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("请求体输入框必须已创建")
+            },
+            "original-body",
+        );
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_pre_script_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("前置脚本编辑器必须已创建")
+            },
+            r#"pm.request.method = "PUT";
+pm.request.url = pm.request.url.replace("/before", "/after");
+pm.request.headers.set("X-Inline", "yes");
+pm.request.body.update("changed-body");"#,
+        );
+
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+        let raw = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("本地服务必须收到请求");
+        assert!(raw.starts_with("PUT /after HTTP/1.1"), "{raw}");
+        assert!(
+            raw.to_ascii_lowercase().contains("x-inline: yes"),
+            "脚本写入的请求头未上线：{raw}"
+        );
+        assert!(raw.contains("changed-body"), "脚本改写的正文未上线：{raw}");
+        let body = wait_until(cx, "响应落地", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .and_then(|tab| match &tab.kind {
+                        TabKind::HttpRequest(request) => request.response.as_ref(),
+                        _ => None,
+                    })
+                    .map(|response| response.body.clone())
+            })
+        });
+        assert_eq!(body, "pong");
+    }
+
+    #[gpui::test]
+    fn inline_pre_script_can_send_auxiliary_request(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server_count(2);
+        let settings = settings_with_var(&base_url, "base", &base_url);
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("URL 输入框必须已创建")
+            },
+            &format!("{base_url}/main"),
+        );
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_pre_script_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("前置脚本编辑器必须已创建")
+            },
+            r#"pm.sendRequest("{{base}}/csrf", function (err, res) {
+  if (err) { throw new Error(err); }
+  pm.request.headers.set("X-CSRF", res.text());
+});"#,
+        );
+
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+        let auxiliary = match received.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(raw) => raw,
+            Err(error) => {
+                let message = cx.update(|_, cx| {
+                    view.read(cx)
+                        .app_message
+                        .as_ref()
+                        .map(|message| message.text.clone())
+                });
+                panic!("辅助请求必须先到达本地服务: {error}; message={message:?}");
+            }
+        };
+        assert!(
+            auxiliary.starts_with("GET /csrf HTTP/1.1"),
+            "辅助请求地址未替换环境变量：{auxiliary}"
+        );
+        let main = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("主请求必须到达本地服务");
+        assert!(main.starts_with("GET /main HTTP/1.1"), "{main}");
+        assert!(
+            main.to_ascii_lowercase().contains("x-csrf: pong"),
+            "辅助请求结果未写入主请求头：{main}"
+        );
+    }
+
+    #[gpui::test]
+    fn saved_request_is_encrypted_and_reopens_with_original_values(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            "http://example.test/saved",
+        );
+        // 请求头多行输入在批量编辑模式里：先进请求头分区，再点批量编辑。
+        click(
+            cx,
+            "请求头分区",
+            selector(format!("http-request-section:headers:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "批量编辑请求头",
+            selector(format!("http-header-bulk:{}", tab_id.0)),
+        );
+        type_textarea(
+            cx,
+            &view,
+            |app| {
+                app.http_headers_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("headers input")
+            },
+            "Authorization: Bearer secret-header",
+        );
+        click(
+            cx,
+            "Body 分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("body input")
+            },
+            "{\"password\":\"secret-body\"}",
+        );
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+        let inline_source = "pm.request.headers.set(\"X-Inline\", \"secret-inline-script\");";
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_pre_script_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("前置脚本编辑器必须已创建")
+            },
+            inline_source,
+        );
+        let pre_script_id = create_library_script(
+            cx,
+            &view,
+            "saved-script",
+            "pm.variables.set(\"saved\", \"1\");",
+        );
+        add_selected_script(cx, tab_id, "pre", &pre_script_id);
+        click(
+            cx,
+            "Auth 分区",
+            selector(format!("http-request-section:auth:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "认证方式下拉",
+            selector(format!("http-auth-kind-trigger:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "Bearer 认证",
+            selector(format!("http-auth-kind:bearer:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_auth_inputs
+                    .get(&(tab_id, fluxdb_app::http_auth_keys::TOKEN))
+                    .cloned()
+                    .expect("token input")
+            },
+            "secret-auth",
+        );
+
+        click(cx, "保存请求", selector(format!("http-save:{}", tab_id.0)));
+        let saved_id = wait_until(cx, "保存完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_tab_saved_id.get(&tab_id).cloned())
+        });
+
+        let saved = storage
+            .load_http_saved_requests()
+            .expect("load saved requests");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, saved_id);
+        assert_eq!(saved[0].url, "http://example.test/saved");
+        assert_eq!(saved[0].headers, "Authorization: Bearer secret-header");
+        assert_eq!(saved[0].body, "{\"password\":\"secret-body\"}");
+        assert_eq!(saved[0].collection, "");
+        assert_eq!(saved[0].pre_request_scripts.len(), 1);
+        assert_eq!(saved[0].pre_request_scripts[0].script_id, pre_script_id);
+        assert!(saved[0].pre_request_scripts[0].enabled);
+        assert_eq!(saved[0].pre_request_source, inline_source);
+        assert_eq!(saved[0].auth_kind, "bearer");
+        assert_eq!(
+            saved[0]
+                .auth_fields
+                .get(fluxdb_app::http_auth_keys::TOKEN)
+                .map(String::as_str),
+            Some("secret-auth")
+        );
+
+        // 加密落库：SQLite 与 TOML 都不能出现请求头/请求体/鉴权明文。
+        let db = std::fs::read(storage.root_dir().join("fluxdb.sqlite")).expect("sqlite");
+        let db_text = String::from_utf8_lossy(&db);
+        assert!(!db_text.contains("secret-header"));
+        assert!(!db_text.contains("secret-body"));
+        assert!(!db_text.contains("secret-auth"));
+        assert!(!db_text.contains("secret-inline-script"));
+        let config =
+            std::fs::read_to_string(storage.root_dir().join("config.toml")).unwrap_or_default();
+        assert!(!config.contains("secret-header"));
+        assert!(!config.contains("secret-body"));
+
+        // 内联重命名：行菜单 → 重命名 → 输入新名 → 保存，id 不变且密文记录同步更新。
+        click(
+            cx,
+            "请求菜单",
+            selector(format!("http-saved-request-menu:{}", saved_id)),
+        );
+        click(cx, "重命名菜单项", selector("http-menu-rename".into()));
+        type_input(
+            cx,
+            &view,
+            |app| app.http_saved_rename_input.clone(),
+            "Renamed saved request",
+        );
+        click(
+            cx,
+            "确认重命名",
+            selector(format!("http-saved-rename-confirm:{}", saved_id)),
+        );
+        let renamed = storage
+            .load_http_saved_requests()
+            .expect("load renamed requests");
+        assert_eq!(renamed.len(), 1);
+        assert_eq!(renamed[0].id, saved_id);
+        assert_eq!(renamed[0].name, "Renamed saved request");
+        cx.update(|_, cx| {
+            assert!(
+                view.read(cx).http_rename_target.is_none(),
+                "提交重命名后应退出编辑态"
+            );
+        });
+
+        // 从侧边栏打开已保存请求：解除当前标签的绑定后重新打开，新建标签并回填全部字段。
+        cx.update(|_, cx| {
+            view.update(cx, |app, _| {
+                app.http_tab_saved_id.remove(&tab_id);
+            });
+        });
+        click(
+            cx,
+            "打开已保存请求",
+            selector(format!("http-saved-request:{}", saved_id)),
+        );
+        wait_until(cx, "新标签打开", |cx| {
+            cx.update(|_, cx| {
+                let state = view.read(cx).controller.state();
+                let count = state
+                    .tabs
+                    .iter()
+                    .filter(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                    .count();
+                (count > 1).then_some(())
+            })
+        });
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            let state = app.controller.state();
+            let tabs = state
+                .tabs
+                .iter()
+                .filter_map(|tab| match &tab.kind {
+                    TabKind::HttpRequest(request) => Some((tab.id, request)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(tabs.len(), 2);
+            let (new_tab_id, request) = tabs
+                .iter()
+                .find(|(id, _)| *id != tab_id)
+                .expect("新开的请求标签");
+            assert_eq!(request.url, "http://example.test/saved");
+            assert_eq!(request.headers, "Authorization: Bearer secret-header");
+            assert_eq!(request.body, "{\"password\":\"secret-body\"}");
+            assert_eq!(
+                app.http_tab_saved_id.get(new_tab_id).map(String::as_str),
+                Some(saved_id.as_str())
+            );
+            let pre = app
+                .http_pre_script_selections
+                .get(new_tab_id)
+                .expect("pre script selections");
+            assert_eq!(pre.len(), 1);
+            assert_eq!(pre[0].script_id, pre_script_id);
+            assert!(pre[0].enabled);
+            let restored_source = app
+                .http_pre_script_inputs
+                .get(new_tab_id)
+                .expect("pre script editor restored")
+                .read(cx)
+                .value()
+                .to_string();
+            assert_eq!(restored_source, inline_source);
+            assert_eq!(
+                app.http_auth_kind.get(new_tab_id).copied(),
+                Some(fluxdb_app::HttpAuthKind::Bearer)
+            );
+            let token = app
+                .http_auth_inputs
+                .get(&(*new_tab_id, fluxdb_app::http_auth_keys::TOKEN))
+                .expect("token input restored")
+                .read(cx)
+                .value()
+                .to_string();
+            assert_eq!(token, "secret-auth");
+        });
+    }
+
+    #[gpui::test]
+    fn auth_helper_writes_bearer_header_and_sends_it(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &base_url,
+        );
+        click(
+            cx,
+            "Auth 分区",
+            selector(format!("http-request-section:auth:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "认证方式下拉",
+            selector(format!("http-auth-kind-trigger:{}", tab_id.0)),
+        );
+        // 与 Postman 对齐：下拉必须包含全部鉴权类型。
+        for (kind, _) in fluxdb_app::http_auth_kinds() {
+            assert!(
+                redraw_and_bounds(
+                    cx,
+                    selector(format!("http-auth-kind:{}:{}", kind.as_str(), tab_id.0))
+                )
+                .is_some(),
+                "缺少鉴权类型 {}",
+                kind.as_str()
+            );
+        }
+        // 下拉必须向下弹出：菜单项在触发器下方。
+        let trigger_bounds =
+            redraw_and_bounds(cx, selector(format!("http-auth-kind-trigger:{}", tab_id.0)))
+                .expect("触发器可见");
+        let item_bounds =
+            redraw_and_bounds(cx, selector(format!("http-auth-kind:bearer:{}", tab_id.0)))
+                .expect("下拉项可见");
+        assert!(
+            item_bounds.origin.y > trigger_bounds.origin.y,
+            "下拉应向下弹出: item={item_bounds:?} trigger={trigger_bounds:?}"
+        );
+        click(
+            cx,
+            "Bearer 认证",
+            selector(format!("http-auth-kind:bearer:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_auth_inputs
+                    .get(&(tab_id, fluxdb_app::http_auth_keys::TOKEN))
+                    .cloned()
+                    .expect("token input")
+            },
+            "tok-auth-helper",
+        );
+
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let wire = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server must receive request");
+        assert!(
+            wire.to_ascii_lowercase()
+                .contains("authorization: bearer tok-auth-helper"),
+            "auth header must reach the wire: {wire}"
+        );
+        wait_until(cx, "响应落地", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .and_then(|tab| match &tab.kind {
+                        TabKind::HttpRequest(request) => request.response.as_ref(),
+                        _ => None,
+                    })
+                    .map(|response| response.body.clone())
+            })
+        });
+
+        // 右侧鉴权面板必须可滚动：OAuth 2.0 表单比面板高，面板封顶后滚轮能推进下方字段。
+        view.update(cx, |app, cx| {
+            app.http_auth_kind
+                .insert(tab_id, fluxdb_app::HttpAuthKind::OAuth2);
+            cx.notify();
+        });
+        let pane = wait_until(cx, "鉴权面板", |cx| {
+            redraw_and_bounds(cx, selector(format!("http-auth-scroll:{}", tab_id.0)))
+        });
+        assert!(
+            pane.size.height <= px(430.),
+            "鉴权面板高度应封顶，不能随表单无限长: {pane:?}"
+        );
+        let field = |cx: &mut VisualTestContext, key: &str| {
+            redraw_and_bounds(cx, selector(format!("http-auth-field:{key}:{}", tab_id.0)))
+        };
+        let before = field(cx, fluxdb_app::http_auth_keys::REDIRECT_URI).expect("回调地址字段可见");
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: pane.center(),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -6.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after = field(cx, fluxdb_app::http_auth_keys::REDIRECT_URI).expect("回调地址字段可见");
+        assert!(
+            after.origin.y < before.origin.y,
+            "滚轮应推动鉴权表单: before={before:?} after={after:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn params_round_trip_from_url_to_wire(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &format!("{base_url}/search?a=one&b=two%20three"),
+        );
+        click(
+            cx,
+            "Params 分区",
+            selector(format!("http-request-section:params:{}", tab_id.0)),
+        );
+        let loaded = cx.update(|_, cx| {
+            let app = view.read(cx);
+            let name = app
+                .http_param_name_inputs
+                .get(&(tab_id, 0))
+                .expect("param key input")
+                .read(cx)
+                .value()
+                .to_string();
+            let value = app
+                .http_param_value_inputs
+                .get(&(tab_id, 0))
+                .expect("param value input")
+                .read(cx)
+                .value()
+                .to_string();
+            (name, value)
+        });
+        assert_eq!(loaded, ("a".to_string(), "one".to_string()));
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_param_value_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("param value input")
+            },
+            "changed space",
+        );
+        // 参数表格改动实时写回 URL（和 Postman 一致）。
+        let live_url = cx.update(|_, cx| {
+            view.read(cx)
+                .http_url_inputs
+                .get(&tab_id)
+                .expect("url input")
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert_eq!(
+            live_url,
+            format!("{base_url}/search?a=changed+space&b=two+three")
+        );
+        // 发送时再以表格为准重建一次，保证最终一致。
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let wire = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server must receive request");
+        assert!(
+            wire.contains("/search?a=changed+space&b=two+three"),
+            "query must reach the wire: {wire}"
+        );
+    }
+
+    #[gpui::test]
+    fn param_value_templates_resolve_before_wire(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = settings_with_var(&base_url, "test", "124");
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &format!("{base_url}/search"),
+        );
+        click(
+            cx,
+            "Params 分区",
+            selector(format!("http-request-section:params:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "添加参数行",
+            selector(format!("http-param-add-row:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_param_name_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("param name input")
+            },
+            "abc",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_param_value_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("param value input")
+            },
+            "{{test}}",
+        );
+        // 环境变量已配置，参数值 chip 能解析出实际值；URL 输入框同步保留原始模板。
+        let (resolved, raw) = cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                let url_input = app
+                    .http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input");
+                let raw = url_input.read(cx).value().to_string();
+                let resolved = app
+                    .http_template_segments(tab_id, "{{test}}", cx)
+                    .into_iter()
+                    .map(|segment| segment.text)
+                    .collect::<String>();
+                (resolved, raw)
+            })
+        });
+        assert_eq!(resolved, "124");
+        // 参数表格改动实时写回 URL，模板保持原样。
+        assert_eq!(raw, format!("{base_url}/search?abc={{{{test}}}}"));
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let wire = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server must receive request");
+        assert!(
+            wire.contains("GET /search?abc=124 "),
+            "param template must resolve on the wire: {wire}"
+        );
+        assert!(
+            !wire.contains("%7B%7B"),
+            "template must not reach the wire percent-encoded: {wire}"
+        );
+    }
+
+    #[gpui::test]
+    fn typing_double_brace_offers_environment_variables(cx: &mut TestAppContext) {
+        let settings = settings_with_var("http://example.test", "test", "124");
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            "{{te",
+        );
+        let query = cx.update(|_, cx| {
+            view.read(cx)
+                .http_var_completion
+                .as_ref()
+                .map(|completion| completion.query.clone())
+        });
+        assert_eq!(query.as_deref(), Some("te"), "completion must be open");
+        click(cx, "变量候选 test", selector("http-var-option:test".into()));
+        let value = cx.update(|_, cx| {
+            view.read(cx)
+                .http_url_inputs
+                .get(&tab_id)
+                .expect("url input")
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert_eq!(value, "{{test}}", "candidate must complete the token");
+    }
+
+    #[gpui::test]
+    fn global_param_values_support_variables(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = settings_with_var(&base_url, "test", "124");
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |app, _| {
+                app.http_global_params = vec![HttpGlobalParam {
+                    kind: HttpGlobalParamKind::Query,
+                    name: "g".into(),
+                    value: "{{test}}".into(),
+                    enabled: true,
+                    description: String::new(),
+                }];
+            });
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &format!("{base_url}/search"),
+        );
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let wire = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server must receive request");
+        assert!(
+            wire.contains("GET /search?g=124 "),
+            "global param template must resolve on the wire: {wire}"
+        );
+    }
+
+    #[gpui::test]
+    fn undefined_header_variable_is_sent_literally(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = settings_with_var(&base_url, "test", "124");
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &format!("{base_url}/search"),
+        );
+        click(
+            cx,
+            "请求头分区",
+            selector(format!("http-request-section:headers:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "添加请求头行",
+            selector(format!("http-header-add-row:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_header_key_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("header key input")
+            },
+            "X-Table",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_header_value_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("header value input")
+            },
+            "{{nope}}",
+        );
+        let raw_headers = cx.update(|_, cx| {
+            view.read(cx)
+                .http_headers_inputs
+                .get(&tab_id)
+                .cloned()
+                .expect("header textarea")
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert!(
+            raw_headers.contains("X-Table: {{nope}}"),
+            "header row must sync to raw text: {raw_headers}"
+        );
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let wire = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server must receive request");
+        assert!(
+            wire.to_ascii_lowercase().contains("x-table: {{nope}}"),
+            "undefined variable must be sent literally: {wire}"
+        );
+    }
+
+    #[gpui::test]
+    fn param_name_value_description_editable(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        click(
+            cx,
+            "Params 分区",
+            selector(format!("http-request-section:params:{}", tab_id.0)),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                let count = app.http_param_row_counts.entry(tab_id).or_insert(0);
+                if *count == 0 {
+                    *count = 1;
+                }
+                app.http_param_name_inputs
+                    .entry((tab_id, 0))
+                    .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)));
+                app.http_param_value_inputs
+                    .entry((tab_id, 0))
+                    .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)));
+                app.http_param_description_inputs
+                    .entry((tab_id, 0))
+                    .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)));
+                cx.notify();
+            });
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_param_name_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("param name input")
+            },
+            "userId",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_param_value_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("param value input")
+            },
+            "42",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_param_description_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("param description input")
+            },
+            "user identifier",
+        );
+        let (name, value, description) = cx.update(|_, cx| {
+            let app = view.read(cx);
+            let read = |input: &gpui::Entity<InputState>| input.read(cx).value().to_string();
+            (
+                read(
+                    app.http_param_name_inputs
+                        .get(&(tab_id, 0))
+                        .expect("param name input"),
+                ),
+                read(
+                    app.http_param_value_inputs
+                        .get(&(tab_id, 0))
+                        .expect("param value input"),
+                ),
+                read(
+                    app.http_param_description_inputs
+                        .get(&(tab_id, 0))
+                        .expect("param description input"),
+                ),
+            )
+        });
+        assert_eq!(name, "userId");
+        assert_eq!(value, "42");
+        assert_eq!(description, "user identifier");
+
+        click(
+            cx,
+            "删除唯一参数行",
+            selector(format!("http-param-remove:{}:0", tab_id.0)),
+        );
+        let count = cx.update(|_, cx| {
+            view.read(cx)
+                .http_param_row_counts
+                .get(&tab_id)
+                .copied()
+                .unwrap_or(0)
+        });
+        assert_eq!(count, 0);
+    }
+
+    #[gpui::test]
+    fn method_picker_trigger_grows_for_long_method(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        let trigger = selector(format!("http-method-trigger:{}", tab_id.0));
+        let get_width = wait_until(cx, "GET 触发按钮", |cx| redraw_and_bounds(cx, trigger))
+            .size
+            .width;
+        click(cx, "方法下拉", trigger);
+        click(
+            cx,
+            "OPTIONS 方法",
+            selector(format!("http-method:OPTIONS:{}", tab_id.0)),
+        );
+        let options_width = wait_until(cx, "OPTIONS 触发按钮", |cx| {
+            redraw_and_bounds(cx, trigger)
+        })
+        .size
+        .width;
+        assert!(
+            options_width > get_width,
+            "OPTIONS 比 GET 长，触发按钮必须自适应变宽（GET {get_width:?}，OPTIONS {options_width:?}）"
+        );
+        let method = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find_map(|tab| match &tab.kind {
+                    TabKind::HttpRequest(request) => Some(request.method),
+                    _ => None,
+                })
+                .expect("HTTP tab")
+        });
+        assert_eq!(method, fluxdb_app::HttpMethod::Options);
+    }
+
+    #[gpui::test]
+    fn split_path_uses_environment_host(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let mut settings = seeded_settings(&base_url);
+        settings.http_active_environment_id = Some("env-e2e".into());
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            "/hello",
+        );
+        click(
+            cx,
+            "Params 分区",
+            selector(format!("http-request-section:params:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "添加参数行",
+            selector(format!("http-param-add-row:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_param_name_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("param name input")
+            },
+            "who",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_param_value_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("param value input")
+            },
+            "{{who}}",
+        );
+        // chip 展示值与发送一致：参数值里的变量按当前作用域展开。
+        let preview = cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.http_template_segments(tab_id, "{{who}}", cx)
+                    .into_iter()
+                    .map(|segment| segment.text)
+                    .collect::<String>()
+            })
+        });
+        assert_eq!(preview, "alice", "chip must resolve the variable");
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let wire = received
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("server must receive split-path request");
+        assert!(wire.contains("GET /hello"), "wire: {wire}");
+    }
+
+    #[gpui::test]
+    fn custom_host_survives_environment_switch(cx: &mut TestAppContext) {
+        let (env_base, _env_received) = spawn_echo_server();
+        let (custom_base, custom_received) = spawn_echo_server();
+        let mut settings = seeded_settings(&env_base);
+        settings.http_active_environment_id = Some("env-e2e".into());
+        settings.http_environments.push(HttpEnvironment {
+            id: "env-other".into(),
+            name: "other".into(),
+            base_url: env_base.clone(),
+            variables: Vec::new(),
+        });
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            "/custom",
+        );
+        // 渲染一次，Host 输入才会创建。
+        let _ = wait_until(cx, "Host 输入框", |cx| {
+            redraw_and_bounds(cx, selector(format!("http-host-input:{}", tab_id.0)))
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_host_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("host input")
+            },
+            &custom_base,
+        );
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let wire = custom_received
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("custom host must receive request");
+        assert!(wire.contains("GET /custom"), "wire: {wire}");
+
+        // 右上角切环境：自定义 Host 不能被环境覆盖。
+        click(
+            cx,
+            "环境选择器",
+            selector("http-env-selector-trigger".into()),
+        );
+        click(
+            cx,
+            "另一个环境",
+            selector("http-env-option:env-other".into()),
+        );
+        let (active, host) = cx.update(|_, cx| {
+            let app = view.read(cx);
+            (
+                app.http_active_environment.clone(),
+                app.http_host_inputs
+                    .get(&tab_id)
+                    .map(|input| input.read(cx).value().to_string())
+                    .unwrap_or_default(),
+            )
+        });
+        assert_eq!(active.as_deref(), Some("env-other"));
+        assert_eq!(host, custom_base);
+
+        // Host 下拉选环境：右上角当前环境同步，Host 恢复跟随环境。
+        click(
+            cx,
+            "Host 环境下拉",
+            selector(format!("http-host-trigger:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "Host 下拉里的原环境",
+            selector("http-host-option:env-e2e".into()),
+        );
+        let (active, host) = cx.update(|_, cx| {
+            let app = view.read(cx);
+            (
+                app.http_active_environment.clone(),
+                app.http_host_inputs
+                    .get(&tab_id)
+                    .map(|input| input.read(cx).value().to_string())
+                    .unwrap_or_default(),
+            )
+        });
+        assert_eq!(active.as_deref(), Some("env-e2e"));
+        assert_eq!(host, env_base);
+    }
+
+    #[gpui::test]
+    fn nested_collection_tree_collapses_and_expands(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        // 直接注入一条带路径的已保存请求验证树渲染（集合创建另有用例覆盖）。
+        let saved_id = "http-saved-nested".to_string();
+        let team_id = "http-folder-team".to_string();
+        let auth_id = "http-folder-auth".to_string();
+        cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.http_folders.push(fluxdb_core::HttpFolder {
+                    id: team_id.clone(),
+                    parent_id: None,
+                    name: "Team".into(),
+                    sort_order: 0,
+                });
+                app.http_folders.push(fluxdb_core::HttpFolder {
+                    id: auth_id.clone(),
+                    parent_id: Some(team_id.clone()),
+                    name: "Auth".into(),
+                    sort_order: 0,
+                });
+                app.http_saved_requests.push(fluxdb_core::SavedHttpRequest {
+                    id: saved_id.clone(),
+                    name: "nested".into(),
+                    method: "GET".into(),
+                    url: "https://example.com/nested".into(),
+                    host_override: None,
+                    headers: String::new(),
+                    body: String::new(),
+                    body_kind: String::new(),
+                    body_language: String::new(),
+                    body_fields: Vec::new(),
+                    environment_id: None,
+                    collection: "Team/Auth".into(),
+                    folder_id: Some(auth_id.clone()),
+                    sort_order: 0,
+                    pre_request_scripts: Vec::new(),
+                    post_response_scripts: Vec::new(),
+                    pre_request_source: String::new(),
+                    post_response_source: String::new(),
+                    auth_kind: String::new(),
+                    auth_fields: Default::default(),
+                    transport: Default::default(),
+                });
+                cx.notify();
+            });
+        });
+        let folder = selector(format!("http-folder:{auth_id}"));
+        let request = selector(format!("http-saved-request:{saved_id}"));
+        assert!(redraw_and_bounds(cx, folder).is_some());
+        assert!(redraw_and_bounds(cx, request).is_some());
+        type_input(cx, &view, |app| app.http_sidebar_filter.clone(), "no-match");
+        assert!(redraw_and_bounds(cx, request).is_none());
+        type_input(cx, &view, |app| app.http_sidebar_filter.clone(), "nested");
+        assert!(redraw_and_bounds(cx, request).is_some());
+        type_input(cx, &view, |app| app.http_sidebar_filter.clone(), "");
+        click(cx, "折叠文件夹", folder);
+        assert!(redraw_and_bounds(cx, request).is_none());
+        click(cx, "展开文件夹", folder);
+        assert!(redraw_and_bounds(cx, request).is_some());
+    }
+
+    #[gpui::test]
+    fn sidebar_creates_folder_and_request_inside(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+
+        click(cx, "新建文件夹", selector("http-new-folder".into()));
+        type_input(cx, &view, |app| app.http_collection_input.clone(), "Team");
+        click(cx, "确认文件夹", selector("http-collection-add".into()));
+        let folder_id = wait_until(cx, "文件夹落库", |_| {
+            storage
+                .load_http_folders()
+                .ok()
+                .and_then(|folders| folders.first().map(|folder| folder.id.clone()))
+        });
+        let folder = selector(format!("http-folder:{folder_id}"));
+        assert!(redraw_and_bounds(cx, folder).is_some());
+        let folders = storage.load_http_folders().expect("folders");
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].name, "Team");
+        assert_eq!(folders[0].parent_id, None);
+
+        // 文件夹行内 + 新建请求，保存后应落到该文件夹。
+        let existing: Vec<TabId> = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect()
+        });
+        click(
+            cx,
+            "文件夹内新建请求",
+            selector(format!("http-folder-new:{folder_id}")),
+        );
+        let tab_id = wait_until(cx, "新请求标签", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        matches!(tab.kind, TabKind::HttpRequest(_)) && !existing.contains(&tab.id)
+                    })
+                    .map(|tab| tab.id)
+            })
+        });
+        type_input(
+            cx,
+            &view,
+            |app| app.http_url_inputs.get(&tab_id).cloned().expect("url"),
+            "http://example.test/ping",
+        );
+        click(cx, "保存请求", selector(format!("http-save:{}", tab_id.0)));
+        let saved_id = wait_until(cx, "保存完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_tab_saved_id.get(&tab_id).cloned())
+        });
+        let saved = storage.load_http_saved_requests().expect("saved");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].collection, "Team");
+        assert_eq!(saved[0].folder_id.as_deref(), Some(folder_id.as_str()));
+        assert!(
+            redraw_and_bounds(cx, selector(format!("http-saved-request:{saved_id}"))).is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn draft_request_stays_out_of_tree_and_discards_on_close(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let existing: Vec<TabId> = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect()
+        });
+
+        click(cx, "新建请求", selector("http-new-request".into()));
+        let draft_id = wait_until(cx, "草稿标签", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        matches!(tab.kind, TabKind::HttpRequest(_)) && !existing.contains(&tab.id)
+                    })
+                    .map(|tab| tab.id)
+            })
+        });
+        cx.update(|_, cx| {
+            assert!(
+                view.read(cx).http_pending_folders.contains_key(&draft_id),
+                "草稿标签必须记录保存落点"
+            );
+        });
+        assert!(
+            storage
+                .load_http_saved_requests()
+                .expect("requests")
+                .is_empty(),
+            "未保存的草稿不得写入文件夹"
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.dispatch(AppCommand::CloseTabs(vec![draft_id]), cx);
+            });
+        });
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert!(!app.http_pending_folders.contains_key(&draft_id));
+            assert_eq!(
+                app.app_message.as_ref().map(|message| message.text.as_str()),
+                Some("Discarded unsaved request")
+            );
+        });
+        assert!(
+            storage
+                .load_http_saved_requests()
+                .expect("requests after close")
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn breadcrumb_renames_draft_and_saved_request(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+
+        // 草稿：面包屑改名后标签标题跟随，保存时使用该名称。
+        click(
+            cx,
+            "请求名",
+            selector(format!("http-request-title:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| app.http_title_input.clone(),
+            "Draft name",
+        );
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            let tab = app
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .expect("tab");
+            assert_eq!(crate::localized_tab_title(tab), "Draft name");
+            assert!(app.http_title_edit.is_none());
+        });
+
+        click(cx, "保存请求", selector(format!("http-save:{}", tab_id.0)));
+        let saved_id = wait_until(cx, "保存完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_tab_saved_id.get(&tab_id).cloned())
+        });
+        let saved = storage.load_http_saved_requests().expect("saved");
+        assert_eq!(saved[0].name, "Draft name");
+
+        // 已保存：面包屑再次改名直接写回加密存储。
+        click(
+            cx,
+            "请求名",
+            selector(format!("http-request-title:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| app.http_title_input.clone(),
+            "Saved name",
+        );
+        cx.simulate_keystrokes("enter");
+        let renamed = wait_until(cx, "改名落库", |_| {
+            storage
+                .load_http_saved_requests()
+                .ok()
+                .and_then(|requests| {
+                    requests
+                        .iter()
+                        .find(|request| request.id == saved_id)
+                        .map(|request| request.name.clone())
+                })
+                .filter(|name| name == "Saved name")
+        });
+        assert_eq!(renamed, "Saved name");
+        cx.update(|_, cx| {
+            let tab = view
+                .read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .expect("tab");
+            assert_eq!(crate::localized_tab_title(tab), "Saved name");
+        });
+    }
+
+    #[gpui::test]
+    fn history_delete_and_two_step_clear(cx: &mut TestAppContext) {
+        let (first_url, first_received) = spawn_echo_server();
+        let (second_url, second_received) = spawn_echo_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &first_url,
+        );
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        first_received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("first server receives");
+        let first_id = wait_until(cx, "第一条历史落库", |_| {
+            storage
+                .load_http_history()
+                .ok()
+                .and_then(|records| records.first().map(|record| record.id.clone()))
+        });
+        let first_row = selector(format!("http-history:{first_id}"));
+        assert!(redraw_and_bounds(cx, first_row).is_some());
+        click(
+            cx,
+            "删除历史",
+            selector(format!("http-history-delete:{first_id}")),
+        );
+        assert!(
+            storage
+                .load_http_history()
+                .expect("history after delete")
+                .is_empty()
+        );
+
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &second_url,
+        );
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        second_received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("second server receives");
+        let second_id = wait_until(cx, "第二条历史落库", |_| {
+            storage
+                .load_http_history()
+                .ok()
+                .and_then(|records| records.first().map(|record| record.id.clone()))
+        });
+        let second_row = selector(format!("http-history:{second_id}"));
+        assert!(redraw_and_bounds(cx, second_row).is_some());
+        click(cx, "清空历史", selector("http-history-clear".into()));
+        click(
+            cx,
+            "确认清空",
+            selector("http-history-clear-confirm".into()),
+        );
+        assert!(
+            storage
+                .load_http_history()
+                .expect("history after clear")
+                .is_empty()
+        );
+        assert!(redraw_and_bounds(cx, second_row).is_none());
+    }
+
+    #[gpui::test]
+    fn response_tests_evaluate_on_send(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &base_url,
+        );
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server receives");
+        wait_until(cx, "响应落地", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .and_then(|tab| match &tab.kind {
+                        TabKind::HttpRequest(request) => request.response.as_ref(),
+                        _ => None,
+                    })
+                    .map(|response| response.body.clone())
+            })
+        });
+        click(
+            cx,
+            "响应测试分区",
+            selector(format!("http-response-section:tests:{}", tab_id.0)),
+        );
+        type_textarea(
+            cx,
+            &view,
+            |app| {
+                app.http_response_test_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("tests input")
+            },
+            "status 200\nbody contains pong\nheader content-type contains text",
+        );
+        click(
+            cx,
+            "运行测试",
+            selector(format!("http-tests-run:{}", tab_id.0)),
+        );
+        let results = cx.update(|_, cx| {
+            view.read(cx)
+                .http_response_test_results
+                .get(&tab_id)
+                .cloned()
+                .expect("test results")
+        });
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(|(_, passed)| *passed));
+    }
+
+    #[gpui::test]
+    fn response_body_search_finds_matches_and_closes(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_echo_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &base_url,
+        );
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server receives");
+        wait_until(cx, "响应落地", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .and_then(|tab| match &tab.kind {
+                        TabKind::HttpRequest(request) => request.response.as_ref(),
+                        _ => None,
+                    })
+                    .map(|response| response.body.clone())
+            })
+        });
+
+        click(
+            cx,
+            "响应体查找",
+            selector(format!("http-response-search-toggle:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_response_search_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("search input")
+            },
+            "po",
+        );
+        let (label, case_insensitive, active) = cx.update(|_, cx| {
+            let editor = view
+                .read(cx)
+                .http_response_body_inputs
+                .get(&tab_id)
+                .cloned()
+                .expect("response body editor");
+            let session = editor.read(cx).search_session();
+            (
+                session.matcher.label(),
+                session.case_insensitive,
+                session.is_active(),
+            )
+        });
+        assert_eq!(label, "1/1");
+        assert!(case_insensitive);
+        assert!(active);
+
+        click(
+            cx,
+            "区分大小写",
+            selector(format!("http-response-search-case:{}", tab_id.0)),
+        );
+        let case_insensitive = cx.update(|_, cx| {
+            view.read(cx)
+                .http_response_body_inputs
+                .get(&tab_id)
+                .expect("response body editor")
+                .read(cx)
+                .search_session()
+                .case_insensitive
+        });
+        assert!(!case_insensitive);
+
+        click(
+            cx,
+            "关闭查找",
+            selector(format!("http-response-search-close:{}", tab_id.0)),
+        );
+        let (open, active) = cx.update(|_, cx| {
+            let app = view.read(cx);
+            let active = app
+                .http_response_body_inputs
+                .get(&tab_id)
+                .expect("response body editor")
+                .read(cx)
+                .search_session()
+                .is_active();
+            (app.http_response_search_open.contains(&tab_id), active)
+        });
+        assert!(!open);
+        assert!(!active);
+    }
+
+    #[gpui::test]
+    fn request_panel_drag_resizes_with_minimum(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        let handle_selector = selector(format!("http-request-panel-resize:{}", tab_id.0));
+        let handle = wait_until(cx, "分隔条", |cx| redraw_and_bounds(cx, handle_selector)).center();
+        let before = cx.update(|_, cx| {
+            view.read(cx)
+                .http_request_panel_heights
+                .get(&tab_id)
+                .copied()
+                .unwrap_or(360.)
+        });
+        let down = handle + gpui::point(px(0.), px(80.));
+        cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            handle + gpui::point(px(0.), px(3.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(down, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let after = cx.update(|_, cx| {
+            view.read(cx)
+                .http_request_panel_heights
+                .get(&tab_id)
+                .copied()
+                .expect("拖拽后必须记录高度")
+        });
+        assert!(
+            after >= before + 70.,
+            "向下拖动后请求面板应变高：{before} -> {after}"
+        );
+
+        // 反向拖回顶部：受最小高度 160 约束。
+        let handle = wait_until(cx, "分隔条", |cx| redraw_and_bounds(cx, handle_selector)).center();
+        let up = gpui::point(handle.x, px(1.));
+        cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            handle + gpui::point(px(0.), px(-3.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(up, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let height = cx.update(|_, cx| {
+            view.read(cx)
+                .http_request_panel_heights
+                .get(&tab_id)
+                .copied()
+                .expect("拖拽后必须记录高度")
+        });
+        assert_eq!(height, 160.);
+    }
+
+    #[gpui::test]
+    fn cookies_are_encrypted_and_sent_back(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_cookie_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &base_url,
+        );
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("first server receives");
+        let cookie_id = wait_until(cx, "Cookie 入库", |cx| {
+            cx.update(|_, cx| {
+                let cookies = &view.read(cx).http_cookies;
+                (cookies.len() == 1).then(|| cookies[0].id.clone())
+            })
+        });
+        let db = std::fs::read(storage.root_dir().join("fluxdb.sqlite")).expect("sqlite bytes");
+        let db_text = String::from_utf8_lossy(&db);
+        assert!(!db_text.contains("cookie-secret"));
+        let cookie_row = selector(format!("http-cookie:{cookie_id}"));
+        assert!(redraw_and_bounds(cx, cookie_row).is_some());
+
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let second = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("second server receives");
+        assert!(
+            second
+                .to_ascii_lowercase()
+                .contains("cookie: sid=cookie-secret"),
+            "cookie must reach the wire: {second}"
+        );
+
+        click(
+            cx,
+            "删除 Cookie",
+            selector(format!("http-cookie-delete:{cookie_id}")),
+        );
+        assert!(
+            storage
+                .load_http_cookies()
+                .expect("cookies after delete")
+                .is_empty()
+        );
+        assert!(redraw_and_bounds(cx, cookie_row).is_none());
+    }
+
+    #[gpui::test]
+    fn export_is_redacted_and_import_round_trips_structure(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            "http://example.test/export",
+        );
+        click(
+            cx,
+            "请求头分区",
+            selector(format!("http-request-section:headers:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "批量编辑请求头",
+            selector(format!("http-header-bulk:{}", tab_id.0)),
+        );
+        type_textarea(
+            cx,
+            &view,
+            |app| {
+                app.http_headers_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("headers input")
+            },
+            "Authorization: Bearer export-secret\nX-Trace: trace-secret",
+        );
+        click(
+            cx,
+            "Body 分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_body_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("body input")
+            },
+            "{\"password\":\"body-secret\"}",
+        );
+        click(cx, "保存", selector(format!("http-save:{}", tab_id.0)));
+        let saved_id = wait_until(cx, "保存完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_tab_saved_id.get(&tab_id).cloned())
+        });
+
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导出", selector("http-menu-export".into()));
+        let exported = cx.update(|_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .expect("clipboard export")
+        });
+        assert!(exported.contains("Authorization"));
+        assert!(exported.contains("X-Trace"));
+        assert!(!exported.contains("export-secret"));
+        assert!(!exported.contains("trace-secret"));
+        assert!(!exported.contains("body-secret"));
+        assert!(exported.contains("\"body_redacted\": true"));
+
+        click(
+            cx,
+            "请求菜单",
+            selector(format!("http-saved-request-menu:{}", saved_id)),
+        );
+        click(cx, "删除请求", selector("http-menu-delete".into()));
+        assert!(
+            storage
+                .load_http_saved_requests()
+                .expect("requests after delete")
+                .is_empty()
+        );
+
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(exported));
+        });
+        // 删除请求会关闭其标签；重新打开 API 模块以恢复侧边栏再导入。
+        open_http_request_module(cx);
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("imported requests");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].url, "http://example.test/export");
+        assert!(imported[0].headers.contains("# Authorization: <redacted>"));
+        assert!(imported[0].headers.contains("# X-Trace: <redacted>"));
+        assert!(imported[0].body.is_empty());
+    }
+
+    #[gpui::test]
+    fn cancel_request_clears_state_and_skips_history(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                let _ = app.dispatch(AppCommand::BeginHttpRequest { tab_id }, cx);
+                let task = cx.spawn(async move |_this, _cx| {});
+                app.http_send_tasks.insert(tab_id, task);
+                app.cancel_http_request(tab_id, cx);
+            });
+        });
+        let state = cx.update(|_, cx| {
+            let app = view.read(cx);
+            let tab = app
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .expect("tab alive");
+            match &tab.kind {
+                TabKind::HttpRequest(request) => (
+                    request.sending,
+                    request.error.as_ref().map(|error| error.message.clone()),
+                    app.http_cancelled_requests.contains(&tab_id),
+                ),
+                _ => unreachable!(),
+            }
+        });
+        assert_eq!(state, (false, Some("Request cancelled".into()), true));
+        assert!(
+            storage
+                .load_http_history()
+                .expect("history after cancel")
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn javascript_scripts_rewrite_request_and_read_response(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_json_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        click(
+            cx,
+            "方法下拉",
+            selector(format!("http-method-trigger:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "POST 方法",
+            selector(format!("http-method:POST:{}", tab_id.0)),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &base_url,
+        );
+        click(
+            cx,
+            "请求体分区",
+            selector(format!("http-request-section:body:{}", tab_id.0)),
+        );
+        type_editor(
+            cx,
+            &view,
+            |app| app.http_body_inputs.get(&tab_id).cloned().expect("body"),
+            "plain-body",
+        );
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+        let pre_script_id = create_library_script(
+            cx,
+            &view,
+            "hash-body",
+            r#"var cryptoJs = require("crypto-js");
+pm.request.headers.set("X-Hash", cryptoJs.MD5("abc").toString());
+pm.request.body.update("enc:" + pm.request.body.raw);"#,
+        );
+        add_selected_script(cx, tab_id, "pre", &pre_script_id);
+        let post_script_id = create_library_script(
+            cx,
+            &view,
+            "save-token",
+            r#"var data = pm.response.json();
+pm.variables.set("token", data.data.token);"#,
+        );
+        add_selected_script(cx, tab_id, "post", &post_script_id);
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let request = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server receives");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("x-hash: 900150983cd24fb0d6963f7d28e17f72"),
+            "crypto-js 应改写请求头: {request}"
+        );
+        assert!(
+            request.contains("enc:plain-body"),
+            "应改写请求体: {request}"
+        );
+        wait_until(cx, "JS 响应脚本变量", |cx| {
+            cx.update(|_, cx| {
+                let values = view.read(cx).http_script_variables.get(&tab_id)?;
+                (values.get("token").map(String::as_str) == Some("abc")).then_some(())
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn disabled_script_is_skipped(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_json_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &base_url,
+        );
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+        let script_id = create_library_script(
+            cx,
+            &view,
+            "disabled-script",
+            r#"pm.request.headers.set("X-Disabled", "on");"#,
+        );
+        add_selected_script(cx, tab_id, "pre", &script_id);
+        click(
+            cx,
+            "关闭前置脚本",
+            selector(format!(
+                "http-script-row-enabled:pre:{}:{script_id}",
+                tab_id.0
+            )),
+        );
+        // 点开关只切执行状态，不删除选择。
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            let selections = app
+                .http_pre_script_selections
+                .get(&tab_id)
+                .expect("pre selections");
+            assert_eq!(selections.len(), 1);
+            assert!(!selections[0].enabled);
+        });
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let request = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server receives");
+        assert!(
+            !request.to_ascii_lowercase().contains("x-disabled"),
+            "关掉的脚本不应执行: {request}"
+        );
+    }
+
+    #[gpui::test]
+    fn script_sections_collapse_and_expand(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+        let add_selector = selector(format!("http-script-add:pre:{}", tab_id.0));
+        assert!(redraw_and_bounds(cx, add_selector).is_some(), "默认展开");
+
+        click(
+            cx,
+            "折叠前置操作",
+            selector(format!("http-script-section-header:pre:{}", tab_id.0)),
+        );
+        cx.update(|_, cx| {
+            assert!(
+                view.read(cx)
+                    .http_script_section_collapsed
+                    .contains(&(tab_id, false))
+            );
+        });
+        assert!(
+            redraw_and_bounds(cx, add_selector).is_none(),
+            "折叠后内容区应隐藏"
+        );
+
+        click(
+            cx,
+            "展开前置操作",
+            selector(format!("http-script-section-header:pre:{}", tab_id.0)),
+        );
+        cx.update(|_, cx| {
+            assert!(
+                !view
+                    .read(cx)
+                    .http_script_section_collapsed
+                    .contains(&(tab_id, false))
+            );
+        });
+        assert!(
+            redraw_and_bounds(cx, add_selector).is_some(),
+            "再次展开后内容区应恢复"
+        );
+    }
+
+    #[gpui::test]
+    fn script_library_saves_and_is_required(cx: &mut TestAppContext) {
+        let (base_url, received) = spawn_json_server();
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("url input")
+            },
+            &base_url,
+        );
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+        click(cx, "脚本库", selector("http-script-library-open".into()));
+        click(cx, "新建脚本", selector("http-script-library-new".into()));
+        type_input(cx, &view, |app| app.http_script_name_input.clone(), "sign");
+        type_editor(
+            cx,
+            &view,
+            |app| app.http_script_source_input.clone(),
+            r#"var cryptoJs = require("crypto-js");
+module.exports.md5 = function (value) { return cryptoJs.MD5(value).toString(); };"#,
+        );
+        click(cx, "保存脚本", selector("http-script-library-save".into()));
+        let scripts = storage.load_http_scripts().expect("load scripts");
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0].name, "sign");
+        click(
+            cx,
+            "关闭脚本库",
+            selector("http-script-library-close".into()),
+        );
+        let caller_id = create_library_script(
+            cx,
+            &view,
+            "sign-caller",
+            r#"pm.request.headers.set("X-Sign", require("sign").md5("abc"));"#,
+        );
+        add_selected_script(cx, tab_id, "pre", &caller_id);
+        click(cx, "发送", selector(format!("http-send:{}", tab_id.0)));
+        let request = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("server receives");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("x-sign: 900150983cd24fb0d6963f7d28e17f72"),
+            "脚本库模块应可被 require: {request}"
+        );
+    }
+
+    #[gpui::test]
+    fn global_params_save_to_encrypted_storage(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        click(cx, "环境管理按钮", selector("http-env-manage".into()));
+
+        click(
+            cx,
+            "全局参数分组",
+            selector("http-env-sidebar:global-params".into()),
+        );
+        click(cx, "添加全局参数", selector("http-global-param-add".into()));
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_global_param_rows
+                    .first()
+                    .expect("全局参数行")
+                    .name_input
+                    .clone()
+            },
+            "X-Trace",
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_global_param_rows
+                    .first()
+                    .expect("全局参数行")
+                    .value_input
+                    .clone()
+            },
+            "trace-secret",
+        );
+
+        click(
+            cx,
+            "保存环境管理弹框",
+            selector("http-env-manager-save".into()),
+        );
+
+        let params = storage.load_http_global_params().expect("reload params");
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].name, "X-Trace");
+        assert_eq!(params[0].value, "trace-secret");
+        assert!(params[0].enabled);
+        let db = std::fs::read(storage.root_dir().join("fluxdb.sqlite")).expect("read sqlite");
+        assert!(!String::from_utf8_lossy(&db).contains("trace-secret"));
+        let config =
+            std::fs::read_to_string(storage.root_dir().join("config.toml")).expect("read config");
+        assert!(!config.contains("trace-secret"));
+    }
+
+    #[test]
+    fn http_param_bulk_parser_supports_comma_colon_and_equals_modes() {
+        let comma = parse_http_param_bulk(
+            "true,name,value,description\nfalse,hidden,x,other",
+            HttpParamBulkMode::Comma,
+        );
+        assert_eq!(
+            comma
+                .iter()
+                .map(|row| (row.0, row.1.clone(), row.2.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (true, "name".to_string(), "value".to_string()),
+                (false, "hidden".to_string(), "x".to_string()),
+            ]
+        );
+        assert_eq!(comma[0].3, "description");
+        let colon = parse_http_param_bulk("a:1\nb: 2", HttpParamBulkMode::Colon);
+        assert_eq!(
+            colon
+                .iter()
+                .map(|row| (row.0, row.1.clone(), row.2.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (true, "a".to_string(), "1".to_string()),
+                (true, "b".to_string(), "2".to_string()),
+            ]
+        );
+        // 查询串：& 与换行都可分隔，百分号编码要解码。
+        let equals = parse_http_param_bulk(
+            "action=zpblog&appname=pcsearch&q=a%20b\nnext=1",
+            HttpParamBulkMode::Equals,
+        );
+        assert_eq!(
+            equals
+                .iter()
+                .map(|row| (row.0, row.1.clone(), row.2.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (true, "action".to_string(), "zpblog".to_string()),
+                (true, "appname".to_string(), "pcsearch".to_string()),
+                (true, "q".to_string(), "a b".to_string()),
+                (true, "next".to_string(), "1".to_string()),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn topbar_api_module_opens_sidebar_and_cmd_s_saves_active_request(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+
+        // 顶栏入口与数据库模块一致：首页展开 API 面板，不新建占位标签。
+        click(cx, "API 模块", selector("topbar-open-http-request".into()));
+        assert!(
+            redraw_and_bounds(cx, "http-sidebar").is_some(),
+            "顶栏入口必须展开 API 侧边栏"
+        );
+        assert!(
+            redraw_and_bounds(cx, "home-module-http").is_some(),
+            "API 模块入口应停留在项目首页"
+        );
+        assert!(
+            cx.update(|_, cx| view.read(cx).controller.state().tabs.is_empty()),
+            "打开 API 模块不应创建首页占位标签"
+        );
+
+        click(cx, "新建请求", selector("http-new-request".into()));
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("API 面板的「新建请求」应打开请求标签")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| app.http_url_inputs.get(&tab_id).cloned().expect("url input"),
+            "http://example.test/home-save",
+        );
+
+        #[cfg(target_os = "macos")]
+        cx.simulate_keystrokes("cmd-s");
+        #[cfg(not(target_os = "macos"))]
+        cx.simulate_keystrokes("ctrl-s");
+        let saved_id = wait_until(cx, "快捷键保存完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_tab_saved_id.get(&tab_id).cloned())
+        });
+        let saved = storage.load_http_saved_requests().expect("saved requests");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].url, "http://example.test/home-save");
+        assert!(!saved_id.is_empty());
+
+        // 再次点 API 模块：与数据库一致，激活最近一个 API 标签而不是回首页。
+        cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.dispatch(AppCommand::DeactivateTab, cx);
+            });
+        });
+        click(cx, "API 模块", selector("topbar-open-http-request".into()));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).controller.state().active_tab),
+            Some(tab_id)
+        );
+    }
+
+    #[gpui::test]
+    fn home_shows_only_http_module_when_database_disabled(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            database_enabled: false,
+            http_enabled: true,
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+
+        assert!(
+            redraw_and_bounds(cx, "home-module-http").is_some(),
+            "启用 API 模块时首页显示 API 卡"
+        );
+        assert!(
+            redraw_and_bounds(cx, "home-module-database").is_none(),
+            "未启用数据库模块时首页不显示数据库卡"
+        );
+        assert!(
+            redraw_and_bounds(cx, "connection-browser").is_none(),
+            "首页不显示数据库侧边栏"
+        );
+        assert!(
+            redraw_and_bounds(cx, "http-sidebar").is_none(),
+            "首页不显示 API 侧边栏"
+        );
+
+        // API 卡片按钮：与顶栏 API 模块一致，展开 API 面板且不创建标签。
+        click(cx, "API 模块按钮", selector("home-open-http".into()));
+        assert!(
+            redraw_and_bounds(cx, "http-sidebar").is_some(),
+            "API 卡片按钮必须展开 API 侧边栏"
+        );
+        assert!(
+            redraw_and_bounds(cx, "home-module-http").is_some(),
+            "API 卡片按钮应停留在工作台"
+        );
+        assert!(
+            cx.update(|_, cx| view.read(cx).controller.state().tabs.is_empty()),
+            "API 卡片按钮不应创建标签"
+        );
+
+        // 点顶栏 API 模块：展开 API 面板，仍停在首页。
+        click(cx, "API 模块", selector("topbar-open-http-request".into()));
+        assert!(
+            redraw_and_bounds(cx, "http-sidebar").is_some(),
+            "首页点 API 模块后必须展开 API 面板"
+        );
+        assert!(
+            redraw_and_bounds(cx, "home-module-http").is_some(),
+            "首页点 API 模块后仍显示项目首页"
+        );
+        assert!(
+            cx.update(|_, cx| view.read(cx).controller.state().tabs.is_empty()),
+            "API 模块入口不应创建占位标签"
+        );
+    }
+
+    #[gpui::test]
+    fn home_hides_http_module_when_http_disabled(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            database_enabled: true,
+            http_enabled: false,
+            ..Default::default()
+        };
+        let (_view, _storage, cx) = launch_app(cx, settings);
+
+        assert!(
+            redraw_and_bounds(cx, "home-module-database").is_some(),
+            "启用数据库模块时首页显示数据库卡"
+        );
+        assert!(
+            redraw_and_bounds(cx, "home-module-http").is_none(),
+            "未启用 API 模块时首页不显示 API 卡"
+        );
+
+        // 数据库卡片按钮：与顶栏数据库模块一致，展开连接树。
+        click(cx, "数据库模块按钮", selector("home-open-database".into()));
+        assert!(
+            redraw_and_bounds(cx, "connection-browser").is_some(),
+            "数据库卡片按钮必须展开数据库侧边栏"
+        );
+
+        // 首页点数据库模块：展开连接树，而不是无响应。
+        click(cx, "数据库模块", selector("topbar-database-module".into()));
+        assert!(
+            redraw_and_bounds(cx, "connection-browser").is_some(),
+            "首页点数据库模块后必须展开侧边栏"
+        );
+    }
+
+    #[gpui::test]
+    fn settings_sidebar_follows_last_workspace_module(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        assert!(
+            redraw_and_bounds(cx, "http-sidebar").is_some(),
+            "API 标签激活时显示 API 侧边栏"
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.dispatch(AppCommand::OpenSettings, cx);
+            });
+        });
+        // 设置页是全局页面，沿用进入前的 API 模块，而不是退回数据库侧边栏。
+        assert!(
+            redraw_and_bounds(cx, "http-sidebar").is_some(),
+            "从 API 进入设置后仍显示 API 侧边栏"
+        );
+        assert!(
+            redraw_and_bounds(cx, "connection-browser").is_none(),
+            "从 API 进入设置后不应显示数据库侧边栏"
+        );
+    }
+}

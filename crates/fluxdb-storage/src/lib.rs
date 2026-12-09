@@ -22,6 +22,28 @@ pub use rusqlite::Connection as AiConnection;
 #[path = "parts/connection_secrets.rs"]
 mod connection_secrets;
 
+/// 已保存的 API 请求：加密 JSON 记录，单表。
+#[path = "parts/http_folders.rs"]
+mod http_folders;
+#[path = "parts/http_saved_requests.rs"]
+mod http_saved_requests;
+
+/// HTTP 脚本库：加密 JSON 记录，单表。
+#[path = "parts/http_scripts.rs"]
+mod http_scripts;
+
+#[path = "parts/http_cookies.rs"]
+mod http_cookies;
+/// HTTP 全局参数：加密 JSON 记录，单表。
+#[path = "parts/http_global_params.rs"]
+mod http_global_params;
+/// HTTP 请求历史：加密 JSON 记录，单表。
+#[path = "parts/http_history.rs"]
+mod http_history;
+/// 退出时的工作区标签快照：加密 JSON 记录，单表。
+#[path = "parts/workspace_store.rs"]
+mod workspace_store;
+
 /// 连接持久化：`connections` 表（一条连接一行）的建表与 row↔结构体适配。
 #[path = "parts/connection_store.rs"]
 mod connection_store;
@@ -53,8 +75,9 @@ pub use sync_run_store::{
 
 use fluxdb_core::{
     ColumnRef, CompletionIndexMeta, CompletionIndexSnapshot, ConnectionConfig, ConnectionId,
-    ErRebindEntity, ErRelationship, Error, ErrorKind, Result, RoutineRef, SavedQuery, SecretRef,
-    Settings, SidebarLayout, TableRef, TriggerRef,
+    ErRebindEntity, ErRelationship, Error, ErrorKind, HttpCookie, HttpFolder, HttpGlobalParam,
+    HttpHistoryRecord, Result, RoutineRef, SavedHttpRequest, SavedHttpScript, SavedQuery,
+    SecretRef, Settings, SidebarLayout, TableRef, TriggerRef, WorkspaceSnapshot,
 };
 
 /// ER 逻辑关系目录的 kv key 前缀：`er_rel:{scope}` 存该作用域的 `Vec<ErRelationship>`。
@@ -69,6 +92,46 @@ const PLAINTEXT_PASSWORD_OPTION: &str = "password";
 pub trait Storage {
     fn load_settings(&self) -> Result<Settings>;
     fn save_settings(&self, settings: &Settings) -> Result<()>;
+    /// 读取退出时保存的工作区标签快照（解密后）。
+    fn load_workspace_snapshot(&self) -> Result<Option<WorkspaceSnapshot>>;
+    /// 加密保存工作区标签快照（覆盖旧记录）。
+    fn save_workspace_snapshot(&self, snapshot: &WorkspaceSnapshot) -> Result<()>;
+    /// 清除工作区标签快照。
+    fn clear_workspace_snapshot(&self) -> Result<()>;
+    /// 读取全部已保存请求（解密后）；请求头/体只在内存中出现。
+    fn load_http_saved_requests(&self) -> Result<Vec<SavedHttpRequest>>;
+    /// 加密保存（按 id 覆盖）一条请求。
+    fn save_http_saved_request(&self, request: &SavedHttpRequest) -> Result<()>;
+    /// 删除一条已保存请求。
+    fn delete_http_saved_request(&self, id: &str) -> Result<()>;
+    /// 读取 API 侧边栏文件夹（明文名称与顺序）。
+    fn load_http_folders(&self) -> Result<Vec<HttpFolder>>;
+    /// 保存（按 id 覆盖）一个文件夹。
+    fn save_http_folder(&self, folder: &HttpFolder) -> Result<()>;
+    /// 删除一个文件夹；子文件夹与请求由调用方处理。
+    fn delete_http_folder(&self, id: &str) -> Result<()>;
+    /// 读取全部脚本库模块（解密后）。
+    fn load_http_scripts(&self) -> Result<Vec<SavedHttpScript>>;
+    /// 加密保存（按 id 覆盖）一段脚本库模块。
+    fn save_http_script(&self, script: &SavedHttpScript) -> Result<()>;
+    /// 删除一段脚本库模块。
+    fn delete_http_script(&self, id: &str) -> Result<()>;
+    /// 读取全部 HTTP 请求历史（解密后，按时间倒序）。
+    fn load_http_history(&self) -> Result<Vec<HttpHistoryRecord>>;
+    /// 加密写入一条 HTTP 请求历史；超过上限自动清理最旧记录。
+    fn save_http_history(&self, record: &HttpHistoryRecord) -> Result<()>;
+    /// 删除一条 HTTP 请求历史。
+    fn delete_http_history(&self, id: &str) -> Result<()>;
+    /// 清空全部 HTTP 请求历史。
+    fn clear_http_history(&self) -> Result<()>;
+    fn load_http_cookies(&self) -> Result<Vec<HttpCookie>>;
+    fn save_http_cookie(&self, cookie: &HttpCookie) -> Result<()>;
+    fn delete_http_cookie(&self, id: &str) -> Result<()>;
+    fn clear_http_cookies(&self) -> Result<()>;
+    /// 读取全局参数（解密后）。
+    fn load_http_global_params(&self) -> Result<Vec<HttpGlobalParam>>;
+    /// 覆盖保存整组全局参数。
+    fn save_http_global_params(&self, params: &[HttpGlobalParam]) -> Result<()>;
     fn load_connections(&self) -> Result<Vec<ConnectionConfig>>;
     fn save_connections(&self, connections: &[ConnectionConfig]) -> Result<()>;
     /// 删除该连接在 SQLite 中拥有的加密凭据（不触及旧系统条目）。
@@ -693,6 +756,113 @@ impl FileStorage {
 }
 
 impl Storage for FileStorage {
+    fn load_workspace_snapshot(&self) -> Result<Option<WorkspaceSnapshot>> {
+        use crate::credential::to_storage_error;
+        crate::workspace_store::load(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn save_workspace_snapshot(&self, snapshot: &WorkspaceSnapshot) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::workspace_store::save(&self.root, snapshot).map_err(|e| to_storage_error(&e))
+    }
+
+    fn clear_workspace_snapshot(&self) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::workspace_store::clear(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn load_http_saved_requests(&self) -> Result<Vec<SavedHttpRequest>> {
+        use crate::credential::to_storage_error;
+        crate::http_saved_requests::load_all(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn save_http_saved_request(&self, request: &SavedHttpRequest) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_saved_requests::write(&self.root, request).map_err(|e| to_storage_error(&e))
+    }
+
+    fn delete_http_saved_request(&self, id: &str) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_saved_requests::delete(&self.root, id).map_err(|e| to_storage_error(&e))
+    }
+
+    fn load_http_folders(&self) -> Result<Vec<HttpFolder>> {
+        crate::http_folders::load_all(&self.root)
+    }
+
+    fn save_http_folder(&self, folder: &HttpFolder) -> Result<()> {
+        crate::http_folders::write(&self.root, folder)
+    }
+
+    fn delete_http_folder(&self, id: &str) -> Result<()> {
+        crate::http_folders::delete(&self.root, id)
+    }
+
+    fn load_http_scripts(&self) -> Result<Vec<SavedHttpScript>> {
+        use crate::credential::to_storage_error;
+        crate::http_scripts::load_all(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn save_http_script(&self, script: &SavedHttpScript) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_scripts::write(&self.root, script).map_err(|e| to_storage_error(&e))
+    }
+
+    fn delete_http_script(&self, id: &str) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_scripts::delete(&self.root, id).map_err(|e| to_storage_error(&e))
+    }
+
+    fn load_http_history(&self) -> Result<Vec<HttpHistoryRecord>> {
+        use crate::credential::to_storage_error;
+        crate::http_history::load_all(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn save_http_history(&self, record: &HttpHistoryRecord) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_history::write(&self.root, record).map_err(|e| to_storage_error(&e))
+    }
+
+    fn delete_http_history(&self, id: &str) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_history::delete(&self.root, id).map_err(|e| to_storage_error(&e))
+    }
+
+    fn clear_http_history(&self) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_history::clear(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn load_http_cookies(&self) -> Result<Vec<HttpCookie>> {
+        use crate::credential::to_storage_error;
+        crate::http_cookies::load_all(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn save_http_cookie(&self, cookie: &HttpCookie) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_cookies::write(&self.root, cookie).map_err(|e| to_storage_error(&e))
+    }
+
+    fn delete_http_cookie(&self, id: &str) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_cookies::delete(&self.root, id).map_err(|e| to_storage_error(&e))
+    }
+
+    fn clear_http_cookies(&self) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_cookies::clear(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn load_http_global_params(&self) -> Result<Vec<HttpGlobalParam>> {
+        use crate::credential::to_storage_error;
+        crate::http_global_params::load(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn save_http_global_params(&self, params: &[HttpGlobalParam]) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_global_params::write(&self.root, params).map_err(|e| to_storage_error(&e))
+    }
+
     fn load_settings(&self) -> Result<Settings> {
         let path = self.config_path();
         if !path.exists() {

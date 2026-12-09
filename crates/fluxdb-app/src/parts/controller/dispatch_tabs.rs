@@ -153,6 +153,120 @@ impl AppController {
             }
             AppCommand::OpenSettings => self.open_settings(),
             AppCommand::OpenAiChatTab => self.open_ai_chat_tab(),
+            AppCommand::OpenHttpRequest => self.open_http_request(),
+            AppCommand::RestoreWorkspace { snapshot } => self.restore_workspace(snapshot),
+            AppCommand::UpdateHttpRequest {
+                tab_id,
+                method,
+                url,
+                headers,
+                body,
+            } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::HttpRequest(request) = &mut tab.kind
+                {
+                    request.method = method;
+                    request.url = url;
+                    request.headers = headers;
+                    request.body = body;
+                    // 草稿变更即视为未保存：关闭前保留确认，避免误关丢失请求内容。
+                    tab.dirty = true;
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "HTTP 请求标签页不存在"))
+                }
+            }
+            AppCommand::SetHttpRequestName { tab_id, name } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::HttpRequest(request) = &mut tab.kind
+                {
+                    request.name = name.filter(|name| !name.trim().is_empty());
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "HTTP 请求标签页不存在"))
+                }
+            }
+            AppCommand::SetHttpRequestHost {
+                tab_id,
+                host_override,
+            } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::HttpRequest(request) = &mut tab.kind
+                {
+                    request.host_override = host_override.filter(|host| !host.trim().is_empty());
+                    tab.dirty = true;
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "HTTP 请求标签页不存在"))
+                }
+            }
+            AppCommand::SetHttpTransportSettings { tab_id, transport } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::HttpRequest(request) = &mut tab.kind
+                {
+                    request.transport = transport;
+                    tab.dirty = true;
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "HTTP 请求标签页不存在"))
+                }
+            }
+            AppCommand::BeginHttpRequest { tab_id } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::HttpRequest(request) = &mut tab.kind
+                {
+                    request.sending = true;
+                    request.error = None;
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "HTTP 请求标签页不存在"))
+                }
+            }
+            AppCommand::SendHttpRequest {
+                tab_id,
+                method,
+                url,
+                headers,
+                body,
+                user_agent,
+                disabled_auto_headers,
+                auth,
+                transport,
+            } => {
+                // 这里在后台线程执行（桌面端统一走 spawn_controller_command），
+                // 不修改控制器状态；结果随事件返回，再由 Finish 命令落回 UI 标签页。
+                let result = execute_http_request(
+                    method,
+                    &url,
+                    &headers,
+                    &body,
+                    &user_agent,
+                    &disabled_auto_headers,
+                    auth.as_ref(),
+                    transport,
+                );
+                AppEvent::HttpRequestFinished { tab_id, result }
+            }
+            AppCommand::FinishHttpRequest { tab_id, outcome } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::HttpRequest(request) = &mut tab.kind
+                {
+                    request.sending = false;
+                    match outcome {
+                        Ok(response) => {
+                            request.response = Some(response);
+                            request.error = None;
+                            tab.dirty = false;
+                        }
+                        Err(error) => {
+                            request.error = Some(error);
+                        }
+                    }
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "HTTP 请求标签页不存在"))
+                }
+            }
             AppCommand::OpenQueryEditorInDatabase {
                 connection_id,
                 database,
@@ -181,13 +295,20 @@ impl AppController {
                     return AppEvent::TabCloseRequested(tab_id);
                 }
 
+                let closed_group = self
+                    .state
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .map(|tab| tab_home_group(&tab.kind));
                 self.release_tab_query_sessions(&[tab_id]);
                 self.state.tabs.retain(|tab| tab.id != tab_id);
                 if self.state.pending_dirty_tab_close == Some(tab_id) {
                     self.state.pending_dirty_tab_close = None;
                 }
                 if self.state.active_tab == Some(tab_id) {
-                    self.state.active_tab = self.state.tabs.last().map(|tab| tab.id);
+                    self.state.active_tab =
+                        next_active_after_close(&self.state.tabs, closed_group);
                 }
                 AppEvent::TabClosed(tab_id)
             }
@@ -199,6 +320,11 @@ impl AppController {
                     .iter()
                     .find(|tab| tab_ids.contains(&tab.id))
                     .map(|tab| tab.id);
+                let active_group = self
+                    .state
+                    .active_tab
+                    .and_then(|tab_id| self.state.tabs.iter().find(|tab| tab.id == tab_id))
+                    .map(|tab| tab_home_group(&tab.kind));
                 let closed_ids = tab_ids.iter().copied().collect::<Vec<_>>();
                 self.release_tab_query_sessions(&closed_ids);
                 self.state.tabs.retain(|tab| !tab_ids.contains(&tab.id));
@@ -207,7 +333,8 @@ impl AppController {
                     .active_tab
                     .is_some_and(|tab_id| !self.state.tabs.iter().any(|tab| tab.id == tab_id))
                 {
-                    self.state.active_tab = self.state.tabs.last().map(|tab| tab.id);
+                    self.state.active_tab =
+                        next_active_after_close(&self.state.tabs, active_group);
                 }
                 if self
                     .state
@@ -225,11 +352,18 @@ impl AppController {
                     return self.fail(Error::new(ErrorKind::Internal, "没有待关闭的标签页"));
                 }
 
+                let closed_group = self
+                    .state
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .map(|tab| tab_home_group(&tab.kind));
                 self.release_tab_query_sessions(&[tab_id]);
                 self.state.tabs.retain(|tab| tab.id != tab_id);
                 self.state.pending_dirty_tab_close = None;
                 if self.state.active_tab == Some(tab_id) {
-                    self.state.active_tab = self.state.tabs.last().map(|tab| tab.id);
+                    self.state.active_tab =
+                        next_active_after_close(&self.state.tabs, closed_group);
                 }
                 AppEvent::TabClosed(tab_id)
             }
@@ -273,4 +407,36 @@ impl AppController {
             _ => unreachable!("仅标签创建、激活与关闭操作命令进入此分发器"),
         }
     }
+}
+
+/// 关闭标签后的落点分组：数据库类工作区、API、设置、AI。
+///
+/// 只用于「关掉最后一个标签后去哪」：同类还有标签就留在同类，
+/// 同类已空则回首页（`active_tab = None`），不跨工作区抢焦点。
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TabHomeGroup {
+    Database,
+    Http,
+    Settings,
+    AiChat,
+}
+
+fn tab_home_group(kind: &TabKind) -> TabHomeGroup {
+    match kind {
+        TabKind::HttpRequest(_) => TabHomeGroup::Http,
+        TabKind::Settings(_) => TabHomeGroup::Settings,
+        TabKind::AiChat { .. } => TabHomeGroup::AiChat,
+        _ => TabHomeGroup::Database,
+    }
+}
+
+fn next_active_after_close(
+    tabs: &[TabState],
+    closed_group: Option<TabHomeGroup>,
+) -> Option<TabId> {
+    let group = closed_group?;
+    tabs.iter()
+        .rev()
+        .find(|tab| tab_home_group(&tab.kind) == group)
+        .map(|tab| tab.id)
 }

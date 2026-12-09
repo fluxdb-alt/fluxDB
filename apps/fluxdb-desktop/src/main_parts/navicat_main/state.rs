@@ -882,8 +882,7 @@ struct NavicatMain {
     /// MongoDB 命令工作台的输入编辑器（按 tab 缓存，随 tab 关闭移除）。
     pub(crate) mongo_workbench_inputs: BTreeMap<TabId, Entity<editor_component::Editor>>,
     /// 工作台补全适配器：持有 shell 补全用的库 / 集合缓存，`use` 后需同步当前库。
-    mongo_workbench_completion:
-        BTreeMap<TabId, std::sync::Arc<MongoShellEditorAdapter>>,
+    mongo_workbench_completion: BTreeMap<TabId, std::sync::Arc<MongoShellEditorAdapter>>,
     _mongo_workbench_input_subscriptions: BTreeMap<TabId, Subscription>,
     _sql_file_execute_tasks: BTreeMap<u64, Task<()>>,
     _sql_file_cancel_flags: BTreeMap<u64, Arc<AtomicBool>>,
@@ -1084,8 +1083,7 @@ struct NavicatMain {
     expanded_object_groups: BTreeMap<String, bool>,
     data_table_states: BTreeMap<TabId, Entity<TableState<DataPageTableDelegate>>>,
     /// 查询结果的表格实体按屏隔离：同一标签的不同屏各自排序/编辑/滚动。
-    query_result_table_states:
-        BTreeMap<QueryPaneKey, Entity<TableState<DataPageTableDelegate>>>,
+    query_result_table_states: BTreeMap<QueryPaneKey, Entity<TableState<DataPageTableDelegate>>>,
     _query_result_table_width_subscriptions: BTreeMap<QueryPaneKey, Subscription>,
     data_table_column_widths: BTreeMap<DataTableWidthKey, BTreeMap<String, Pixels>>,
     _data_table_width_subscriptions: BTreeMap<TabId, Subscription>,
@@ -1144,6 +1142,210 @@ struct NavicatMain {
     /// `pub(crate)`：供 crate 根作用域读取，用于事件订阅与生命周期管理。
     pub(crate) redis_workbench_inputs: BTreeMap<TabId, Entity<editor_component::Editor>>,
     _redis_workbench_input_subscriptions: BTreeMap<TabId, Subscription>,
+    /// HTTP 请求工作台当前选中的分区（Headers / Body），按标签页独立保存。
+    http_request_section: BTreeMap<TabId, HttpRequestSection>,
+    /// 请求头分区是否隐藏自动生成的请求头；每次启动默认折叠，不落盘。
+    http_hide_auto_headers: bool,
+    /// 被取消勾选的自动请求头名称（按标签页）；不落盘。
+    http_auto_header_disabled: BTreeMap<TabId, std::collections::BTreeSet<String>>,
+    /// 鉴权助手：当前标签选择的认证方式与输入实体。
+    http_auth_kind: BTreeMap<TabId, HttpAuthKind>,
+    http_auth_inputs: BTreeMap<(TabId, HttpAuthField), Entity<InputState>>,
+    /// 多行鉴权字段（JWT payload、私钥等）。
+    http_auth_textareas:
+        BTreeMap<(TabId, HttpAuthField), Entity<gpui_component::input::TextareaState>>,
+    /// 鉴权表单滚动位置。
+    http_auth_scrolls: BTreeMap<TabId, gpui::ScrollHandle>,
+    /// HTTP 响应区当前选中的分区（Body / Headers）。
+    http_response_section: BTreeMap<TabId, HttpResponseSection>,
+    /// 响应体显示格式；缺省为自动识别。
+    http_response_body_formats: BTreeMap<TabId, HttpResponseBodyFormat>,
+    /// 响应体只读代码编辑器；按 JSON/XML/HTML 等格式做语法高亮。
+    http_response_body_inputs: BTreeMap<TabId, Entity<EditorState>>,
+    /// 响应体编辑器已同步的（正文哈希, 实际格式, 用户选择）；避免每帧重设值与重新探测。
+    http_response_body_sync:
+        BTreeMap<TabId, (u64, HttpResponseBodyFormat, Option<HttpResponseBodyFormat>)>,
+    /// 本次响应的 Set-Cookie 展示行。
+    http_response_cookie_rows: BTreeMap<TabId, Vec<HttpResponseCookieRow>>,
+    /// 响应体查找框是否展开。
+    http_response_search_open: BTreeSet<TabId>,
+    /// 响应体查找输入框。
+    http_response_search_inputs: BTreeMap<TabId, Entity<InputState>>,
+    /// 响应体查找框订阅保活。
+    http_response_search_subscriptions: BTreeMap<TabId, Subscription>,
+    /// 请求 Settings 分区的超时输入框（秒）。
+    http_transport_timeout_inputs: BTreeMap<TabId, Entity<InputState>>,
+    /// 超时输入框订阅保活。
+    http_transport_timeout_subscriptions: BTreeMap<TabId, Subscription>,
+    /// 响应测试断言文本与最近一次运行结果（只保存断言行和布尔值）。
+    http_response_test_inputs: BTreeMap<TabId, Entity<gpui_component::input::TextareaState>>,
+    http_response_test_results: BTreeMap<TabId, Vec<(String, bool)>>,
+    /// 请求选中的脚本库条目：发送前 / 响应后，按列表顺序执行。
+    http_pre_script_selections: BTreeMap<TabId, Vec<fluxdb_core::HttpScriptSelection>>,
+    http_post_script_selections: BTreeMap<TabId, Vec<fluxdb_core::HttpScriptSelection>>,
+    /// 请求内联脚本编辑器：发送前 / 响应后；先于选中的脚本库条目执行。
+    http_pre_script_inputs: BTreeMap<TabId, Entity<gpui_component::input::EditorState>>,
+    http_post_script_inputs: BTreeMap<TabId, Entity<gpui_component::input::EditorState>>,
+    /// 脚本行展开状态（键含标签、前置/后置、脚本 id）；默认折叠。
+    http_script_row_expanded: BTreeSet<(TabId, bool, String)>,
+    /// 前置/后置整段折叠状态；默认展开。
+    http_script_section_collapsed: BTreeSet<(TabId, bool)>,
+    /// 响应脚本写入的变量；仅当前标签会话有效，不落盘。
+    http_script_variables: BTreeMap<TabId, std::collections::BTreeMap<String, String>>,
+    /// 请求头表格滚动位置；滚动条覆盖层需要跨帧保留的句柄。
+    http_header_scrolls: BTreeMap<TabId, gpui::ScrollHandle>,
+    /// 请求头 Key/Value 表格：每个标签页的行数、行输入实体与变更订阅。
+    http_header_row_counts: BTreeMap<TabId, usize>,
+    http_header_key_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    http_header_value_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    /// 表格行的启用状态；禁用行在请求头文本里写成 `# Key: Value`，发送时按注释跳过。
+    http_header_enabled: BTreeMap<(TabId, usize), bool>,
+    http_header_row_subscriptions: BTreeMap<(TabId, usize, bool), Subscription>,
+    /// URL 查询参数表格滚动位置。
+    http_param_scrolls: BTreeMap<TabId, gpui::ScrollHandle>,
+    /// URL 查询参数表格：行输入实体与启用状态（显式应用到 URL）。
+    http_param_row_counts: BTreeMap<TabId, usize>,
+    http_param_name_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    http_param_value_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    http_param_description_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    http_param_enabled: BTreeMap<(TabId, usize), bool>,
+    /// 参数名 / 值输入框聚焦切换时触发重绘（高亮显示 ↔ 原生输入框）。
+    http_param_input_subscriptions: BTreeMap<(TabId, usize, bool), Subscription>,
+    /// 输入 `{{` 后的变量补全状态；同时只开一个。
+    http_var_completion: Option<HttpVarCompletion>,
+    /// HTTP 请求工作台：URL 单行输入（拆分模式下只存接口路径）。
+    http_url_inputs: BTreeMap<TabId, Entity<InputState>>,
+    http_url_subscriptions: BTreeMap<TabId, Subscription>,
+    /// 拆分模式 Host 输入；内容与 `host_override` 同步。
+    http_host_inputs: BTreeMap<TabId, Entity<InputState>>,
+    http_host_subscriptions: BTreeMap<TabId, Subscription>,
+    /// HTTP 请求工作台：请求头多行文本（每行 `Name: Value`）。
+    http_headers_inputs: BTreeMap<TabId, Entity<gpui_component::input::TextareaState>>,
+    /// HTTP 请求工作台：请求体多行文本。
+    http_body_inputs: BTreeMap<TabId, Entity<gpui_component::input::EditorState>>,
+    /// 请求体编辑器的 Change 订阅，用于实时刷新 JSON 校验诊断。
+    http_body_validation_subscriptions: BTreeMap<TabId, Subscription>,
+    /// 请求体类型与 raw 语言；随保存请求落盘。
+    http_body_kinds: BTreeMap<TabId, HttpBodyKind>,
+    http_body_languages: BTreeMap<TabId, HttpRawLanguage>,
+    /// raw 正文按语言分开暂存：切换 JSON/XML 等时各自保留内容，不互相覆盖。
+    http_body_language_texts: BTreeMap<TabId, BTreeMap<HttpRawLanguage, String>>,
+    /// 表单类请求体（urlencoded / form-data）的行；不落盘，随保存请求写入 `body_fields`。
+    http_body_row_counts: BTreeMap<TabId, usize>,
+    http_body_name_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    http_body_value_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    http_body_enabled: BTreeMap<(TabId, usize), bool>,
+    /// 表单行表格滚动位置。
+    http_body_scrolls: BTreeMap<TabId, gpui::ScrollHandle>,
+    /// 请求体编辑器右上角的查找/替换浮层：是否显示、是否显示替换行。
+    http_body_search_open: BTreeMap<TabId, bool>,
+    http_body_search_replace_mode: BTreeMap<TabId, bool>,
+    http_body_search_inputs: BTreeMap<TabId, Entity<InputState>>,
+    http_body_search_replace_inputs: BTreeMap<TabId, Entity<InputState>>,
+    /// 查找框 / 替换框各一个订阅（Change、回车）。
+    http_body_search_subscriptions: BTreeMap<TabId, (Subscription, Subscription)>,
+    /// 浮层宽度（可拖左边缘调整）与当前拖拽起点。
+    http_body_search_widths: BTreeMap<TabId, f32>,
+    http_body_search_resize_start: Option<HttpBodySearchResizeStart>,
+    /// 每个请求标签页的请求面板高度（px），分隔条拖拽后更新。
+    http_request_panel_heights: BTreeMap<TabId, f32>,
+    http_request_panel_resize_start: Option<HttpRequestPanelResizeStart>,
+    /// 每个标签页的在途发送任务；新请求替换旧任务（同一标签页不并发）。
+    http_send_tasks: BTreeMap<TabId, Task<()>>,
+    /// 已取消的标签：迟到的 HttpRequestFinished 直接丢弃，不写历史或响应。
+    http_cancelled_requests: BTreeSet<TabId>,
+    /// 环境编辑器当前选中的环境 id。
+    http_env_selected: Option<String>,
+    /// 「环境管理」弹框是否打开（API 标签行右侧菜单按钮触发）。
+    http_env_manager_open: bool,
+    /// 参数表格「批量编辑」弹框。
+    http_param_bulk_modal: Option<HttpParamBulkModal>,
+    /// 顶部环境选择器选中的环境 id；`None` = 不使用环境。
+    pub(crate) http_active_environment: Option<String>,
+    /// 已保存请求（启动时从加密 SQLite 加载）。
+    http_saved_requests: Vec<fluxdb_core::SavedHttpRequest>,
+    /// 脚本库模块（启动时从加密 SQLite 加载）；JS 脚本用 `require("名称")` 引用。
+    http_scripts: Vec<fluxdb_core::SavedHttpScript>,
+    /// 「脚本库」弹框是否打开。
+    http_script_library_open: bool,
+    /// 脚本库弹框当前选中的脚本 id；`None` = 新建未保存。
+    http_script_library_selected: Option<String>,
+    /// 脚本库删除二次确认：第一次点击只是进入确认态。
+    http_script_library_delete_armed: Option<String>,
+    /// 脚本库名称输入。
+    http_script_name_input: Entity<InputState>,
+    /// 脚本库源码编辑器。
+    http_script_source_input: Entity<EditorState>,
+    /// API 侧边栏文件夹（SQLite 明文名称与顺序）。
+    http_folders: Vec<fluxdb_core::HttpFolder>,
+    /// 折叠的文件夹 id 与「集合」根折叠状态；只存在内存。
+    http_folder_collapsed: BTreeSet<String>,
+    http_collections_open: bool,
+    /// 新建请求/文件夹的落点：`None` = 集合最外层。
+    http_focus_folder: Option<String>,
+    /// 历史记录整体与各日期分组的折叠状态。
+    http_history_section_open: bool,
+    http_history_groups_open: BTreeMap<String, bool>,
+    /// 侧边栏右键/⋯菜单。
+    http_sidebar_menu: Option<HttpSidebarMenu>,
+    /// 拖动悬停落点：行 id + 位置。
+    http_drag_hover: Option<(String, HttpDropPos)>,
+    /// API 侧栏过滤框；按名称、URL、集合与状态码本地筛选。
+    http_sidebar_filter: Entity<InputState>,
+    _http_sidebar_filter_subscription: Subscription,
+    /// 请求标签 → 已保存请求 id；保存后再次保存走覆盖而不是新建。
+    http_tab_saved_id: BTreeMap<TabId, String>,
+    /// 请求标签 → 历史记录 id；重复点同一条历史时复用标签。
+    http_tab_history_id: BTreeMap<TabId, String>,
+    /// 正在内联重命名的请求/文件夹；`None` 表示没有行处于编辑态。
+    http_rename_target: Option<HttpRenameTarget>,
+    /// 侧边栏内联重命名输入框。
+    http_saved_rename_input: Entity<InputState>,
+    /// 正在编辑标题栏请求名的标签；`None` 表示不在编辑态。
+    http_title_edit: Option<TabId>,
+    /// 请求编辑区顶部面包屑的请求名输入框。
+    http_title_input: Entity<InputState>,
+    _http_title_input_subscription: Subscription,
+    /// 「集合」区新建文件夹的内联输入框与展开状态。
+    http_collection_input: Entity<InputState>,
+    _http_collection_input_subscription: Subscription,
+    http_collection_input_open: bool,
+    /// 新建文件夹的父级；`None` = 集合最外层。只在输入行打开时有意义。
+    http_new_folder_parent: Option<String>,
+    /// 从侧边栏新建、尚未保存的请求：保存时写入该文件夹（`None` = 最外层）。
+    http_pending_folders: BTreeMap<TabId, Option<String>>,
+    /// 请求历史（启动时从加密 SQLite 加载，按时间倒序）。
+    http_history: Vec<fluxdb_core::HttpHistoryRecord>,
+    /// 二次确认清空历史：第一次点击只是进入确认态。
+    http_history_clear_armed: bool,
+    /// Cookie jar；值可能含凭据，不进日志、快照或 AI 上下文。
+    http_cookies: Vec<fluxdb_core::HttpCookie>,
+    /// 已发出但尚未收到结果的请求；用于把响应写回对应历史记录。
+    http_pending_history: BTreeMap<TabId, fluxdb_core::HttpHistoryRecord>,
+    /// 环境名称输入（设置页与环境编辑器共用，切换环境时回填）。
+    http_env_name_input: Entity<InputState>,
+    /// 环境前置 URL / Host。
+    http_env_base_input: Entity<InputState>,
+    /// 环境变量表格行：env_id -> 行；编辑实时写进设置草稿。
+    http_env_rows: BTreeMap<String, Vec<HttpEnvVarRow>>,
+    /// 表格行输入框订阅；与行同生命周期，切换/重建环境时整体替换。
+    _http_env_row_subscriptions: BTreeMap<String, Vec<Subscription>>,
+    /// 环境变量行 key 自增序号；行增删后仍能唯一定位。
+    http_env_row_seq: usize,
+    _http_env_input_subscriptions: Vec<Subscription>,
+    /// 环境管理侧栏当前分组：全局参数 / 环境列表。
+    http_env_sidebar: HttpEnvSidebarSection,
+    /// 全局参数草稿；与 `http_global_param_rows` 一一对应。
+    http_global_params: Vec<HttpGlobalParam>,
+    http_global_param_rows: Vec<HttpGlobalParamRow>,
+    _http_global_param_subscriptions: Vec<Subscription>,
+    http_global_param_seq: usize,
+    /// 全局参数当前页签：Header / Cookie / Query / Body。
+    http_global_param_tab: HttpGlobalParamKind,
+    /// 全局参数有未保存改动。
+    http_globals_dirty: bool,
+    /// 全局参数表格行是否已构建。
+    http_globals_loaded: bool,
     // Redis CLI 终端会话：按 tab 缓存复用同一个 PTY 会话。
     // 仅在通过数据库右键菜单「Redis CLI」打开时创建，生命周期随 tab 关闭而销毁。
     terminal_sessions: BTreeMap<TabId, Entity<TerminalComponent>>,
@@ -1286,6 +1488,12 @@ struct NavicatMain {
     table_hover_color: Option<Hsla>,
     table_hover_blocked_by_overlay: bool,
     show_connection_browser: bool,
+    /// 首页默认不显示侧边栏；点顶栏模块时在首页临时展开对应侧边栏。
+    home_sidebar_visible: bool,
+    /// 首页展开的是 API 侧边栏（否则是连接树）。
+    home_sidebar_is_http: bool,
+    /// 最近一个非全局标签所属模块是否为 API；设置 / AI 等全局页面沿用该侧边栏。
+    last_workspace_sidebar_is_http: bool,
     connection_browser_width: f32,
     connection_browser_resize_start: Option<SidebarResizeStart>,
     table_info_resize_start: Option<SidebarResizeStart>,

@@ -145,6 +145,21 @@ impl AppController {
         AppEvent::TabOpened(tab_id)
     }
 
+    /// 打开一个新的 HTTP 请求标签页。
+    ///
+    /// 每次新建而不是复用单例：请求之间通常并行保留多个草稿（对照不同接口），
+    /// 复用会让用户丢失上一个请求的内容。
+    fn open_http_request(&mut self) -> AppEvent {
+        let tab_id = self.next_tab_id();
+        self.push_tab(TabState {
+            id: tab_id,
+            title: "API 请求".to_string(),
+            kind: TabKind::HttpRequest(HttpRequestState::new()),
+            dirty: false,
+        });
+        AppEvent::TabOpened(tab_id)
+    }
+
     fn open_ai_chat_tab(&mut self) -> AppEvent {
         if let Some(tab) = self.state.tabs.iter().find(|tab| matches!(tab.kind, TabKind::AiChat { .. })) {
             self.state.active_tab = Some(tab.id);
@@ -447,4 +462,111 @@ fn active_query_result_editor_mut(editor: &mut QueryEditorState) -> Option<&mut 
 fn set_active_query_result_editor(pane: &mut QueryPaneState, page_index: Option<usize>) {
     pane.active_result_editor =
         page_index.filter(|page_index| pane.result_editors.contains_key(page_index));
+}
+
+impl AppController {
+    /// 恢复上次退出时的工作区标签；只接受空工作区，避免覆盖用户当前会话。
+    ///
+    /// 恢复只重建标签身份与草稿，不主动建立数据库连接：
+    /// 表页数据由桌面端在标签首次激活时按既有流程加载。
+    fn restore_workspace(&mut self, snapshot: fluxdb_core::WorkspaceSnapshot) -> AppEvent {
+        use fluxdb_core::{ObjectPath, WorkspaceTab};
+
+        if !self.state.tabs.is_empty() {
+            return AppEvent::TabActivated(TabId(0));
+        }
+
+        let page_size = self.state.settings.data_table_page_size;
+        let mut restored = Vec::with_capacity(snapshot.tabs.len());
+        for tab in snapshot.tabs {
+            let tab_id = self.next_tab_id();
+            let state = match tab {
+                WorkspaceTab::Query {
+                    connection_id,
+                    database,
+                    schema,
+                    text,
+                    title,
+                } => {
+                    let mut editor =
+                        QueryEditorState::new(ConnectionId(connection_id), database, schema);
+                    editor.active_mut().text = text;
+                    TabState {
+                        id: tab_id,
+                        title,
+                        kind: TabKind::QueryEditor(editor),
+                        dirty: false,
+                    }
+                }
+                WorkspaceTab::DataEditor { object, title } => {
+                    let object = ObjectPath {
+                        connection_id: ConnectionId(object.connection_id),
+                        database: object.database,
+                        schema: object.schema,
+                        name: object.name,
+                        kind: object.kind,
+                    };
+                    TabState {
+                        id: tab_id,
+                        title,
+                        kind: TabKind::DataEditor(DataEditorState {
+                            object,
+                            page: None,
+                            original_page: None,
+                            pagination: Pagination::new(0, page_size),
+                            load_generation: 0,
+                            changes: None,
+                            editing_cell: None,
+                            cell_detail_panel: CellDetailPanelState::default(),
+                            table_info: TableInfoState::default(),
+                            loading: true,
+                            submitting: false,
+                            error: None,
+                        }),
+                        dirty: false,
+                    }
+                }
+                WorkspaceTab::Http {
+                    title,
+                    name,
+                    method,
+                    url,
+                    host_override,
+                    headers,
+                    body,
+                    transport,
+                } => TabState {
+                    id: tab_id,
+                    title,
+                    kind: TabKind::HttpRequest(HttpRequestState {
+                        name,
+                        method: HttpMethod::parse(&method).unwrap_or(HttpMethod::Get),
+                        url,
+                        host_override,
+                        headers,
+                        body,
+                        sending: false,
+                        response: None,
+                        error: None,
+                        transport,
+                    }),
+                    dirty: false,
+                },
+                // 旧快照里的 API 首页已废弃：忽略，不恢复占位标签。
+                WorkspaceTab::HttpHome => continue,
+            };
+            restored.push(state);
+        }
+
+        let active_id = snapshot
+            .active
+            .and_then(|index| restored.get(index))
+            .map(|tab| tab.id);
+        self.state.tabs = restored;
+        self.state.active_tab = active_id;
+        match active_id {
+            Some(tab_id) => AppEvent::TabOpened(tab_id),
+            None => AppEvent::TabActivated(TabId(0)),
+        }
+    }
 }

@@ -169,6 +169,115 @@ mod controller_dispatch_tests {
     }
 
     #[test]
+    fn closing_last_tab_in_workspace_returns_home_instead_of_switching_workspace() {
+        let mut controller = AppController::new();
+        let AppEvent::TabOpened(first_query) =
+            controller.dispatch(AppCommand::OpenQueryEditor(ConnectionId(1)))
+        else {
+            panic!("first query tab must open");
+        };
+        let AppEvent::TabOpened(second_query) =
+            controller.dispatch(AppCommand::OpenQueryEditor(ConnectionId(2)))
+        else {
+            panic!("second query tab must open");
+        };
+        let AppEvent::TabOpened(http_tab) = controller.dispatch(AppCommand::OpenHttpRequest) else {
+            panic!("HTTP tab must open");
+        };
+
+        // 数据库组还有标签时，关掉活动标签应留在数据库组。
+        controller.dispatch(AppCommand::ActivateTab(second_query));
+        controller.dispatch(AppCommand::CloseTab(second_query));
+        assert_eq!(controller.state().active_tab, Some(first_query));
+
+        // 数据库组已空：即使 API 标签还在，也回首页，不跳去 API 工作区。
+        controller.dispatch(AppCommand::CloseTab(first_query));
+        assert!(controller.state().active_tab.is_none());
+        assert_eq!(controller.state().tabs.len(), 1);
+
+        // API 组最后一个标签关闭后同样回首页。
+        controller.dispatch(AppCommand::ActivateTab(http_tab));
+        controller.dispatch(AppCommand::CloseTab(http_tab));
+        assert!(controller.state().active_tab.is_none());
+        assert!(controller.state().tabs.is_empty());
+    }
+
+    #[test]
+    fn restore_workspace_rebuilds_tabs_and_keeps_drafts() {
+        let mut controller = AppController::new();
+        let snapshot = fluxdb_core::WorkspaceSnapshot {
+            tabs: vec![
+                fluxdb_core::WorkspaceTab::Query {
+                    connection_id: 7,
+                    database: Some("main".into()),
+                    schema: None,
+                    text: "select 1".into(),
+                    title: "Query".into(),
+                },
+                fluxdb_core::WorkspaceTab::Http {
+                    title: "API 请求".into(),
+                    name: None,
+                    method: "POST".into(),
+                    url: "https://example.com".into(),
+                    host_override: None,
+                    headers: "X-Test: 1".into(),
+                    body: "{\"a\":1}".into(),
+                    transport: fluxdb_core::HttpTransportSettings::default(),
+                },
+                fluxdb_core::WorkspaceTab::HttpHome,
+            ],
+            active: Some(1),
+        };
+
+        let event = controller.dispatch(AppCommand::RestoreWorkspace { snapshot });
+        let AppEvent::TabOpened(active) = event else {
+            panic!("restored active tab must open");
+        };
+        // 旧快照里的 API 首页占位已废弃，恢复时忽略。
+        assert_eq!(controller.state().tabs.len(), 2);
+        assert_eq!(controller.state().active_tab, Some(active));
+        match &controller.state().tabs[0].kind {
+            TabKind::QueryEditor(editor) => {
+                assert_eq!(editor.connection_id, ConnectionId(7));
+                assert_eq!(editor.active().text, "select 1");
+            }
+            other => panic!("expected query editor, got {other:?}"),
+        }
+        match &controller.state().tabs[1].kind {
+            TabKind::HttpRequest(request) => {
+                assert_eq!(request.method, HttpMethod::Post);
+                assert_eq!(request.url, "https://example.com");
+                assert_eq!(request.headers, "X-Test: 1");
+                assert_eq!(request.body, "{\"a\":1}");
+            }
+            other => panic!("expected HTTP request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn restore_workspace_does_not_replace_existing_tabs() {
+        let mut controller = AppController::new();
+        controller.dispatch(AppCommand::OpenQueryEditor(ConnectionId(1)));
+        controller.dispatch(AppCommand::RestoreWorkspace {
+            snapshot: fluxdb_core::WorkspaceSnapshot {
+                tabs: vec![fluxdb_core::WorkspaceTab::Query {
+                    connection_id: 2,
+                    database: None,
+                    schema: None,
+                    text: "select 2".into(),
+                    title: "Restored".into(),
+                }],
+                active: Some(0),
+            },
+        });
+        assert_eq!(controller.state().tabs.len(), 1);
+        match &controller.state().tabs[0].kind {
+            TabKind::QueryEditor(editor) => assert_eq!(editor.connection_id, ConnectionId(1)),
+            other => panic!("expected existing query editor, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn connection_tree_refresh_still_invalidates_completion_before_routing() {
         let mut controller = AppController::new();
         let config = sqlite_draft("completion").into_config(ConnectionId(1));

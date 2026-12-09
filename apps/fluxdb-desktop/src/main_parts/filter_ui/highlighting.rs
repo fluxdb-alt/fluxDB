@@ -132,6 +132,52 @@ fn register_json_highlighter() {
     );
 }
 
+/// XML 请求体的高亮规则。标签名与属性名分色，正文（`CharData`）保持默认前景色。
+fn xml_highlights_query() -> &'static str {
+    r#"
+(Comment) @comment
+
+(STag (Name) @tag)
+(ETag (Name) @tag)
+(EmptyElemTag (Name) @tag)
+
+(Attribute (Name) @attribute)
+(Attribute (AttValue) @string)
+(PseudoAtt (Name) @attribute)
+(PseudoAtt (PseudoAttValue) @string)
+
+[
+  (EntityRef)
+  (CharRef)
+] @constant
+
+(CDSect) @string
+
+[
+  "<?"
+  "?>"
+  "<"
+  ">"
+  "</"
+  "/>"
+] @punctuation.bracket
+"#
+}
+
+fn register_xml_highlighter() {
+    LanguageRegistry::singleton().register(
+        XML_HIGHLIGHT_LANGUAGE,
+        &LanguageConfig::new(
+            XML_HIGHLIGHT_LANGUAGE,
+            tree_sitter::Language::new(tree_sitter_xml::LANGUAGE_XML),
+            vec![],
+            xml_highlights_query(),
+            "",
+            "",
+        ),
+    );
+}
+
 fn register_sql_highlighter() {
     LanguageRegistry::singleton().register(
         SQL_HIGHLIGHT_LANGUAGE,

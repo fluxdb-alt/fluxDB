@@ -10,6 +10,7 @@ embed-resource = "3.0"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 chrono = "0.4"
 encoding_rs = "0.8"
 futures = "0.3"
@@ -17,6 +18,7 @@ fluxdb-app = { path = "../../crates/fluxdb-app" }
 fluxdb-completion = { path = "../../crates/fluxdb-completion" }
 fluxdb-core = { path = "../../crates/fluxdb-core" }
 fluxdb-editor-core = { path = "../../crates/fluxdb-editor-core" }
+fluxdb-http-script = { path = "../../crates/fluxdb-http-script" }
 fluxdb-i18n = { path = "../../crates/fluxdb-i18n" }
 
 fluxdb-storage = { path = "../../crates/fluxdb-storage" }
@@ -35,7 +37,12 @@ gpui-kit = "=0.7.1"
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.8", features = [
     "runtime_shaders",
 ] }
-gpui-component = { version = "=0.7.1", features = ["tree-sitter"] }
+# tree-sitter-html 同时给 XML/HTML 请求体提供语法高亮（两者共用同一 grammar）。
+gpui-component = { version = "=0.7.1", features = [
+    "tree-sitter",
+    "tree-sitter-html",
+    "tree-sitter-javascript",
+] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # 条件构建反向解析要接受 Compass 查询栏那种宽松写法（无引号键、单引号、注释、
 # 尾逗号）。版本与连接器的 `mongo_parse_json` 一致，规则也在那里对齐。
@@ -50,9 +57,13 @@ smol = "2"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
 tree-sitter = "=0.26.13"
 tree-sitter-json = "=0.24.8"
 tree-sitter-sequel = "=0.3.11"
+# XML 不能复用 HTML grammar：HTML 标签名不允许下划线，`<request_id>` 会被拆成
+# 标签 `request` + 属性 `_id`，高亮就花了。
+tree-sitter-xml = "=0.7.0"
 streaming-iterator = "0.1"
 gpui-fps = "=0.7.1"
 

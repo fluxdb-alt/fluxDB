@@ -532,5 +532,8 @@ fn settings_ai_section_key(section: SettingsPanelSection) -> &'static str {
         SettingsPanelSection::AiAgents => "ai_agents",
         SettingsPanelSection::AiSessions => "ai_sessions",
         SettingsPanelSection::About => "about",
+        SettingsPanelSection::Modules => "modules",
+        // 环境变量含密钥，只给出分区标识，不向 AI 暴露任何变量内容。
+        SettingsPanelSection::HttpEnvironments => "http_env",
     }
 }

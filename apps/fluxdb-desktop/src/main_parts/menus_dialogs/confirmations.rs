@@ -440,6 +440,8 @@ fn close_workspace_modal(
                 pending.display_name.as_deref().unwrap_or_default(),
             )
             .replace("%{details}", &details.join(", ")),
+        FirstLevelScope::Http => tr("app.confirm.close_http_message")
+            .replace("%{details}", &details.join(", ")),
         FirstLevelScope::Settings => tr("app.confirm.close_settings_message")
             .replace("%{details}", &details.join(", ")),
         FirstLevelScope::AiChat => tr("app.confirm.close_ai_chat_message")

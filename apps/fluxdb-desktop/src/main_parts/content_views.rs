@@ -72,8 +72,8 @@ fn query_output_clamp_height(result_height: f32, split_height: f32) -> f32 {
 /// 可用空间过小时退化为对半，避免 `clamp` 因 min>max 触发 panic。
 /// 只用于高度：宽度的像素下限不同，见 `redis_workbench_editor_width`。
 fn workbench_clamp_editor_size(size: f32, split: f32) -> f32 {
-    let min_editor = (split * (1. - REDIS_WB_RESULT_MAX_SPLIT_RATIO))
-        .max(WORKBENCH_EDITOR_MIN_HEIGHT);
+    let min_editor =
+        (split * (1. - REDIS_WB_RESULT_MAX_SPLIT_RATIO)).max(WORKBENCH_EDITOR_MIN_HEIGHT);
     let max_editor = (split * (1. - 1. / (1. + 1. / RESULT_MIN_EDITOR_RATIO)))
         .min(split - WORKBENCH_RESULT_MIN_HEIGHT);
     if min_editor >= max_editor {
@@ -105,10 +105,12 @@ fn content(
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     match state.active_tab() {
-        Some(tab) if matches!(tab.kind, TabKind::AiChat { .. }) => {
-            div().size_full().min_h(px(0.)).flex().flex_col()
-                .child(ai_chat_panel(this, window, colors, cx))
-        }
+        Some(tab) if matches!(tab.kind, TabKind::AiChat { .. }) => div()
+            .size_full()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(ai_chat_panel(this, window, colors, cx)),
         Some(tab) if matches!(tab.kind, TabKind::DataEditor(_)) => {
             let TabKind::DataEditor(editor) = &tab.kind else {
                 unreachable!();
@@ -149,17 +151,25 @@ fn content(
             let TabKind::MongoWorkbench(workbench) = &tab.kind else {
                 unreachable!();
             };
-            div().size_full().min_h(px(0.)).flex().flex_col().child(
-                mongo_workbench_content(tab.id, workbench, this, window, colors, cx),
-            )
+            div()
+                .size_full()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(mongo_workbench_content(
+                    tab.id, workbench, this, window, colors, cx,
+                ))
         }
         Some(tab) if matches!(tab.kind, TabKind::MongoCollection(_)) => {
             let TabKind::MongoCollection(collection) = &tab.kind else {
                 unreachable!();
             };
-            div().size_full().min_h(px(0.)).flex().flex_col().child(
-                this.mongo_collection_content(tab.id, collection, window, colors, cx),
-            )
+            div()
+                .size_full()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(this.mongo_collection_content(tab.id, collection, window, colors, cx))
         }
         Some(tab) if matches!(tab.kind, TabKind::CreateTable(_)) => {
             let TabKind::CreateTable(create) = &tab.kind else {
@@ -220,129 +230,565 @@ fn content(
                     state, tab.id, panel, this, colors, cx,
                 ))
         }
-        Some(tab) if matches!(tab.kind, TabKind::Settings(_)) => {
-            settings_content(
-                state,
-                &this.update_ui,
-                AiSettingsPanelState {
-                    filter: this.ai_model_filter.clone(),
-                    filter_input: this.ai_model_filter_input.clone(),
-                    testing_id: this.ai_model_testing_id.clone(),
-                    deleting_id: this.ai_model_deleting_id.clone(),
-                    settings_loading: this.ai_settings_loading,
-                    settings_error: this.ai_settings_error.clone(),
-                    session_filter_input: this.ai_session_filter_input.clone(),
-                    session_filter: this.ai_session_filter.clone(),
-                    session_archiving_id: this.ai_session_archiving_id.clone(),
-                    tools_tab: this.ai_tools_tab,
-                    tool_settings: this.controller.state().ai_tool_settings.clone(),
-                    mcp_install_status: this.ai_mcp_install_status.clone(),
-                    mcp_clients_busy: this.ai_mcp_clients_busy.clone(),
-                    mcp_clients_error: this.ai_mcp_clients_error.clone(),
-                    mcp_connection_details: this.ai_mcp_connection_details.clone(),
-                    mcp_connection_error: this.ai_mcp_connection_error.clone(),
-                    mcp_details_open: this.ai_mcp_details_open,
-                    mcp_port_input: this.mcp_port_input.clone(),
-                    audit_filter: this.ai_audit_filter,
-                    audit_filter_input: this.ai_audit_filter_input.clone(),
-                    audit_filter_text: this.ai_audit_filter_text.clone(),
-                    expanded_audit: this.ai_audit_expanded.clone(),
-                    agent_editor: this.ai_agent_editor.clone(),
-                },
-                this.theme_mode,
-                this.settings_panel_section,
-                colors,
-                this.settings_editor_draft.clone(),
-                &this.custom_theme_names,
-                this.settings_font_size_slider.clone(),
-                this.settings_ui_font_size_slider.clone(),
-                this.settings_line_height_input.clone(),
-                this.settings_ui_font_select.clone(),
-                this.settings_code_font_select.clone(),
-                [this.pg_client.snapshot(NativeClientKind::Postgres), this.mysql_client.snapshot(NativeClientKind::MySql)],
-                this.settings_dangerous_actions_collapsed,
-                this.settings_data_groups_collapsed,
-                window,
-                cx,
-            )
+        Some(tab) if matches!(tab.kind, TabKind::HttpRequest(_)) => {
+            let TabKind::HttpRequest(request) = &tab.kind else {
+                unreachable!();
+            };
+            div()
+                .size_full()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(http_request_content(
+                    tab.id, request, this, window, colors, cx,
+                ))
         }
-        _ => workbench_home(state, window, colors, cx),
+        Some(tab) if matches!(tab.kind, TabKind::Settings(_)) => settings_content(
+            state,
+            &this.update_ui,
+            AiSettingsPanelState {
+                filter: this.ai_model_filter.clone(),
+                filter_input: this.ai_model_filter_input.clone(),
+                testing_id: this.ai_model_testing_id.clone(),
+                deleting_id: this.ai_model_deleting_id.clone(),
+                settings_loading: this.ai_settings_loading,
+                settings_error: this.ai_settings_error.clone(),
+                session_filter_input: this.ai_session_filter_input.clone(),
+                session_filter: this.ai_session_filter.clone(),
+                session_archiving_id: this.ai_session_archiving_id.clone(),
+                tools_tab: this.ai_tools_tab,
+                tool_settings: this.controller.state().ai_tool_settings.clone(),
+                mcp_install_status: this.ai_mcp_install_status.clone(),
+                mcp_clients_busy: this.ai_mcp_clients_busy.clone(),
+                mcp_clients_error: this.ai_mcp_clients_error.clone(),
+                mcp_connection_details: this.ai_mcp_connection_details.clone(),
+                mcp_connection_error: this.ai_mcp_connection_error.clone(),
+                mcp_details_open: this.ai_mcp_details_open,
+                mcp_port_input: this.mcp_port_input.clone(),
+                audit_filter: this.ai_audit_filter,
+                audit_filter_input: this.ai_audit_filter_input.clone(),
+                audit_filter_text: this.ai_audit_filter_text.clone(),
+                expanded_audit: this.ai_audit_expanded.clone(),
+                agent_editor: this.ai_agent_editor.clone(),
+            },
+            this.theme_mode,
+            this.settings_panel_section,
+            colors,
+            this.settings_editor_draft.clone(),
+            &this.custom_theme_names,
+            this.settings_font_size_slider.clone(),
+            this.settings_ui_font_size_slider.clone(),
+            this.settings_line_height_input.clone(),
+            this.settings_ui_font_select.clone(),
+            this.settings_code_font_select.clone(),
+            [
+                this.pg_client.snapshot(NativeClientKind::Postgres),
+                this.mysql_client.snapshot(NativeClientKind::MySql),
+            ],
+            this.settings_dangerous_actions_collapsed,
+            this.settings_data_groups_collapsed,
+            this.http_env_selected.clone(),
+            this.http_env_selected
+                .as_ref()
+                .and_then(|id| this.http_env_rows.get(id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+            (
+                this.http_env_name_input.clone(),
+                this.http_env_base_input.clone(),
+            ),
+            this.http_env_sidebar,
+            this.http_global_param_tab,
+            &this.http_global_param_rows,
+            window,
+            cx,
+        ),
+        _ => workbench_home(state, this, window, colors, cx),
     }
 }
 
+/// 项目首页（无活动标签）时隐藏侧边栏，让首页占满工作区。
+/// API 模块首页仍是标签页，保留其 API 侧边栏。
+fn workbench_home_visible(state: &AppState) -> bool {
+    state.active_tab().is_none()
+}
+
+/// 首页 = 已启用模块的入口。
+///
+/// 模块各自成卡：卡片自带图标、说明、快捷操作与最近内容，关闭的模块整张卡不渲染。
+/// 新增模块时在 `modules` 里追加一张卡，不要往首页堆全局统计或通用操作。
 fn workbench_home(
     state: &AppState,
+    this: &mut NavicatMain,
     window: &mut Window,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let database_enabled = state.settings.database_enabled;
+    let http_enabled = state.settings.http_enabled;
+    let module_count = usize::from(database_enabled) + usize::from(http_enabled);
+    let compact_home = window.viewport_size().width < px(1080.);
+    let columns = if compact_home || module_count < 2 { 1 } else { 2 };
+
+    let mut modules = Vec::new();
+    if database_enabled {
+        modules.push(workbench_database_module(state, colors, cx));
+    }
+    if http_enabled {
+        modules.push(workbench_http_module(this, colors, cx));
+    }
+    let has_modules = !modules.is_empty();
+    let mut grid = div().grid().grid_cols(columns).gap_4();
+    for module in modules {
+        grid = grid.child(module);
+    }
+
+    div()
+        .flex_1()
+        .bg(colors.content_bg)
+        .overflow_hidden()
+        .child(
+            div().size_full().p_8().flex().justify_center().child(
+                div()
+                    .w_full()
+                    .max_w(px(1100.))
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .child(workbench_home_header(colors, cx))
+                    .when(has_modules, |this| this.child(grid))
+                    .when(!has_modules, |this| {
+                        this.child(
+                            div()
+                                .rounded(colors.radius_lg)
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.panel_bg)
+                                .py_16()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_3()
+                                .child(app_icon(AppIcon::Layout, 28., colors.muted))
+                                .child(
+                                    div()
+                                        .max_w(px(360.))
+                                        .text_center()
+                                        .text_size(ui_text_size(14.))
+                                        .text_color(colors.muted)
+                                        .child(tr("app.home.no_modules")),
+                                ),
+                        )
+                    }),
+            ),
+        )
+}
+
+fn workbench_home_header(colors: UiColors, cx: &mut Context<NavicatMain>) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .size(px(44.))
+                .flex_none()
+                .rounded(colors.radius_lg)
+                .bg(colors.info.opacity(0.10))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(AppIcon::Home, 22., colors.info)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(ui_text_size(22.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(colors.text)
+                        .child(tr("app.home.title")),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text_size(13.))
+                        .text_color(colors.muted)
+                        .child(tr("app.home.subtitle")),
+                ),
+        )
+        .child(home_settings_button(colors, cx))
+}
+
+/// 首页右上角设置入口；侧边栏收起时也必须可达。
+fn home_settings_button(colors: UiColors, cx: &mut Context<NavicatMain>) -> Stateful<Div> {
+    div()
+        .id("home-settings")
+        .debug_selector(|| "home-settings".to_string())
+        .aria_label(tr("app.home.settings"))
+        .size(px(36.))
+        .flex_none()
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(colors.border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(colors.hover))
+        .child(app_icon(AppIcon::Settings, 17., colors.muted))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.dispatch(AppCommand::OpenSettings, cx);
+                cx.stop_propagation();
+            }),
+        )
+}
+
+#[derive(Clone, Copy)]
+enum HomeModuleAction {
+    Database,
+    Http,
+}
+
+/// 模块卡右上角入口：和顶栏模块按钮一致，打开侧边栏或最近标签。
+fn home_module_open_button(
+    action: HomeModuleAction,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let (tooltip, selector) = match action {
+        HomeModuleAction::Database => (
+            tr("app.topbar.database_module"),
+            "home-open-database",
+        ),
+        HomeModuleAction::Http => (tr("app.topbar.http_module"), "home-open-http"),
+    };
+    div()
+        .flex_none()
+        .child(
+            div()
+                .id(selector)
+                .debug_selector(move || selector.to_string())
+                .aria_label(tooltip.clone())
+                .h(px(30.))
+                .px_3()
+                .rounded(colors.radius_lg)
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.panel_alt)
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .text_size(ui_text_size(12.))
+                .text_color(colors.muted)
+                .hover(move |style| style.bg(colors.hover).text_color(colors.text))
+                .tooltip({
+                    let tooltip = tooltip.to_string();
+                    move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)
+                })
+                .child(tr("app.home.open_module"))
+                .child(app_icon(AppIcon::ChevronRight, 12., colors.muted))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        match action {
+                            HomeModuleAction::Database => this.open_database_module(cx),
+                            HomeModuleAction::Http => this.open_http_module(cx),
+                        }
+                        cx.stop_propagation();
+                    }),
+                ),
+        )
+}
+
+/// 模块卡：图标 + 标题/说明 + 快捷操作 + 最近内容。
+fn home_module_card(
+    accent: (AppIcon, gpui::Rgba, &'static str),
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    header_action: Div,
+    actions: Div,
+    body: Div,
+    colors: UiColors,
+) -> Div {
+    let (icon, tint, debug_id) = accent;
+    let title = title.into();
+    let description = description.into();
+    div()
+        .debug_selector(move || debug_id.to_string())
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.panel_bg)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .px_5()
+                .pt_5()
+                .pb_3()
+                .flex()
+                .items_start()
+                .gap_3()
+                .child(
+                    div()
+                        .size(px(40.))
+                        .flex_none()
+                        .rounded(colors.radius_lg)
+                        .bg(tint.opacity(0.12))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(app_icon(icon, 20., tint)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(ui_text_size(16.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(colors.text)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_text_size(12.5))
+                                .text_color(colors.muted)
+                                .child(description),
+                        ),
+                )
+                .child(header_action),
+        )
+        .child(div().px_5().pb_3().flex().gap_2().child(actions))
+        .child(
+            div()
+                .border_t_1()
+                .border_color(colors.border_soft)
+                .flex()
+                .flex_col()
+                .child(body),
+        )
+}
+
+fn workbench_database_module(
+    state: &AppState,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let has_connection = !state.connections.is_empty();
+    let actions = div()
+        .flex()
+        .gap_2()
+        .child(
+            home_action_row(
+                "home-new-connection",
+                tr("app.home.new_connection"),
+                "＋",
+                colors,
+            )
+            .flex_none()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.show_new_connection(window, cx);
+                    cx.stop_propagation();
+                }),
+            ),
+        )
+        .child(
+            home_action_row("home-new-query", tr("app.home.new_query"), "SQL", colors)
+                .flex_none()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if has_connection {
+                            this.open_new_query(None, cx);
+                        }
+                        cx.stop_propagation();
+                    }),
+                ),
+        )
+        .child(
+            home_action_row(
+                "home-refresh-connections",
+                tr("app.home.refresh_connections"),
+                "⟳",
+                colors,
+            )
+            .flex_none()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.refresh_connection_tree(cx);
+                    cx.stop_propagation();
+                }),
+            ),
+        );
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .child(workbench_database_stats(state, colors))
+        .child(home_section_label(tr("app.home.recent_connections"), colors))
+        .child(recent_connections_list(state, colors, cx));
+
+    home_module_card(
+        (AppIcon::Database, colors.info, "home-module-database"),
+        tr("app.home.database_title"),
+        tr("app.home.database_desc"),
+        home_module_open_button(HomeModuleAction::Database, colors, cx),
+        actions,
+        body,
+        colors,
+    )
+}
+
+fn workbench_http_module(
+    this: &mut NavicatMain,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let actions = div().flex().gap_2().child(
+        home_action_row(
+            "home-new-http-request",
+            tr("app.home.new_http_request"),
+            "API",
+            colors,
+        )
+        .flex_none()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                this.open_http_request_in_folder(None, window, cx);
+                cx.stop_propagation();
+            }),
+        ),
+    );
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .child(home_section_label(tr("app.home.api_recent"), colors))
+        .child(workbench_http_recent_list(this, colors, cx));
+
+    home_module_card(
+        (AppIcon::Broadcast, rgb(0x8b5cf6), "home-module-http"),
+        tr("app.home.api_title"),
+        tr("app.home.api_desc"),
+        home_module_open_button(HomeModuleAction::Http, colors, cx),
+        actions,
+        body,
+        colors,
+    )
+}
+
+fn workbench_database_stats(state: &AppState, colors: UiColors) -> Div {
     let connected_count = state
         .connections
         .iter()
         .filter(|connection| connection.connected)
         .count();
-    let kind_count = database_kind_count(state);
-    let width = window.viewport_size().width;
-    let compact_home = width < px(1180.);
-    let stat_cols = if width < px(880.) {
-        1
-    } else if width < px(1280.) {
-        2
-    } else {
-        3
-    };
+    div()
+        .px_5()
+        .pb_3()
+        .flex()
+        .gap_2()
+        .child(home_stat_pill(
+            state.connections.len(),
+            tr("app.home.stat.connections_hint"),
+            colors,
+        ))
+        .child(home_stat_pill(
+            connected_count,
+            tr("app.home.stat.connected_hint"),
+            colors,
+        ))
+        .child(home_stat_pill(
+            database_kind_count(state),
+            tr("app.home.stat.database_kinds_hint"),
+            colors,
+        ))
+}
 
+fn home_stat_pill(value: usize, hint: impl Into<SharedString>, colors: UiColors) -> Div {
+    let hint = hint.into();
     div()
         .flex_1()
-        .bg(colors.content_bg)
-        .border_r_1()
-        .border_color(colors.border)
-        .overflow_hidden()
+        .min_w(px(0.))
+        .rounded(colors.radius_lg)
+        .bg(colors.panel_alt)
+        .px_3()
+        .py_2()
+        .flex()
+        .flex_col()
+        .gap_0p5()
         .child(
-            div().size_full().p_6().flex().justify_center().child(
-                div()
-                    .w_full()
-                    .max_w(px(1180.))
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(stat_cols)
-                            .gap_3()
-                            .child(home_stat_card(
-                                tr("app.home.stat.connections"),
-                                state.connections.len(),
-                                tr("app.home.stat.connections_hint"),
-                                colors,
-                            ))
-                            .child(home_stat_card(
-                                tr("app.home.stat.connected"),
-                                connected_count,
-                                tr("app.home.stat.connected_hint"),
-                                colors,
-                            ))
-                            .child(home_stat_card(
-                                tr("app.home.stat.database_kinds"),
-                                kind_count,
-                                tr("app.home.stat.database_kinds_hint"),
-                                colors,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .when(compact_home, |this| this.flex_col())
-                            .gap_4()
-                            .child(recent_connections_panel(state, colors, cx).flex_1())
-                            .child(
-                                common_actions_panel(state, window, colors, cx)
-                                    .when(!compact_home, |this| this.w(px(360.))),
-                            ),
-                    ),
-            ),
+            div()
+                .text_size(ui_text_size(18.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.text)
+                .child(value.to_string()),
         )
+        .child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(ui_text_size(11.5))
+                .text_color(colors.muted)
+                .child(hint),
+        )
+}
+
+fn home_section_label(label: impl Into<SharedString>, colors: UiColors) -> Div {
+    let label = label.into();
+    div()
+        .px_5()
+        .pt_2()
+        .pb_2()
+        .text_size(ui_text_size(12.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(colors.muted)
+        .child(label)
+}
+
+fn recent_connections_list(
+    state: &AppState,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let mut list = div().flex().flex_col();
+    for connection in state.connections.iter().take(4) {
+        list = list.child(recent_connection_row(connection, colors, cx));
+    }
+
+    if state.connections.is_empty() {
+        list = list.child(
+            div()
+                .h(px(88.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(ui_text_size(13.))
+                .text_color(colors.muted)
+                .child(tr("app.home.no_connections")),
+        );
+    }
+
+    list
 }
 
 include!("settings/navigation.rs");
@@ -352,82 +798,110 @@ include!("settings/theme_editor.rs");
 include!("settings/zed_theme.rs");
 include!("settings/vscode_theme.rs");
 include!("settings/system.rs");
+include!("settings/modules.rs");
+include!("settings/http_environments.rs");
 include!("settings/native_client.rs");
 include!("settings/rows.rs");
 include!("settings/ai.rs");
 include!("settings/preferences.rs");
 
-fn home_stat_card(
-    label: impl Into<SharedString>,
-    value: usize,
-    hint: impl Into<SharedString>,
-    colors: UiColors,
-) -> Div {
-    let label = label.into();
-    let hint = hint.into();
-    div()
-        .h(px(92.))
-        .rounded(colors.radius_lg)
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.panel_bg)
-        .p_4()
-        .flex()
-        .flex_col()
-        .justify_between()
-        .child(
-            div()
-                .text_size(ui_text_size(13.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(colors.muted)
-                .child(label),
-        )
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(ui_text_size(30.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(colors.text)
-                        .child(value.to_string()),
-                )
-                .child(
-                    div()
-                        .pb_1()
-                        .text_size(ui_text_size(13.))
-                        .text_color(colors.muted)
-                        .child(hint),
-                ),
-        )
-}
-
-fn recent_connections_panel(
-    state: &AppState,
+/// 首页的 API 最近请求：直接列出可回到的接口。
+fn workbench_http_recent_list(
+    this: &mut NavicatMain,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let requests: Vec<_> = this
+        .http_saved_requests
+        .iter()
+        .rev()
+        .take(5)
+        .cloned()
+        .collect();
     let mut list = div().flex().flex_col();
-    for connection in state.connections.iter().take(5) {
-        list = list.child(recent_connection_row(connection, colors, cx));
-    }
-
-    if state.connections.is_empty() {
+    if requests.is_empty() {
         list = list.child(
             div()
-                .h(px(96.))
+                .py_6()
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(ui_text_size(14.))
+                .text_size(ui_text_size(13.))
                 .text_color(colors.muted)
-                .child(tr("app.home.no_connections")),
+                .child(tr("app.home.api_empty")),
         );
     }
-
-    home_panel(tr("app.home.quick_start"), list, colors)
+    for request in requests {
+        let method = HttpMethod::parse(&request.method).unwrap_or(HttpMethod::Get);
+        let route = http_request_route(&request);
+        let open_id = request.id.clone();
+        list = list.child(
+            div()
+                .id(SharedString::from(format!(
+                    "workbench-http-recent-{}",
+                    request.id
+                )))
+                .debug_selector({
+                    let selector = format!("workbench-http-recent:{}", request.id);
+                    move || selector.clone()
+                })
+                .h(px(52.))
+                .px_4()
+                .border_b_1()
+                .border_color(colors.border_soft)
+                .flex()
+                .items_center()
+                .gap_3()
+                .cursor_pointer()
+                .hover(move |style| style.bg(colors.hover))
+                .child(
+                    div()
+                        .w(px(44.))
+                        .flex_none()
+                        .py_1()
+                        .rounded(colors.radius)
+                        .bg(http_method_color(method, colors).opacity(0.12))
+                        .flex()
+                        .justify_center()
+                        .text_size(ui_text_size(9.5))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(http_method_color(method, colors))
+                        .child(method.as_str()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(ui_text_size(13.))
+                                .text_color(colors.text)
+                                .child(request.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(ui_text_size(11.5))
+                                .text_color(colors.muted)
+                                .child(route),
+                        ),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.open_http_saved_request(&open_id, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+        );
+    }
+    list
 }
 
 fn recent_connection_row(
@@ -491,119 +965,6 @@ fn recent_connection_row(
                 })
                 .child(if connection.connected { "●" } else { "○" }),
         )
-}
-
-fn common_actions_panel(
-    state: &AppState,
-    _window: &mut Window,
-    colors: UiColors,
-    cx: &mut Context<NavicatMain>,
-) -> Div {
-    let has_connection = !state.connections.is_empty();
-    home_panel(
-        tr("app.home.common_actions"),
-        div()
-            .flex()
-            .flex_col()
-            .p_2()
-            .gap_1()
-            .child(home_action_row("home-new-connection", tr("app.home.new_connection"), "＋", colors).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.show_new_connection(window, cx);
-                    cx.stop_propagation();
-                }),
-            ))
-            .child(home_action_row("home-new-query", tr("app.home.new_query"), "SQL", colors).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if has_connection {
-                        this.open_new_query(None, cx);
-                    }
-                    cx.stop_propagation();
-                }),
-            ))
-            .child(home_action_row("home-refresh-connections", tr("app.home.refresh_connections"), "⟳", colors).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.refresh_connection_tree(cx);
-                    cx.stop_propagation();
-                }),
-            ))
-            .child(
-                home_icon_action_row(tr("app.home.settings"), AppIcon::Settings, colors)
-                    .id("home-settings")
-                    .debug_selector(|| "home-settings".to_string())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.dispatch(AppCommand::OpenSettings, cx);
-                            cx.stop_propagation();
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .rounded(colors.radius_lg)
-                    .bg(colors.panel_alt)
-                    .px_3()
-                    .py_3()
-                    .text_size(ui_text_size(13.))
-                    .text_color(colors.muted)
-                    .child(tr("app.home.hint")),
-            ),
-        colors,
-    )
-}
-
-fn home_panel(title: impl Into<SharedString>, body: Div, colors: UiColors) -> Div {
-    let title = title.into();
-    div()
-        .rounded(colors.radius_lg)
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.panel_bg)
-        .overflow_hidden()
-        .child(
-            div()
-                .h(px(44.))
-                .border_b_1()
-                .border_color(colors.border_soft)
-                .px_4()
-                .flex()
-                .items_center()
-                .text_size(ui_text_size(15.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(colors.text)
-                .child(title),
-        )
-        .child(body)
-}
-
-fn home_icon_action_row(
-    label: impl Into<SharedString>,
-    icon: AppIcon,
-    colors: UiColors,
-) -> Div {
-    let label = label.into();
-    div()
-        .h(px(44.))
-        .rounded(colors.radius)
-        .px_3()
-        .flex()
-        .items_center()
-        .justify_between()
-        .cursor_pointer()
-        .hover(move |style| style.bg(colors.hover))
-        .child(
-            div()
-                .text_size(ui_text_size(14.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(colors.text)
-                .child(label),
-        )
-        .child(app_icon_box(icon, 28., 15., colors.muted))
 }
 
 /// 首页快捷操作行。
@@ -687,7 +1048,10 @@ fn data_editor_content(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let is_redis_editor = matches!(editor.object.kind, ObjectKind::RedisDb | ObjectKind::RedisKey);
+    let is_redis_editor = matches!(
+        editor.object.kind,
+        ObjectKind::RedisDb | ObjectKind::RedisKey
+    );
     let show_table_tools = !is_redis_editor;
     let filter_open = show_table_tools && this.data_filter_panels.contains(&tab_id);
     let search_open = show_table_tools && this.data_search_panels.contains(&tab_id);
@@ -752,8 +1116,7 @@ fn data_editor_content(
         .get(&tab_id)
         .copied()
         .unwrap_or(DataFilterMode::Builder);
-    let available_data_height =
-        (f32::from(window.viewport_size().height) - 40. - 24.).max(0.);
+    let available_data_height = (f32::from(window.viewport_size().height) - 40. - 24.).max(0.);
     let default_filter_panel_height =
         data_filter_panel_height(filter_rules.as_slice(), filter_mode, available_data_height);
     let filter_panel_height = this
@@ -762,10 +1125,9 @@ fn data_editor_content(
         .copied()
         .map(|height| clamp_data_filter_panel_height(height, available_data_height))
         .unwrap_or(default_filter_panel_height);
-    let filter_panel_max_height =
-        (available_data_height * DATA_FILTER_PANEL_MAX_DATA_RATIO)
-            .clamp(DATA_FILTER_PANEL_MIN_HEIGHT, DATA_FILTER_PANEL_MAX_HEIGHT)
-            .min(available_data_height);
+    let filter_panel_max_height = (available_data_height * DATA_FILTER_PANEL_MAX_DATA_RATIO)
+        .clamp(DATA_FILTER_PANEL_MIN_HEIGHT, DATA_FILTER_PANEL_MAX_HEIGHT)
+        .min(available_data_height);
     let filter_text = this
         .data_filter_texts
         .get(&tab_id)
@@ -814,7 +1176,7 @@ fn data_editor_content(
             center_loading_message(tr("app.data.loading"), colors)
                 .id(("data-page-loading", tab_id.0))
                 .role(Role::Status)
-                .aria_label(tr("app.data.loading"))
+                .aria_label(tr("app.data.loading")),
         );
     }
 
@@ -837,9 +1199,7 @@ fn data_editor_content(
                     .overflow_y_scrollbar()
                     .p_6()
                     .child(page_error_alert(
-                        gpui::ElementId::Name(
-                            format!("data-editor-error-{}", tab_id.0).into(),
-                        ),
+                        gpui::ElementId::Name(format!("data-editor-error-{}", tab_id.0).into()),
                         &error.title,
                         &error.message,
                         error.detail.as_deref(),
@@ -1018,23 +1378,30 @@ fn data_editor_content(
                 RedisAddKeyKind::String => {
                     redis_add_key_string_form(&this.redis_add_key_string_input, colors, cx)
                 }
-                RedisAddKeyKind::Json => {
-                    redis_add_key_json_form(
-                        &this.redis_add_key_json_editor,
-                        add_key_applying,
-                        colors,
-                        cx,
-                    )
-                }
-                RedisAddKeyKind::Hash => {
-                    redis_add_key_hash_form(&this.redis_add_key_hash_rows, add_key_applying, colors, cx)
-                }
-                RedisAddKeyKind::ZSet => {
-                    redis_add_key_zset_form(&this.redis_add_key_zset_rows, add_key_applying, colors, cx)
-                }
-                RedisAddKeyKind::Set => {
-                    redis_add_key_set_form(&this.redis_add_key_set_rows, add_key_applying, colors, cx)
-                }
+                RedisAddKeyKind::Json => redis_add_key_json_form(
+                    &this.redis_add_key_json_editor,
+                    add_key_applying,
+                    colors,
+                    cx,
+                ),
+                RedisAddKeyKind::Hash => redis_add_key_hash_form(
+                    &this.redis_add_key_hash_rows,
+                    add_key_applying,
+                    colors,
+                    cx,
+                ),
+                RedisAddKeyKind::ZSet => redis_add_key_zset_form(
+                    &this.redis_add_key_zset_rows,
+                    add_key_applying,
+                    colors,
+                    cx,
+                ),
+                RedisAddKeyKind::Set => redis_add_key_set_form(
+                    &this.redis_add_key_set_rows,
+                    add_key_applying,
+                    colors,
+                    cx,
+                ),
                 RedisAddKeyKind::List => redis_add_key_list_form(
                     &this.redis_add_key_list_rows,
                     this.redis_add_key_list_direction,
@@ -1072,23 +1439,27 @@ fn data_editor_content(
         .copied()
         .map(clamp_cell_detail_drawer_height)
         .unwrap_or(CELL_DETAIL_DRAWER_DEFAULT_HEIGHT);
-    let large_value_window = editor.cell_detail_panel.open.then(|| {
-        let cell = editor.cell_detail_panel.active_cell?;
-        let large = page
-            .rows
-            .get(cell.row)?
-            .values
-            .get(cell.column)?
-            .large_value()?
-            .clone();
-        Some(this.ensure_large_value_window(
-            QueryPaneKey::new(tab_id, DATA_EDITOR_PANE),
-            cell.row,
-            cell.column,
-            &large,
-            cx,
-        ))
-    }).flatten();
+    let large_value_window = editor
+        .cell_detail_panel
+        .open
+        .then(|| {
+            let cell = editor.cell_detail_panel.active_cell?;
+            let large = page
+                .rows
+                .get(cell.row)?
+                .values
+                .get(cell.column)?
+                .large_value()?
+                .clone();
+            Some(this.ensure_large_value_window(
+                QueryPaneKey::new(tab_id, DATA_EDITOR_PANE),
+                cell.row,
+                cell.column,
+                &large,
+                cx,
+            ))
+        })
+        .flatten();
     if large_value_window.is_none() {
         this.drop_large_value_window(QueryPaneKey::new(tab_id, DATA_EDITOR_PANE));
     }
@@ -1146,36 +1517,36 @@ fn data_editor_content(
         )
     } else {
         data_table_area(
-        &table_state,
-        // 提交与各类加载都会离开 UI 线程，共用同一层遮罩提示，避免用户以为界面失去响应。
-        // 已有数据时的重新加载（筛选、翻页、刷新、AI 查询）同样只盖表格区域，
-        // 工具栏与筛选面板保持可见可操作。
-        filter_applying || editor.submitting || editor.loading,
-        if editor.submitting {
-            tr("app.data.submitting")
-        } else {
-            tr("app.data.loading")
-        },
-        search_open.then(|| {
-            data_search_bar(
-                tab_id,
-                data_search_input,
-                search_matches.as_slice(),
-                active_search_match,
-                search_highlight_all,
-                colors,
-                cx,
-            )
-        }),
-        change_sql_preview.as_ref().and_then(|preview| {
-            change_sql_preview_open
-                .then(|| data_change_sql_preview_drawer(tab_id, preview, colors, cx))
-        }),
-        cell_detail_drawer,
-        drawer_height,
-        footer,
-        colors,
-        cx,
+            &table_state,
+            // 提交与各类加载都会离开 UI 线程，共用同一层遮罩提示，避免用户以为界面失去响应。
+            // 已有数据时的重新加载（筛选、翻页、刷新、AI 查询）同样只盖表格区域，
+            // 工具栏与筛选面板保持可见可操作。
+            filter_applying || editor.submitting || editor.loading,
+            if editor.submitting {
+                tr("app.data.submitting")
+            } else {
+                tr("app.data.loading")
+            },
+            search_open.then(|| {
+                data_search_bar(
+                    tab_id,
+                    data_search_input,
+                    search_matches.as_slice(),
+                    active_search_match,
+                    search_highlight_all,
+                    colors,
+                    cx,
+                )
+            }),
+            change_sql_preview.as_ref().and_then(|preview| {
+                change_sql_preview_open
+                    .then(|| data_change_sql_preview_drawer(tab_id, preview, colors, cx))
+            }),
+            cell_detail_drawer,
+            drawer_height,
+            footer,
+            colors,
+            cx,
         )
     };
     let relations_panel = this.data_relation_panels.contains(&tab_id).then(|| {
@@ -1660,24 +2031,27 @@ fn redis_workbench_content(
     let editor_size = match placement {
         ResultsPlacement::Bottom => {
             let split_height = redis_workbench_split_height(window);
-            let ratio =
-                f32::from(this.controller.state().settings.redis_workbench_editor_ratio) / 100.0;
+            let ratio = f32::from(
+                this.controller
+                    .state()
+                    .settings
+                    .redis_workbench_editor_ratio,
+            ) / 100.0;
             workbench_editor_height(ratio, split_height)
         }
         ResultsPlacement::Right => {
             let available = redis_workbench_split_width(this, window);
-            let width = f32::from(this.controller.state().settings.redis_workbench_editor_width);
+            let width = f32::from(
+                this.controller
+                    .state()
+                    .settings
+                    .redis_workbench_editor_width,
+            );
             redis_workbench_editor_width(width, available)
         }
     };
-    let input_panel = redis_workbench_input_panel(
-        input.clone(),
-        editor_size,
-        placement,
-        colors,
-        window,
-        cx,
-    );
+    let input_panel =
+        redis_workbench_input_panel(input.clone(), editor_size, placement, colors, window, cx);
     let split_handle = workbench_split_handle(
         WorkbenchSplitTarget::Redis,
         editor_size,
@@ -1839,7 +2213,10 @@ fn redis_pubsub_content(
     this.ensure_pubsub_inputs(tab_id, window, cx);
 
     let accent = rgb(0x20c76a);
-    let model = this.pubsub_sessions.get(&tab_id).expect("Pub/Sub 会话已建立");
+    let model = this
+        .pubsub_sessions
+        .get(&tab_id)
+        .expect("Pub/Sub 会话已建立");
     let status_text = if model.connected {
         tr("app.content.pubsub_connected").to_string()
     } else if model.connecting {
@@ -1892,13 +2269,11 @@ fn redis_pubsub_content(
         .child(div().flex_1())
         // 订阅输入 + 订阅按钮。
         .child(
-            div()
-                .w(px(180.))
-                .child(
-                    subscribe_entity
-                        .map(|entity| Input::new(&entity).into_any_element())
-                        .unwrap_or_else(|| div().into_any_element()),
-                ),
+            div().w(px(180.)).child(
+                subscribe_entity
+                    .map(|entity| Input::new(&entity).into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
+            ),
         )
         .child(
             query_toolbar_icon_button(
@@ -1909,13 +2284,13 @@ fn redis_pubsub_content(
                 accent,
                 colors,
             )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.pubsub_subscribe_clicked(tab_id, window, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.pubsub_subscribe_clicked(tab_id, window, cx);
+                    cx.stop_propagation();
+                }),
+            ),
         )
         // 清空消息。
         .child(
@@ -1927,14 +2302,14 @@ fn redis_pubsub_content(
                 rgb(0xff5c5c),
                 colors,
             )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.pubsub_clear_messages(tab_id);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }),
-                ),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.pubsub_clear_messages(tab_id);
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            ),
         );
 
     // ---------- 已订阅通道条：紧凑横排，点击即取消订阅 ----------
@@ -1963,7 +2338,9 @@ fn redis_pubsub_content(
         let channel_for_close = ch.clone();
         subscribed_row = subscribed_row.child(
             div()
-                .id(SharedString::from(format!("pubsub-subscribed-{ch}-{index}")))
+                .id(SharedString::from(format!(
+                    "pubsub-subscribed-{ch}-{index}"
+                )))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -2089,15 +2466,7 @@ fn redis_pubsub_content(
     }
 
     // ---------- 分页栏：首页 / 上一页 / 页指示 / 下一页 / 末页 + 每页条数 + 总数 ----------
-    let pagination = pubsub_pagination_bar(
-        tab_id,
-        total,
-        page,
-        page_count,
-        page_size,
-        colors,
-        cx,
-    );
+    let pagination = pubsub_pagination_bar(tab_id, total, page, page_count, page_size, colors, cx);
 
     // ---------- 底部：发布面板（通道 + 内容 + 发布按钮），RedisInsight 置底结构 ----------
     let publish_footer = div()
@@ -2118,32 +2487,35 @@ fn redis_pubsub_content(
                 .child(tr("app.content.publish")),
         )
         .child(
-            div()
-                .w(px(160.))
-                .child(
-                    publish_channel_entity
-                        .map(|entity| Input::new(&entity).into_any_element())
-                        .unwrap_or_else(|| div().into_any_element()),
-                ),
+            div().w(px(160.)).child(
+                publish_channel_entity
+                    .map(|entity| Input::new(&entity).into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
+            ),
         )
         .child(
-            div()
-                .flex_1()
-                .child(
-                    publish_message_entity
-                        .map(|entity| Input::new(&entity).into_any_element())
-                        .unwrap_or_else(|| div().into_any_element()),
-                ),
+            div().flex_1().child(
+                publish_message_entity
+                    .map(|entity| Input::new(&entity).into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
+            ),
         )
         .child(
-            query_toolbar_icon_button(tr("app.content.publish"), AppIcon::Play, true, false, accent, colors)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.pubsub_publish_clicked(tab_id, window, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
+            query_toolbar_icon_button(
+                tr("app.content.publish"),
+                AppIcon::Play,
+                true,
+                false,
+                accent,
+                colors,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.pubsub_publish_clicked(tab_id, window, cx);
+                    cx.stop_propagation();
+                }),
+            ),
         );
 
     // 错误态条（连接失败时不静默）。
@@ -2157,9 +2529,7 @@ fn redis_pubsub_content(
             .text_size(ui_text_size(12.))
             .text_color(rgb(0xff5c5c))
             .bg(rgb(0x2a1415))
-            .child(
-                tr("app.content.pubsub_error").replace("%{error}", &message),
-            )
+            .child(tr("app.content.pubsub_error").replace("%{error}", &message))
     });
 
     div()
@@ -2252,17 +2622,16 @@ fn pubsub_pagination_bar(
                         action: fn(usize, usize) -> usize|
      -> Stateful<Div> {
         let target = action(page, page_count);
-        query_toolbar_icon_button(label, icon, enabled, false, rgb(0x1687ff), colors)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(m) = this.pubsub_sessions.get_mut(&tab_id) {
-                        m.message_page = target;
-                    }
-                    cx.notify();
-                    cx.stop_propagation();
-                }),
-            )
+        query_toolbar_icon_button(label, icon, enabled, false, rgb(0x1687ff), colors).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                if let Some(m) = this.pubsub_sessions.get_mut(&tab_id) {
+                    m.message_page = target;
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }),
+        )
     };
 
     let first = pager_button(
@@ -2317,12 +2686,12 @@ fn pubsub_pagination_bar(
                 .size(px(22.))
                 .rounded(colors.radius)
                 .border_1()
-                .border_color(if active {
+                .border_color(if active { rgb(0x1687ff) } else { colors.border })
+                .bg(if active {
                     rgb(0x1687ff)
                 } else {
-                    colors.border
+                    colors.panel_bg
                 })
-                .bg(if active { rgb(0x1687ff) } else { colors.panel_bg })
                 .cursor_pointer()
                 .hover(|style| style.bg(if active { rgb(0x1687ff) } else { colors.hover }))
                 .flex()
@@ -2464,7 +2833,6 @@ fn redis_workbench_toolbar(
         )
 }
 
-
 /// 命令输入区：多行代码输入框。`下方`布局下由高度决定，`右侧`布局下由宽度决定，
 /// 两种布局都可用对应的分栏手柄拖动调整大小。
 ///
@@ -2484,9 +2852,7 @@ fn redis_workbench_input_panel(
     // 分隔线画在朝向结果区的那一侧：上下分栏画底边，左右分栏画右边。
     // 返回具体 `Div` 而非 `impl IntoElement`：后者会捕获 `_cx` 的生命周期，
     // 调用方一旦把结果存进局部变量就会与后续的 `cx` 借用冲突。
-    let panel = div()
-        .border_color(colors.border)
-        .bg(colors.input_bg);
+    let panel = div().border_color(colors.border).bg(colors.input_bg);
     let panel = match placement {
         // 上下分栏允许收缩（但保留像素下限）：按视口估算的分栏高可能大于实际
         // 可用高，固定不缩会把结果区压到下限以下。右侧布局由宽度约束，保持不缩。
@@ -2530,7 +2896,10 @@ fn workbench_split_handle(
         .child(div().size(px(2.)).rounded_full().bg(dot))
         .child(div().size(px(2.)).rounded_full().bg(dot));
     let handle = match placement {
-        ResultsPlacement::Bottom => div().h(px(SPLIT_HANDLE_THICKNESS)).cursor_ns_resize().child(grip),
+        ResultsPlacement::Bottom => div()
+            .h(px(SPLIT_HANDLE_THICKNESS))
+            .cursor_ns_resize()
+            .child(grip),
         ResultsPlacement::Right => div()
             .w(px(SPLIT_HANDLE_THICKNESS))
             .h_full()
@@ -2588,8 +2957,7 @@ fn workbench_split_handle(
                         // 所以那边是 `start.x - current.x`），别照抄。
                         let delta = f32::from(event.event.position.x) - start.x;
                         let available = redis_workbench_split_width(this, window);
-                        let new_size =
-                            redis_workbench_editor_width(start.size + delta, available);
+                        let new_size = redis_workbench_editor_width(start.size + delta, available);
                         settings.redis_workbench_editor_width =
                             new_size.round().clamp(0.0, f32::from(u16::MAX)) as u16;
                     }
@@ -2615,7 +2983,9 @@ fn workbench_split_handle(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseUpEvent, _, cx| {
                 if this.workbench_panel_resize_start.take().is_some() {
-                    let _ = this.storage.save_settings(&this.controller.state().settings);
+                    let _ = this
+                        .storage
+                        .save_settings(&this.controller.state().settings);
                     cx.stop_propagation();
                 }
             }),
@@ -2624,7 +2994,9 @@ fn workbench_split_handle(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseUpEvent, _, cx| {
                 if this.workbench_panel_resize_start.take().is_some() {
-                    let _ = this.storage.save_settings(&this.controller.state().settings);
+                    let _ = this
+                        .storage
+                        .save_settings(&this.controller.state().settings);
                     cx.stop_propagation();
                 }
             }),
@@ -2759,9 +3131,7 @@ fn redis_workbench_icon_button(
         .when(enabled, |this| {
             this.cursor_pointer()
                 .hover(move |style| style.bg(colors.hover))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(tooltip_label.clone()).build(window, cx)
-                })
+                .tooltip(move |window, cx| Tooltip::new(tooltip_label.clone()).build(window, cx))
         })
         .child(app_icon(icon, 14., icon_color))
 }
@@ -3132,7 +3502,11 @@ fn redis_workbench_time_label(unix_secs: u64) -> String {
         return String::new();
     }
     chrono::DateTime::from_timestamp(unix_secs as i64, 0)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -3192,15 +3566,11 @@ fn redis_workbench_command_row(
     let reply_body = if is_json_cmd {
         let mut component = JsonComponent::new(JsonEditorConfig::default());
         component.load(&command_reply_display(&item.reply));
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(if is_json_view {
-                component.render_preview(colors).into_any_element()
-            } else {
-                redis_workbench_reply_row(&item.reply, colors).into_any_element()
-            })
+        div().flex().flex_col().gap_1().child(if is_json_view {
+            component.render_preview(colors).into_any_element()
+        } else {
+            redis_workbench_reply_row(&item.reply, colors).into_any_element()
+        })
     } else {
         redis_workbench_reply_row(&item.reply, colors)
     };
@@ -3241,7 +3611,7 @@ fn redis_workbench_command_row(
                         .text_size(ui_text_size(11.))
                         .text_color(colors.muted)
                         .child(format!("{}ms", item.elapsed_ms)),
-                )
+                ),
         )
         .child(reply_body)
 }
@@ -3291,16 +3661,18 @@ fn redis_workbench_json_view_dropdown(
             .text_size(ui_text_size(11.))
             .font_family(crate::PLATFORM_MONOSPACE_FONT)
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(if is_json_view { colors.text } else { colors.muted })
+            .text_color(if is_json_view {
+                colors.text
+            } else {
+                colors.muted
+            })
             .child(current_label),
     )
     .child(app_icon(AppIcon::ChevronDown, 10., colors.muted));
 
     // 菜单项配置：`(文案, 是否选中, 目标模式)`。
-    let items: [(&'static str, bool, bool); 2] = [
-        ("Text", !is_json_view, false),
-        ("JSON", is_json_view, true),
-    ];
+    let items: [(&'static str, bool, bool); 2] =
+        [("Text", !is_json_view, false), ("JSON", is_json_view, true)];
     // 构建单个菜单项：左侧 check 标记占位 + 文案。点击时若目标模式与当前不同则 dispatch 切换，
     // 无论是否切换都立即关闭下拉（贴近原生下拉交互）。
     // 先 `view.clone()` / `popover.clone()` 各留一份给内层闭包：让 make_item 捕获不被子闭包 move 走，
@@ -3346,27 +3718,24 @@ fn redis_workbench_json_view_dropdown(
                     .text_color(fg)
                     .child(label),
             );
-        row.on_mouse_down(
-            MouseButton::Left,
-            move |_, window, cx| {
-                // 与旧分段按钮语义一致：仅目标模式与当前不同才触发切换，保持幂等。
-                if target_json != is_json_view {
-                    let _ = view.update(cx, |this, cx| {
-                        this.dispatch(
-                            AppCommand::ToggleRedisWorkbenchJsonView {
-                                tab_id,
-                                execution_id,
-                                command_index,
-                            },
-                            cx,
-                        );
-                    });
-                }
-                // 点击任意菜单项后立即关闭下拉：通过 Popover 状态实体调用 `dismiss`，
-                // 让视图切换结果即时可见，交互更贴近原生下拉菜单。
-                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
-            },
-        )
+        row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            // 与旧分段按钮语义一致：仅目标模式与当前不同才触发切换，保持幂等。
+            if target_json != is_json_view {
+                let _ = view.update(cx, |this, cx| {
+                    this.dispatch(
+                        AppCommand::ToggleRedisWorkbenchJsonView {
+                            tab_id,
+                            execution_id,
+                            command_index,
+                        },
+                        cx,
+                    );
+                });
+            }
+            // 点击任意菜单项后立即关闭下拉：通过 Popover 状态实体调用 `dismiss`，
+            // 让视图切换结果即时可见，交互更贴近原生下拉菜单。
+            let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+        })
     };
 
     Popover::new(gpui::ElementId::Name(SharedString::from(format!(
@@ -3392,7 +3761,12 @@ fn redis_workbench_json_view_dropdown(
             .flex_col()
             .gap_0p5()
             // `items` 为 Copy 数组，用 `iter().copied()` 按值传递而不消费，content 闭包（多次调用）可安全复用。
-            .children(items.iter().copied().map(|item| make_item(item, popover.clone())))
+            .children(
+                items
+                    .iter()
+                    .copied()
+                    .map(|item| make_item(item, popover.clone())),
+            )
     })
 }
 
@@ -3457,7 +3831,11 @@ fn format_redis_array(items: &[CommandReply], level: usize) -> String {
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let left_margin = if index > 0 { "   ".repeat(level) } else { String::new() };
+            let left_margin = if index > 0 {
+                "   ".repeat(level)
+            } else {
+                String::new()
+            };
             let value = format_redis_element(item, level + 1);
             format!("{left_margin}{}) {value}", index + 1)
         })
@@ -3534,35 +3912,25 @@ fn query_output_panel(
             "retry-query-output-{}-{}",
             key.tab_id.0, key.pane_id.0
         ))
-            .label(tr("app.common.retry"))
-            .small()
-            .outline()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.start_query_execution(key, window, cx);
-            }))
-            .into_any_element();
+        .label(tr("app.common.retry"))
+        .small()
+        .outline()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.start_query_execution(key, window, cx);
+        }))
+        .into_any_element();
         query_output_error_state(key, error, Some(retry), cx, colors).into_any_element()
     } else if !has_output {
         query_output_empty_state(colors).into_any_element()
     } else {
         match selected {
-            QueryOutputTab::Result(index) => query_result_view(
-                key,
-                pane,
-                index,
-                this,
-                window,
-                colors,
-                cx,
-            )
-            .into_any_element(),
+            QueryOutputTab::Result(index) => {
+                query_result_view(key, pane, index, this, window, colors, cx).into_any_element()
+            }
             QueryOutputTab::Summary => {
-                query_execution_summary_view(key, &pane.summaries, colors, cx)
-                    .into_any_element()
+                query_execution_summary_view(key, &pane.summaries, colors, cx).into_any_element()
             }
-            QueryOutputTab::Plan => {
-                query_plan_view(key, pane, this, colors, cx).into_any_element()
-            }
+            QueryOutputTab::Plan => query_plan_view(key, pane, this, colors, cx).into_any_element(),
         }
     };
 
@@ -3589,7 +3957,9 @@ fn query_output_panel(
                 .flex()
                 .flex_col()
                 .child(body)
-                .when(pane.running, |this| this.child(query_output_loading_overlay(colors))),
+                .when(pane.running, |this| {
+                    this.child(query_output_loading_overlay(colors))
+                }),
         );
     let panel = div()
         .flex_none()
@@ -3648,7 +4018,11 @@ fn query_split_height(window: &Window) -> f32 {
 fn query_output_height(key: QueryPaneKey, this: &NavicatMain, window: &Window) -> f32 {
     let split = query_split_height(window);
     let default_height = split * RESULT_DEFAULT_SPLIT_RATIO;
-    let raw = this.query_output_heights.get(&key).copied().unwrap_or(default_height);
+    let raw = this
+        .query_output_heights
+        .get(&key)
+        .copied()
+        .unwrap_or(default_height);
     query_output_clamp_height(raw, split)
 }
 fn query_output_width(key: QueryPaneKey, this: &NavicatMain, window: &Window) -> f32 {
@@ -3752,7 +4126,11 @@ fn collapsed_query_output_button(
         .px_5()
         .rounded_full()
         .cursor_pointer()
-        .bg(if colors.is_dark { rgb(0x141414) } else { rgb(0xffffff) })
+        .bg(if colors.is_dark {
+            rgb(0x141414)
+        } else {
+            rgb(0xffffff)
+        })
         .border_1()
         .border_color(colors.border)
         .shadow_lg()
@@ -3804,7 +4182,8 @@ fn data_cell_edit_should_commit_before_query_output_tab_change(
     selected: bool,
 ) -> bool {
     !selected
-        && current.is_some_and(|editing| editing.tab_id == key.tab_id && editing.pane_id == key.pane_id)
+        && current
+            .is_some_and(|editing| editing.tab_id == key.tab_id && editing.pane_id == key.pane_id)
 }
 
 fn query_output_tabs(
@@ -3981,9 +4360,7 @@ fn query_output_tab_button(
         QueryOutputTab::Plan => "query-output-tab:plan".to_string(),
     };
     div()
-        .debug_selector(move || {
-            format!("{debug_name}:{}-{}", key.tab_id.0, key.pane_id.0)
-        })
+        .debug_selector(move || format!("{debug_name}:{}-{}", key.tab_id.0, key.pane_id.0))
         .h(px(26.))
         .px_2()
         .rounded(colors.radius_lg)
@@ -4003,7 +4380,11 @@ fn query_output_tab_button(
         .text_color(if selected { colors.text } else { colors.muted })
         .hover(move |style| style.bg(colors.hover).text_color(colors.text))
         .when_some(icon, |this, icon| {
-            this.child(app_icon(icon, 15., if selected { colors.text } else { colors.muted }))
+            this.child(app_icon(
+                icon,
+                15.,
+                if selected { colors.text } else { colors.muted },
+            ))
         })
         .child(
             div()
@@ -4036,9 +4417,9 @@ fn query_output_tab_button(
                         .iter()
                         .find(|state_tab| state_tab.id == key.tab_id)
                         .and_then(|state_tab| match &state_tab.kind {
-                            TabKind::QueryEditor(editor) => {
-                                editor.pane(key.pane_id).and_then(|pane| query_result_page_index(pane, index))
-                            }
+                            TabKind::QueryEditor(editor) => editor
+                                .pane(key.pane_id)
+                                .and_then(|pane| query_result_page_index(pane, index)),
                             _ => None,
                         })
                 });
@@ -4052,11 +4433,9 @@ fn query_output_tab_button(
                 );
                 if let Some(statement) = tab
                     .result_index()
-                    .and_then(|index| query_result_statement_ordinal_for_tab(
-                        this.controller.state(),
-                        key,
-                        index,
-                    ))
+                    .and_then(|index| {
+                        query_result_statement_ordinal_for_tab(this.controller.state(), key, index)
+                    })
                     .and_then(|ordinal| {
                         // 新编辑器：依据全文切分语句并按 ordinal 取目标语句。
                         this.query_editors.get(&key).and_then(|editor| {
@@ -4065,8 +4444,8 @@ fn query_output_tab_button(
                                 &text,
                                 this.query_editor_database_kind(key.tab_id),
                             )
-                                .get(ordinal)
-                                .cloned()
+                            .get(ordinal)
+                            .cloned()
                         })
                     })
                     && let Some(sql_editor) = this.query_editors.get(&key).cloned()
@@ -4088,8 +4467,8 @@ fn query_output_toolbar_button(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
     action: impl Fn(&mut NavicatMain, QueryPaneKey, &mut Window, &mut Context<NavicatMain>)
-        + Clone
-        + 'static,
+    + Clone
+    + 'static,
 ) -> Div {
     let label = label.into();
     div()
@@ -4138,8 +4517,10 @@ fn query_output_error_state(
     cx: &App,
     colors: UiColors,
 ) -> Div {
-    div().flex_1().min_h(px(0.)).child(
-        div().overflow_y_scrollbar().p_6().child(page_error_alert(
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .child(div().overflow_y_scrollbar().p_6().child(page_error_alert(
             gpui::ElementId::Name(
                 format!("query-output-error-{}-{}", key.tab_id.0, key.pane_id.0).into(),
             ),
@@ -4149,8 +4530,7 @@ fn query_output_error_state(
             retry,
             cx,
             colors,
-        )),
-    )
+        )))
 }
 /// 空结果集的列头条：仅对列列表渲染列名，供 0 行但保留列头的结果显示。
 fn query_result_empty_columns_header(
@@ -4183,7 +4563,6 @@ fn query_result_empty_columns_header(
                 .child(name)
         }))
 }
-
 
 #[derive(Clone, Copy)]
 enum QueryResultEntry<'a> {
@@ -4224,10 +4603,13 @@ fn query_result_entry<'a>(
     result_index: usize,
 ) -> Option<QueryResultEntry<'a>> {
     if pane.summaries.is_empty() {
-        return pane.results.get(result_index).map(|page| QueryResultEntry::Page {
-            page,
-            page_index: result_index,
-        });
+        return pane
+            .results
+            .get(result_index)
+            .map(|page| QueryResultEntry::Page {
+                page,
+                page_index: result_index,
+            });
     }
 
     let mut entry_index = 0usize;
@@ -4255,10 +4637,9 @@ fn query_result_entry<'a>(
         page_index += 1;
     }
 
-    pane.results.get(page_index).map(|page| QueryResultEntry::Page {
-        page,
-        page_index,
-    })
+    pane.results
+        .get(page_index)
+        .map(|page| QueryResultEntry::Page { page, page_index })
 }
 
 fn query_result_page_index(pane: &QueryPaneState, result_index: usize) -> Option<usize> {
@@ -4355,8 +4736,14 @@ fn query_result_view(
         })
         .cloned()
         .unwrap_or_default();
-    let sorted_page =
-        this.query_result_display_page(key, result_index, page_index, result_page, &sort_rules, false);
+    let sorted_page = this.query_result_display_page(
+        key,
+        result_index,
+        page_index,
+        result_page,
+        &sort_rules,
+        false,
+    );
     let page = &sorted_page.page;
     let search_open = this.data_search_panels.contains(&tab_id);
     if search_open {
@@ -4381,10 +4768,7 @@ fn query_result_view(
         let column_header = if page.columns.is_empty() {
             None
         } else {
-            Some(
-                query_result_empty_columns_header(&page.columns, colors)
-                    .into_any_element(),
-            )
+            Some(query_result_empty_columns_header(&page.columns, colors).into_any_element())
         };
         return div()
             .size_full()
@@ -4392,19 +4776,16 @@ fn query_result_view(
             .flex_col()
             .child(column_header.unwrap_or_else(|| div().into_any_element()))
             .child(
-                div()
-                    .flex_1()
-                    .overflow_y_scrollbar()
-                    .child(
-                        div()
-                            .h(px(48.))
-                            .flex()
-                            .items_center()
-                            .px_3()
-                            .text_size(ui_text_size(13.))
-                            .text_color(colors.muted)
-                            .child(tr("app.content.no_rows")),
-                    ),
+                div().flex_1().overflow_y_scrollbar().child(
+                    div()
+                        .h(px(48.))
+                        .flex()
+                        .items_center()
+                        .px_3()
+                        .text_size(ui_text_size(13.))
+                        .text_color(colors.muted)
+                        .child(tr("app.content.no_rows")),
+                ),
             );
     }
 
@@ -4417,24 +4798,16 @@ fn query_result_view(
         .is_some_and(|detail| query_result_cell_detail_exists(result_page, detail))
         || editable_detail_open
     {
-            this.cell_detail_drawer_heights
-                .get(&tab_id)
-                .copied()
-                .map(clamp_cell_detail_drawer_height)
-                .unwrap_or(CELL_DETAIL_DRAWER_DEFAULT_HEIGHT)
+        this.cell_detail_drawer_heights
+            .get(&tab_id)
+            .copied()
+            .map(clamp_cell_detail_drawer_height)
+            .unwrap_or(CELL_DETAIL_DRAWER_DEFAULT_HEIGHT)
     } else {
         0.
     };
     let readonly_panel = readonly_detail.and_then(|detail| {
-        query_result_cell_detail_panel(
-            key,
-            result_page,
-            detail,
-            detail_height,
-            colors,
-            this,
-            cx,
-        )
+        query_result_cell_detail_panel(key, result_page, detail, detail_height, colors, this, cx)
     });
     let table_state = this.query_result_table_state_from_sorted_page(
         key,
@@ -4449,7 +4822,10 @@ fn query_result_view(
     let (search_matches, active_search_match) = {
         let table = table_state.read(cx);
         let delegate = table.delegate();
-        (delegate.search_matches.clone(), delegate.active_search_match)
+        (
+            delegate.search_matches.clone(),
+            delegate.active_search_match,
+        )
     };
     let search_highlight_all = this.data_search_highlight_all_tabs.contains(&tab_id);
     let change_count = result_editor
@@ -4523,13 +4899,11 @@ fn query_result_view(
                 .absolute()
                 .top_0()
                 .right_0()
-                .bottom(px(
-                    detail_height
-                        + change_footer_height
-                        + sql_preview_height
-                        + page_footer_height
-                        + search_height,
-                ))
+                .bottom(px(detail_height
+                    + change_footer_height
+                    + sql_preview_height
+                    + page_footer_height
+                    + search_height))
                 .left_0()
                 .overflow_hidden()
                 .child(component_data_table(&table_state, cx)),
@@ -4547,9 +4921,10 @@ fn query_result_view(
                 )
                 .absolute()
                 .right_0()
-                .bottom(px(
-                    detail_height + change_footer_height + sql_preview_height + page_footer_height,
-                ))
+                .bottom(px(detail_height
+                    + change_footer_height
+                    + sql_preview_height
+                    + page_footer_height))
                 .left_0(),
             )
         })
@@ -4559,7 +4934,11 @@ fn query_result_view(
                     data_change_sql_preview_drawer(tab_id, preview, colors, cx)
                         .absolute()
                         .right_0()
-                        .bottom(px(if detail_height > 0. { detail_height + 30. } else { 30. }))
+                        .bottom(px(if detail_height > 0. {
+                            detail_height + 30.
+                        } else {
+                            30.
+                        }))
                         .left_0()
                         .h(px(160.)),
                 )
@@ -4569,7 +4948,14 @@ fn query_result_view(
             this.child(panel.absolute().right_0().bottom_0().left_0())
         })
         .when_some(cell_detail_drawer, |this, panel| {
-            this.child(panel.absolute().right_0().bottom_0().left_0().h(px(detail_height)))
+            this.child(
+                panel
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .left_0()
+                    .h(px(detail_height)),
+            )
         })
         .when_some(change_count, |this, count| {
             this.child(
@@ -4581,10 +4967,10 @@ fn query_result_view(
                     colors,
                     cx,
                 )
-                    .absolute()
-                    .right_0()
-                    .bottom(px(detail_height))
-                    .left_0(),
+                .absolute()
+                .right_0()
+                .bottom(px(detail_height))
+                .left_0(),
             )
         })
         .when(page_footer_height > 0., |this| {
@@ -4602,7 +4988,9 @@ fn query_result_view(
                 )
                 .absolute()
                 .right_0()
-                .bottom(px(detail_height + change_footer_height + sql_preview_height))
+                .bottom(px(detail_height
+                    + change_footer_height
+                    + sql_preview_height))
                 .left_0(),
             )
         })
@@ -4661,30 +5049,30 @@ fn query_result_page_footer(
                 can_previous,
                 colors,
             )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener({
-                        let sql = sql.clone();
-                        move |this, _, window, cx| {
-                            if can_previous {
-                                this.sync_data_page_input_value(0, page_size, window, cx);
-                                this.start_query_result_page_refresh(
-                                    QueryResultRefreshRequest {
-                                        tab_id: key.tab_id,
-                                        pane_id: key.pane_id,
-                                        result_index,
-                                        page_index,
-                                        sql: sql.clone(),
-                                        offset: 0,
-                                        limit: page_size,
-                                    },
-                                    cx,
-                                );
-                            }
-                            cx.stop_propagation();
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let sql = sql.clone();
+                    move |this, _, window, cx| {
+                        if can_previous {
+                            this.sync_data_page_input_value(0, page_size, window, cx);
+                            this.start_query_result_page_refresh(
+                                QueryResultRefreshRequest {
+                                    tab_id: key.tab_id,
+                                    pane_id: key.pane_id,
+                                    result_index,
+                                    page_index,
+                                    sql: sql.clone(),
+                                    offset: 0,
+                                    limit: page_size,
+                                },
+                                cx,
+                            );
                         }
-                    }),
-                ),
+                        cx.stop_propagation();
+                    }
+                }),
+            ),
         )
         .child(
             query_result_page_button(
@@ -4693,35 +5081,30 @@ fn query_result_page_footer(
                 can_previous,
                 colors,
             )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener({
-                        let sql = sql.clone();
-                        move |this, _, window, cx| {
-                            if can_previous {
-                                this.sync_data_page_input_value(
-                                    previous_offset,
-                                    page_size,
-                                    window,
-                                    cx,
-                                );
-                                this.start_query_result_page_refresh(
-                                    QueryResultRefreshRequest {
-                                        tab_id: key.tab_id,
-                                        pane_id: key.pane_id,
-                                        result_index,
-                                        page_index,
-                                        sql: sql.clone(),
-                                        offset: previous_offset,
-                                        limit: page_size,
-                                    },
-                                    cx,
-                                );
-                            }
-                            cx.stop_propagation();
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let sql = sql.clone();
+                    move |this, _, window, cx| {
+                        if can_previous {
+                            this.sync_data_page_input_value(previous_offset, page_size, window, cx);
+                            this.start_query_result_page_refresh(
+                                QueryResultRefreshRequest {
+                                    tab_id: key.tab_id,
+                                    pane_id: key.pane_id,
+                                    result_index,
+                                    page_index,
+                                    sql: sql.clone(),
+                                    offset: previous_offset,
+                                    limit: page_size,
+                                },
+                                cx,
+                            );
                         }
-                    }),
-                ),
+                        cx.stop_propagation();
+                    }
+                }),
+            ),
         )
         .child(data_editor_page_input(
             page_no, page_input, colors, window, cx,
@@ -4733,30 +5116,30 @@ fn query_result_page_footer(
                 can_next,
                 colors,
             )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener({
-                        let sql = sql.clone();
-                        move |this, _, window, cx| {
-                            if can_next {
-                                this.sync_data_page_input_value(next_offset, page_size, window, cx);
-                                this.start_query_result_page_refresh(
-                                    QueryResultRefreshRequest {
-                                        tab_id: key.tab_id,
-                                        pane_id: key.pane_id,
-                                        result_index,
-                                        page_index,
-                                        sql: sql.clone(),
-                                        offset: next_offset,
-                                        limit: page_size,
-                                    },
-                                    cx,
-                                );
-                            }
-                            cx.stop_propagation();
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let sql = sql.clone();
+                    move |this, _, window, cx| {
+                        if can_next {
+                            this.sync_data_page_input_value(next_offset, page_size, window, cx);
+                            this.start_query_result_page_refresh(
+                                QueryResultRefreshRequest {
+                                    tab_id: key.tab_id,
+                                    pane_id: key.pane_id,
+                                    result_index,
+                                    page_index,
+                                    sql: sql.clone(),
+                                    offset: next_offset,
+                                    limit: page_size,
+                                },
+                                cx,
+                            );
                         }
-                    }),
-                ),
+                        cx.stop_propagation();
+                    }
+                }),
+            ),
         )
         .child(
             query_result_page_button(
@@ -4765,7 +5148,7 @@ fn query_result_page_footer(
                 false,
                 colors,
             )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
         )
 }
 
@@ -4794,7 +5177,11 @@ fn query_result_page_button(
         })
         .when(enabled, |this| this.cursor_pointer())
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .child(app_icon(icon, 15., if enabled { colors.text } else { colors.muted }))
+        .child(app_icon(
+            icon,
+            15.,
+            if enabled { colors.text } else { colors.muted },
+        ))
 }
 
 fn query_result_error_state(
@@ -4808,7 +5195,8 @@ fn query_result_error_state(
     let tab_id = key.tab_id;
     let copy_text = query_result_error_copy_text(summary);
     let summary_for_ai = summary.clone();
-    let ai_busy = this.ai_chat.loading || this.ai_chat.running.is_some()
+    let ai_busy = this.ai_chat.loading
+        || this.ai_chat.running.is_some()
         || this.ai_chat.pending_sql_edit.is_some();
     let (variant, icon_name, accent) = app_message_style(AppMessageKind::Error, cx);
     let alert = Alert::new(
@@ -4896,11 +5284,7 @@ fn query_result_error_state(
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                this.show_message(
-                    tr("app.query.error_copied"),
-                    AppMessageKind::Success,
-                    cx,
-                );
+                this.show_message(tr("app.query.error_copied"), AppMessageKind::Success, cx);
             })),
         )
         .child(
@@ -4933,22 +5317,17 @@ fn query_result_error_state(
 
     div().flex_1().min_h(px(0.)).child(
         div().overflow_y_scrollbar().child(
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .p_6()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(880.))
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(alert)
-                        .child(sql_block)
-                        .child(actions),
-                ),
+            div().w_full().flex().justify_center().p_6().child(
+                div()
+                    .w_full()
+                    .max_w(px(880.))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(alert)
+                    .child(sql_block)
+                    .child(actions),
+            ),
         ),
     )
 }
@@ -5014,13 +5393,13 @@ fn query_result_change_footer(
                 !submitting,
                 colors,
             )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.request_apply_data_changes(tab_id, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.request_apply_data_changes(tab_id, cx);
+                    cx.stop_propagation();
+                }),
+            ),
         )
         .child(
             data_editor_footer_icon_button(
@@ -5029,15 +5408,15 @@ fn query_result_change_footer(
                 !submitting,
                 colors,
             )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.dispatch(AppCommand::DiscardDataChanges(tab_id), cx);
-                        this.data_change_sql_preview_tabs.remove(&tab_id);
-                        this.refresh_active_data_table(tab_id, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.dispatch(AppCommand::DiscardDataChanges(tab_id), cx);
+                    this.data_change_sql_preview_tabs.remove(&tab_id);
+                    this.refresh_active_data_table(tab_id, cx);
+                    cx.stop_propagation();
+                }),
+            ),
         )
         .child(data_editor_change_status(
             tab_id,
@@ -5060,7 +5439,12 @@ fn query_result_cell_detail_panel(
 ) -> Option<Div> {
     let tab_id = key.tab_id;
     let column = page.columns.get(detail.column)?;
-    let value = page.rows.get(detail.row)?.values.get(detail.column)?.clone();
+    let value = page
+        .rows
+        .get(detail.row)?
+        .values
+        .get(detail.column)?
+        .clone();
     let large = value.large_value().cloned();
     // 大字段没有「复制整值」入口：不取标签文本，省掉一次（可能有界的）整串复制。
     let value_text = large.is_none().then(|| cell_value_label(&value));
@@ -5085,9 +5469,9 @@ fn query_result_cell_detail_panel(
         colors.border_soft
     };
     // 大字段窗口先就绪：标题行与正文都按同一份窗口状态渲染。
-    let large_window = large.as_ref().map(|large| {
-        this.ensure_large_value_window(key, detail.row, detail.column, large, cx)
-    });
+    let large_window = large
+        .as_ref()
+        .map(|large| this.ensure_large_value_window(key, detail.row, detail.column, large, cx));
 
     Some(
         div()
@@ -5101,12 +5485,7 @@ fn query_result_cell_detail_panel(
             .flex()
             .flex_col()
             .gap_2()
-            .child(cell_detail_drawer_resize_handle(
-                tab_id,
-                height,
-                colors,
-                cx,
-            ))
+            .child(cell_detail_drawer_resize_handle(tab_id, height, colors, cx))
             .child(
                 div()
                     .h(px(54.))
@@ -5158,15 +5537,15 @@ fn query_result_cell_detail_panel(
                                     tr("app.common.close"),
                                     colors,
                                 )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.query_result_cell_detail.remove(&key);
-                                            this.large_value_windows.remove(&key);
-                                            cx.notify();
-                                            cx.stop_propagation();
-                                        }),
-                                    ),
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.query_result_cell_detail.remove(&key);
+                                        this.large_value_windows.remove(&key);
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }),
+                                ),
                             ),
                     ),
             )
@@ -5209,14 +5588,14 @@ fn query_result_cell_detail_value_header(
                 .items_center()
                 .gap_2()
                 .min_w(px(0.))
-        .child(
-            div()
+                .child(
+                    div()
                         .flex_none()
-                .text_size(ui_text_size(12.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(colors.muted)
-                .child(tr("app.placeholder.value")),
-        )
+                        .text_size(ui_text_size(12.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(colors.muted)
+                        .child(tr("app.placeholder.value")),
+                )
                 .when_some(status, |this, status| this.child(status)),
         )
         .child(if large_window.is_some() {
@@ -5275,14 +5654,12 @@ fn query_result_cell_detail_value_header(
                 .into_any_element()
         } else {
             let copy_text = value_text.unwrap_or_default();
-            cell_detail_icon_button(AppIcon::Copy, tr("app.context.copy"), colors).on_mouse_down(
-            MouseButton::Left,
-            move |_, _, cx| {
+            cell_detail_icon_button(AppIcon::Copy, tr("app.context.copy"), colors)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                cx.stop_propagation();
-            },
-            )
-            .into_any_element()
+                    cx.stop_propagation();
+                })
+                .into_any_element()
         })
 }
 
@@ -5312,18 +5689,17 @@ fn sorted_query_result_page(page: &DataPage, rules: &[DataSortRule]) -> SortedQu
         };
     }
 
-    let mut rows = page
-        .rows
-        .iter()
-        .cloned()
-        .enumerate()
-        .collect::<Vec<_>>();
+    let mut rows = page.rows.iter().cloned().enumerate().collect::<Vec<_>>();
     rows.sort_by(|(_, left), (_, right)| {
         for (index, ascending) in &active {
             let ordering =
                 compare_query_result_cells(left.values.get(*index), right.values.get(*index));
             if ordering != std::cmp::Ordering::Equal {
-                return if *ascending { ordering } else { ordering.reverse() };
+                return if *ascending {
+                    ordering
+                } else {
+                    ordering.reverse()
+                };
             }
         }
         std::cmp::Ordering::Equal
@@ -5710,7 +6086,10 @@ fn query_summary_type_cell(
                 .text_ellipsis()
                 .text_size(ui_text_size(12.))
                 .text_color(colors.text)
-                .tooltip(query_summary_full_text_tooltip(summary.message.clone(), false))
+                .tooltip(query_summary_full_text_tooltip(
+                    summary.message.clone(),
+                    false,
+                ))
                 .child(localize_backend_error_text(&summary.message)),
         )
         .when(!summary.success, |this| {
@@ -5897,7 +6276,9 @@ fn redis_key_mode_segment(
         .justify_center()
         .cursor_pointer()
         .when(active, |this| this.bg(accent))
-        .when(!active, |this| this.hover(move |style| style.bg(colors.hover)))
+        .when(!active, |this| {
+            this.hover(move |style| style.bg(colors.hover))
+        })
         .child(app_icon(
             icon,
             14.,
@@ -5939,15 +6320,17 @@ fn redis_key_search_bar(
             )
         })
         .child(div().flex_1().min_w(px(0.)))
-        .child(redis_refresh_key_list_button(refreshing, colors).when(!refreshing, |this| {
-            this.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.request_data_editor_refresh(tab_id, cx);
-                    cx.stop_propagation();
-                }),
-            )
-        }))
+        .child(
+            redis_refresh_key_list_button(refreshing, colors).when(!refreshing, |this| {
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.request_data_editor_refresh(tab_id, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+            }),
+        )
         .child(redis_add_key_button(colors).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
@@ -5960,18 +6343,14 @@ fn redis_key_search_bar(
 fn redis_search_type_select_box(
     select: Entity<SelectState<SearchableVec<RedisTypeFilterOption>>>,
 ) -> Div {
-    div()
-        .h(px(34.))
-        .w(px(142.))
-        .flex_none()
-        .child(
-            Select::new(&select)
-                .small()
-                .title_prefix(tr("app.content.type_prefix"))
-                .w_full()
-                .h_full()
-                .menu_width(px(132.)),
-        )
+    div().h(px(34.)).w(px(142.)).flex_none().child(
+        Select::new(&select)
+            .small()
+            .title_prefix(tr("app.content.type_prefix"))
+            .w_full()
+            .h_full()
+            .menu_width(px(132.)),
+    )
 }
 
 fn redis_search_input_frame(
@@ -6008,24 +6387,24 @@ fn redis_search_input_frame(
                 .text_size(ui_text_size(13.)),
         )
         .when(has_text, |this| {
-            this.child(redis_search_icon_button(
-                AppIcon::Close,
-                tr("app.history.clear"),
-                colors,
-            ).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.clear_redis_search(tab_id, window, cx);
-                    cx.stop_propagation();
-                }),
-            ))
+            this.child(
+                redis_search_icon_button(AppIcon::Close, tr("app.history.clear"), colors)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.clear_redis_search(tab_id, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
         })
         .child(
             redis_search_icon_button(
                 AppIcon::ArrowUpDown,
                 tr("app.content.search_history"),
                 colors,
-            ).on_mouse_down(
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     this.toggle_redis_key_search_history(tab_id, cx);
@@ -6033,17 +6412,16 @@ fn redis_search_input_frame(
                 }),
             ),
         )
-        .child(redis_search_icon_button(
-            AppIcon::Search,
-            tr("app.placeholder.search"),
-            colors,
-        ).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.apply_redis_search(tab_id, cx);
-                cx.stop_propagation();
-            }),
-        ))
+        .child(
+            redis_search_icon_button(AppIcon::Search, tr("app.placeholder.search"), colors)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.apply_redis_search(tab_id, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+        )
 }
 
 fn redis_refresh_key_list_button(refreshing: bool, colors: UiColors) -> Stateful<Div> {
@@ -6062,13 +6440,15 @@ fn redis_refresh_key_list_button(refreshing: bool, colors: UiColors) -> Stateful
         .when(!refreshing, |this| {
             this.cursor_pointer()
                 .hover(move |style| style.bg(colors.hover))
-                .tooltip(|window, cx| {
-                    Tooltip::new(tr("app.common.refresh")).build(window, cx)
-                })
+                .tooltip(|window, cx| Tooltip::new(tr("app.common.refresh")).build(window, cx))
         })
         .text_size(ui_text_size(13.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(if refreshing { colors.muted } else { colors.text })
+        .text_color(if refreshing {
+            colors.muted
+        } else {
+            colors.text
+        })
         .child(if refreshing {
             loading_spinner_with_color(14., colors.muted).into_any_element()
         } else {
@@ -6095,9 +6475,7 @@ fn redis_add_key_button(colors: UiColors) -> Stateful<Div> {
         .text_size(ui_text_size(13.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(colors.text)
-        .tooltip(|window, cx| {
-            Tooltip::new(tr("app.content.new_key")).build(window, cx)
-        })
+        .tooltip(|window, cx| Tooltip::new(tr("app.content.new_key")).build(window, cx))
         .child(app_icon(AppIcon::Plus, 14., rgb(0x1687ff)))
         .child(tr("app.content.new_key"))
 }
@@ -6154,7 +6532,9 @@ fn redis_key_search_history_overlay(
                 .h(px(34.))
                 .w(gpui::DefiniteLength::Fraction(0.5))
                 .min_w(px(360.))
-                .child(redis_key_search_history_dropdown(tab_id, history, colors, cx)),
+                .child(redis_key_search_history_dropdown(
+                    tab_id, history, colors, cx,
+                )),
         )
 }
 
@@ -6347,70 +6727,72 @@ fn data_editor_toolbar(
                 .flex()
                 .items_center()
                 .gap_2()
-                .when(show_table_tools, |this| this.child(
-                    div()
-                        .debug_selector(|| "data-filter-sort-toggle".into())
-                        .h(px(28.))
-                        .px_3()
-                        .rounded(colors.radius_lg)
-                        .border_1()
-                        .border_color(if filter_open {
-                            rgb(0x7db4ff)
-                        } else {
-                            colors.border
-                        })
-                        .bg(if filter_open {
-                            if colors.is_dark {
-                                rgb(0x16345f)
+                .when(show_table_tools, |this| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "data-filter-sort-toggle".into())
+                            .h(px(28.))
+                            .px_3()
+                            .rounded(colors.radius_lg)
+                            .border_1()
+                            .border_color(if filter_open {
+                                rgb(0x7db4ff)
                             } else {
-                                rgb(0xe8f2ff)
-                            }
-                        } else {
-                            colors.panel_alt
-                        })
-                        .text_size(ui_text_size(13.))
-                        .text_color(if filter_open {
-                            rgb(0x1677ff)
-                        } else {
-                            colors.text
-                        })
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .hover(move |style| style.bg(colors.hover))
-                        .child(app_icon(
-                            AppIcon::Filter,
-                            15.,
-                            if filter_open {
+                                colors.border
+                            })
+                            .bg(if filter_open {
+                                if colors.is_dark {
+                                    rgb(0x16345f)
+                                } else {
+                                    rgb(0xe8f2ff)
+                                }
+                            } else {
+                                colors.panel_alt
+                            })
+                            .text_size(ui_text_size(13.))
+                            .text_color(if filter_open {
                                 rgb(0x1677ff)
                             } else {
                                 colors.text
-                            },
-                        ))
-                        .child(tr("app.data.toolbar.filter_sort"))
-                        .child(app_icon(
-                            if filter_open {
-                                AppIcon::ChevronUp
-                            } else {
-                                AppIcon::ChevronDown
-                            },
-                            13.,
-                            if filter_open {
-                                rgb(0x1677ff)
-                            } else {
-                                colors.muted
-                            },
-                        ))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.toggle_data_filter_panel(tab_id, window, cx);
-                                cx.stop_propagation();
-                            }),
-                        ),
-                ))
+                            })
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .hover(move |style| style.bg(colors.hover))
+                            .child(app_icon(
+                                AppIcon::Filter,
+                                15.,
+                                if filter_open {
+                                    rgb(0x1677ff)
+                                } else {
+                                    colors.text
+                                },
+                            ))
+                            .child(tr("app.data.toolbar.filter_sort"))
+                            .child(app_icon(
+                                if filter_open {
+                                    AppIcon::ChevronUp
+                                } else {
+                                    AppIcon::ChevronDown
+                                },
+                                13.,
+                                if filter_open {
+                                    rgb(0x1677ff)
+                                } else {
+                                    colors.muted
+                                },
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.toggle_data_filter_panel(tab_id, window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+                })
                 .when(filter_open, |this| {
                     this.child(data_filter_toolbar_mode_switch(
                         tab_id,
@@ -6420,42 +6802,58 @@ fn data_editor_toolbar(
                         cx,
                     ))
                 })
-                .when(show_table_tools, |this| this.child(
-                    data_editor_action_state(tr("app.data.toolbar.search"), search_open, colors).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.toggle_data_search_panel(tab_id, window, cx);
-                            cx.stop_propagation();
-                        }),
-                    ),
-                ))
-                .when(show_table_tools, |this| this.child(data_editor_action(tr("app.data.toolbar.analyze"), colors)))
-                .when(show_table_tools, |this| this.child(
-                    data_editor_action(tr("app.data.toolbar.import"), colors).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.open_table_import_wizard_for_tab(tab_id, window, cx);
-                            cx.stop_propagation();
-                        }),
-                    ),
-                ))
-                .when(show_table_tools, |this| this.child(data_editor_action(tr("app.data.toolbar.export"), colors).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_table_data_export(tab_id, cx);
-                        cx.stop_propagation();
-                    }),
-                )))
-                .when(show_table_tools, |this| this.child(
-                    data_editor_action(tr("app.data.toolbar.generate"), colors)
+                .when(show_table_tools, |this| {
+                    this.child(
+                        data_editor_action_state(
+                            tr("app.data.toolbar.search"),
+                            search_open,
+                            colors,
+                        )
                         .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.toggle_data_search_panel(tab_id, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    )
+                })
+                .when(show_table_tools, |this| {
+                    this.child(data_editor_action(tr("app.data.toolbar.analyze"), colors))
+                })
+                .when(show_table_tools, |this| {
+                    this.child(
+                        data_editor_action(tr("app.data.toolbar.import"), colors).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.open_table_import_wizard_for_tab(tab_id, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    )
+                })
+                .when(show_table_tools, |this| {
+                    this.child(
+                        data_editor_action(tr("app.data.toolbar.export"), colors).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_table_data_export(tab_id, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    )
+                })
+                .when(show_table_tools, |this| {
+                    this.child(
+                        data_editor_action(tr("app.data.toolbar.generate"), colors).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
                                 this.open_data_generation_wizard_for_tab(tab_id, window, cx);
                                 cx.stop_propagation();
                             }),
                         ),
-                )),
+                    )
+                }),
         )
         .child(
             div()
@@ -6476,32 +6874,41 @@ fn data_editor_toolbar(
                                 tr("app.data.field_count_filtered")
                                     .replace("%{visible}", &visible.to_string())
                                     .replace("%{total}", &total.to_string())
-                        }),
+                            }),
                     )
                 })
-                .when(show_table_tools, |this| this.child(
-                    data_editor_action(tr("app.data.toolbar.field_filter"), colors)
-                        .when(field_filter_open, |this| {
-                            this.border_color(rgb(0x7db4ff)).bg(if colors.is_dark {
-                                rgb(0x16345f)
-                            } else {
-                                rgb(0xe8f2ff)
-                            })
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.toggle_field_filter_popover(tab_id, cx);
-                                cx.stop_propagation();
-                            }),
-                        ),
-                ))
-                .when(show_table_tools, |this| this.when_some(view_mode, |this, mode| {
-                    this.child(data_editor_view_switch(tab_id, mode, colors, cx))
-                }))
-                .when(show_table_tools, |this| this.when_some(relations_open, |this, active| {
+                .when(show_table_tools, |this| {
                     this.child(
-                        data_editor_action_state(tr("app.data.toolbar.relations"), active, colors)
+                        data_editor_action(tr("app.data.toolbar.field_filter"), colors)
+                            .when(field_filter_open, |this| {
+                                this.border_color(rgb(0x7db4ff)).bg(if colors.is_dark {
+                                    rgb(0x16345f)
+                                } else {
+                                    rgb(0xe8f2ff)
+                                })
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.toggle_field_filter_popover(tab_id, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+                })
+                .when(show_table_tools, |this| {
+                    this.when_some(view_mode, |this, mode| {
+                        this.child(data_editor_view_switch(tab_id, mode, colors, cx))
+                    })
+                })
+                .when(show_table_tools, |this| {
+                    this.when_some(relations_open, |this, active| {
+                        this.child(
+                            data_editor_action_state(
+                                tr("app.data.toolbar.relations"),
+                                active,
+                                colors,
+                            )
                             .id(("relations-toggle", tab_id.0))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -6510,27 +6917,34 @@ fn data_editor_toolbar(
                                     cx.stop_propagation();
                                 }),
                             ),
-                    )
-                }))
-                .when(show_table_tools, |this| this.when_some(table_info_open, |this, active| {
-                    this.child(
-                        data_editor_action_state(tr("app.data.toolbar.table_info"), active, colors)
+                        )
+                    })
+                })
+                .when(show_table_tools, |this| {
+                    this.when_some(table_info_open, |this, active| {
+                        this.child(
+                            data_editor_action_state(
+                                tr("app.data.toolbar.table_info"),
+                                active,
+                                colors,
+                            )
                             .id(("table-info-toggle", tab_id.0))
                             .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.dispatch(
-                                    AppCommand::ToggleTableInfo {
-                                        tab_id,
-                                        tab: TableInfoTab::Columns,
-                                    },
-                                    cx,
-                                );
-                                cx.stop_propagation();
-                            }),
-                        ),
-                    )
-                })),
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.dispatch(
+                                        AppCommand::ToggleTableInfo {
+                                            tab_id,
+                                            tab: TableInfoTab::Columns,
+                                        },
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        )
+                    })
+                }),
         )
 }
 
@@ -6554,11 +6968,7 @@ fn data_editor_action(label: impl Into<SharedString>, colors: UiColors) -> Div {
         .child(label)
 }
 
-fn data_editor_action_state(
-    label: impl Into<SharedString>,
-    active: bool,
-    colors: UiColors,
-) -> Div {
+fn data_editor_action_state(label: impl Into<SharedString>, active: bool, colors: UiColors) -> Div {
     data_editor_action(label, colors).when(active, |this| {
         this.border_color(rgb(0x7db4ff)).bg(if colors.is_dark {
             rgb(0x16345f)
@@ -6624,7 +7034,11 @@ fn data_editor_view_switch_item(
             gpui::FontWeight::NORMAL
         })
         .text_color(if active { colors.text } else { colors.muted })
-        .bg(if active { colors.panel_bg } else { colors.panel_alt })
+        .bg(if active {
+            colors.panel_bg
+        } else {
+            colors.panel_alt
+        })
         .cursor_pointer()
         .hover(move |style| style.bg(colors.hover))
         .child(label)

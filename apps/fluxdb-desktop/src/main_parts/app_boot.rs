@@ -58,6 +58,7 @@ fn main() {
             register_sql_highlighter();
             register_mysql_ddl_highlighter();
             register_json_highlighter();
+            register_xml_highlighter();
 
             let bounds = startup_window_bounds(cx);
             let storage = storage.clone();
@@ -81,6 +82,7 @@ fn main() {
             let _ = controller.dispatch(AppCommand::SaveSettings(saved_settings));
             apply_registered_theme(&controller.state().settings, theme_mode, cx);
             apply_component_theme_colors(theme_mode, cx);
+            watch_json_highlight_theme(cx);
             watch_themes(
                 controller.state().settings.clone(),
                 theme_mode,
@@ -121,6 +123,34 @@ fn main() {
                     install_close_quit_confirm(window, cx);
                     let view =
                         cx.new(|cx| navicat_main_new(window, cx, controller, storage, theme_mode));
+                    // 调试入口：首帧后聚焦请求体并打开查找/替换面板（仅 debug 构建，用于截图验证）。
+                    if cfg!(debug_assertions)
+                        && let Ok(mode) = std::env::var("FLUXDB_DEBUG_BODY_SEARCH")
+                    {
+                        let replace = mode == "replace";
+                        let view = view.clone();
+                        window.defer(cx, move |window, cx| {
+                            view.update(cx, |this, cx| {
+                                if let Some(tab_id) = this.controller.state().active_tab
+                                    && let Some(editor) =
+                                        this.http_body_inputs.get(&tab_id).cloned()
+                                {
+                                    editor.update(cx, |editor, cx| editor.focus(window, cx));
+                                    if replace {
+                                        window.dispatch_action(
+                                            Box::new(gpui_component::input::Replace),
+                                            cx,
+                                        );
+                                    } else {
+                                        window.dispatch_action(
+                                            Box::new(gpui_component::input::Search),
+                                            cx,
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                    }
                     // Tab 拦截已迁移到通用 Editor 的键绑定体系，不再需要全局拦截。
                     // 首帧后异步恢复查询/工作台历史与保存的查询（不阻塞建窗；
                     // saved_queries 经内部 notify 补显，详见 load_persisted_history_in_background）。
@@ -133,9 +163,192 @@ fn main() {
                             let _ = this.controller.dispatch(AppCommand::OpenSettings);
                             cx.notify();
                         }
+                        // 调试入口：直接打开一个 API 请求标签，避免截图验证依赖系统点击权限。
+                        if cfg!(debug_assertions) && std::env::var("FLUXDB_DEBUG_OPEN_HTTP").is_ok()
+                        {
+                            let _ = this.controller.dispatch(AppCommand::OpenHttpRequest);
+                            cx.notify();
+                        }
+                        // 调试入口：直接切到请求头分区（`bulk` 为批量编辑），仅用于截图验证。
+                        if cfg!(debug_assertions)
+                            && let Ok(section) = std::env::var("FLUXDB_DEBUG_OPEN_HEADERS")
+                            && let Some(tab_id) = this.controller.state().active_tab
+                        {
+                            let section = if section == "bulk" {
+                                HttpRequestSection::Raw
+                            } else {
+                                HttpRequestSection::Headers
+                            };
+                            this.http_request_section.insert(tab_id, section);
+                            cx.notify();
+                        }
+                        // 调试入口：直接切到请求体并选中类型（仅 debug 构建，用于截图验证）。
+                        if cfg!(debug_assertions)
+                            && let Ok(kind) = std::env::var("FLUXDB_DEBUG_OPEN_BODY")
+                            && let Some(tab_id) = this.controller.state().active_tab
+                        {
+                            this.http_request_section
+                                .insert(tab_id, HttpRequestSection::Body);
+                            this.http_body_kinds
+                                .insert(tab_id, HttpBodyKind::parse(&kind));
+                            // 可选：指定 raw 正文语言（json/xml/html/text/javascript）。
+                            if let Ok(language) = std::env::var("FLUXDB_DEBUG_BODY_LANGUAGE") {
+                                this.http_body_languages
+                                    .insert(tab_id, HttpRawLanguage::parse(&language));
+                            }
+                            // 可选：给编辑器塞一段正文，截图时验证语法高亮。
+                            if let Ok(text) = std::env::var("FLUXDB_DEBUG_BODY_TEXT")
+                                && let Some(request) = this
+                                    .controller
+                                    .state()
+                                    .tabs
+                                    .iter()
+                                    .find(|tab| tab.id == tab_id)
+                                    .and_then(|tab| match &tab.kind {
+                                        TabKind::HttpRequest(request) => Some(request.clone()),
+                                        _ => None,
+                                    })
+                            {
+                                let event =
+                                    this.controller.dispatch(AppCommand::UpdateHttpRequest {
+                                        tab_id,
+                                        method: request.method,
+                                        url: request.url.clone(),
+                                        headers: request.headers.clone(),
+                                        body: text,
+                                    });
+                                this.apply_app_event(&event, cx);
+                            }
+                            cx.notify();
+                        }
+                        // 调试入口：切到鉴权分区（仅截图验证）。
+                        if cfg!(debug_assertions)
+                            && std::env::var("FLUXDB_DEBUG_OPEN_AUTH").is_ok()
+                            && let Some(tab_id) = this.controller.state().active_tab
+                        {
+                            this.http_request_section
+                                .insert(tab_id, HttpRequestSection::Auth);
+                            if let Ok(kind) = std::env::var("FLUXDB_DEBUG_AUTH_KIND") {
+                                this.http_auth_kind
+                                    .insert(tab_id, HttpAuthKind::from_str(&kind));
+                            }
+                            cx.notify();
+                        }
+                        // 调试入口：切到脚本分区，可按脚本名预选前置脚本（仅截图验证）。
+                        if cfg!(debug_assertions)
+                            && std::env::var("FLUXDB_DEBUG_OPEN_SCRIPTS").is_ok()
+                            && let Some(tab_id) = this.controller.state().active_tab
+                        {
+                            this.http_request_section
+                                .insert(tab_id, HttpRequestSection::Scripts);
+                            // 调试入口：内存里塞几条脚本，便于截图选中态（不落库）。
+                            if let Ok(seed) = std::env::var("FLUXDB_DEBUG_SCRIPT_SEED") {
+                                for (index, entry) in seed.lines().enumerate() {
+                                    let (name, source) =
+                                        entry.split_once('|').unwrap_or((entry, ""));
+                                    if !this.http_scripts.iter().any(|script| script.name == name) {
+                                        this.http_scripts.push(fluxdb_core::SavedHttpScript {
+                                            id: format!("debug-script-{index}"),
+                                            name: name.to_string(),
+                                            source: source.to_string(),
+                                        });
+                                    }
+                                }
+                            }
+                            if let Ok(names) = std::env::var("FLUXDB_DEBUG_SCRIPT_SELECT") {
+                                let desired: Vec<&str> = names
+                                    .split(',')
+                                    .map(str::trim)
+                                    .filter(|n| !n.is_empty())
+                                    .collect();
+                                let selected: Vec<_> = this
+                                    .http_scripts
+                                    .iter()
+                                    .filter(|script| desired.contains(&script.name.as_str()))
+                                    .map(|script| fluxdb_core::HttpScriptSelection {
+                                        script_id: script.id.clone(),
+                                        enabled: true,
+                                    })
+                                    .collect();
+                                this.http_pre_script_selections.insert(tab_id, selected);
+                            }
+                            if std::env::var("FLUXDB_DEBUG_SCRIPT_COLLAPSE").is_ok() {
+                                this.http_script_section_collapsed.insert((tab_id, false));
+                            }
+                            if std::env::var("FLUXDB_DEBUG_SCRIPT_EXPAND").is_ok() {
+                                let ids: Vec<String> = this
+                                    .http_pre_script_selections
+                                    .get(&tab_id)
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|selection| selection.script_id.clone())
+                                    .collect();
+                                for id in ids {
+                                    this.http_script_row_expanded.insert((tab_id, false, id));
+                                }
+                            }
+                            cx.notify();
+                        }
+                        // 调试入口：直接切到 Params 并显示一行（仅 debug 构建，用于截图验证）。
+                        if cfg!(debug_assertions)
+                            && std::env::var("FLUXDB_DEBUG_OPEN_PARAMS").is_ok()
+                            && let Some(tab_id) = this.controller.state().active_tab
+                        {
+                            this.http_request_section
+                                .insert(tab_id, HttpRequestSection::Params);
+                            let count = this.http_param_row_counts.entry(tab_id).or_insert(0);
+                            if *count == 0 {
+                                *count = 1;
+                            }
+                        }
+                        // 调试入口：直接展开参数批量编辑弹框（仅 debug 构建，用于截图验证）。
+                        if cfg!(debug_assertions)
+                            && std::env::var("FLUXDB_DEBUG_OPEN_BULK_MODAL").is_ok()
+                            && let Some(tab_id) = this.controller.state().active_tab
+                        {
+                            this.http_param_bulk_open(tab_id, window, cx);
+                            // 可选：直接切到指定模式，截图验证占位提示。
+                            if let Ok(mode) = std::env::var("FLUXDB_DEBUG_BULK_MODE") {
+                                let mode = match mode.as_str() {
+                                    "colon" => HttpParamBulkMode::Colon,
+                                    "equals" => HttpParamBulkMode::Equals,
+                                    _ => HttpParamBulkMode::Comma,
+                                };
+                                this.http_param_bulk_switch_mode(mode, window, cx);
+                            }
+                        }
                         // 调试入口：直接打开模型编辑弹框（仅 debug 构建）。
                         if debug_ai_model_dialog_requested() {
                             let _ = this.controller.dispatch(AppCommand::OpenSettings);
+                        }
+                        // 调试入口：直接打开环境管理弹框（仅 debug 构建，用于截图验证）。
+                        // 值可为 `global-params`，直接定位到对应分组。
+                        if cfg!(debug_assertions)
+                            && let Ok(section) = std::env::var("FLUXDB_DEBUG_OPEN_ENV_MANAGER")
+                        {
+                            this.http_env_manager_open_modal(window, cx);
+                            this.http_env_sidebar = match section.as_str() {
+                                "global-params" => HttpEnvSidebarSection::GlobalParams,
+                                _ => HttpEnvSidebarSection::Environments,
+                            };
+                            if section == "global-params" {
+                                this.http_global_param_add(window, cx);
+                            }
+                        }
+                        // 调试入口：直接打开脚本库弹框（仅 debug 构建，用于截图验证）。
+                        if cfg!(debug_assertions)
+                            && std::env::var("FLUXDB_DEBUG_OPEN_SCRIPT_LIBRARY").is_ok()
+                        {
+                            this.http_script_library_open_modal(window, cx);
+                            if let Ok(source) = std::env::var("FLUXDB_DEBUG_SCRIPT_LIBRARY_TEXT") {
+                                if let Ok(name) = std::env::var("FLUXDB_DEBUG_SCRIPT_LIBRARY_NAME")
+                                {
+                                    this.http_script_name_input
+                                        .update(cx, |input, cx| input.set_value(name, window, cx));
+                                }
+                                this.http_script_source_input
+                                    .update(cx, |input, cx| input.set_value(source, window, cx));
+                            }
                         }
                     });
                     cx.new(|cx| Root::new(view, window, cx))
@@ -244,6 +457,41 @@ fn navicat_main_new(
     theme_mode: ThemeMode,
 ) -> NavicatMain {
     let auto_check_updates = controller.state().settings.auto_check_updates;
+    // 活动环境从已保存设置恢复：重启后不用重选。只存 id，不携带变量值。
+    let restored_http_environment = controller
+        .state()
+        .settings
+        .http_active_environment_id
+        .clone();
+    // 已保存请求整条加密落 SQLite；明文只在内存中使用。
+    let mut restored_http_saved_requests =
+        storage.load_http_saved_requests().unwrap_or_else(|error| {
+            tracing::warn!(error = %error, "已保存 API 请求读取失败，按空列表启动");
+            Vec::new()
+        });
+    // 旧数据只有集合路径：启动时迁移成文件夹实体与 folder_id/排序，之后只认文件夹。
+    let legacy_collections = controller.state().settings.http_collections.clone();
+    let restored_http_folders = restore_http_folders(
+        &storage,
+        &mut restored_http_saved_requests,
+        &legacy_collections,
+    );
+    let restored_http_scripts = storage.load_http_scripts().unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "HTTP 脚本库读取失败，按空列表启动");
+        Vec::new()
+    });
+    let restored_http_history = storage.load_http_history().unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "HTTP 请求历史读取失败，按空列表启动");
+        Vec::new()
+    });
+    let restored_http_cookies = storage.load_http_cookies().unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "HTTP Cookie 读取失败，按空列表启动");
+        Vec::new()
+    });
+    let restored_http_global_params = storage.load_http_global_params().unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "HTTP 全局参数读取失败，按空列表启动");
+        Vec::new()
+    });
     let user_theme_names = custom_theme_names(&storage.root_dir().join(USER_THEMES_DIR));
     let task_history = storage.load_task_history().unwrap_or_else(|error| {
         tracing::warn!(error = %error, "任务中心历史读取失败，按空历史启动");
@@ -251,6 +499,44 @@ fn navicat_main_new(
     });
     let rename_group_input =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.group_name")));
+    let http_saved_rename_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.http.rename_placeholder")));
+    let http_title_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .submit_on_enter(true)
+            .placeholder(tr("app.http.rename_placeholder"))
+    });
+    let http_title_input_subscription =
+        cx.subscribe(&http_title_input, |this: &mut NavicatMain, _, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_http_title_rename(cx);
+            } else if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+    let http_collection_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .submit_on_enter(true)
+            .placeholder(tr("app.http.collection_placeholder"))
+    });
+    let http_collection_input_subscription =
+        cx.subscribe(&http_collection_input, |this: &mut NavicatMain, _, event, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => this.commit_http_collection(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }
+        });
+    let http_sidebar_filter =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.http.filter_placeholder")));
+    let http_sidebar_filter_subscription = cx.subscribe(
+        &http_sidebar_filter,
+        |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        },
+    );
     let ai_session_filter_input =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search_session")));
     let ai_session_filter_subscription = cx.subscribe(
@@ -269,6 +555,57 @@ fn navicat_main_new(
         |this: &mut NavicatMain, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.ai_audit_filter_text = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        },
+    );
+    // ---- HTTP 环境编辑器：名称 / 前置 URL ----
+    // 变量表格行的输入框按环境懒创建，见 `http_env_load`。
+    let http_env_name_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.http.env.name_placeholder")));
+    let http_env_base_input = cx
+        .new(|cx| InputState::new(window, cx).placeholder(tr("app.http.env.base_url_placeholder")));
+    let http_script_name_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.http.script_library_name_placeholder"))
+    });
+    let http_script_source_input = cx.new(|cx| {
+        EditorState::new(window, cx)
+            .language("javascript")
+            .searchable(false)
+            .placeholder(tr("app.http.script_library_source_placeholder"))
+    });
+    let http_env_name_subscription = cx.subscribe(
+        &http_env_name_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().to_string();
+                if let Some(id) = this.http_env_selected.clone()
+                    && let Some(env) = this
+                        .settings_editor_draft
+                        .http_environments
+                        .iter_mut()
+                        .find(|env| env.id == id)
+                {
+                    env.name = value;
+                }
+                cx.notify();
+            }
+        },
+    );
+    let http_env_base_subscription = cx.subscribe(
+        &http_env_base_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().trim().to_string();
+                if let Some(id) = this.http_env_selected.clone()
+                    && let Some(env) = this
+                        .settings_editor_draft
+                        .http_environments
+                        .iter_mut()
+                        .find(|env| env.id == id)
+                {
+                    env.base_url = value;
+                }
                 cx.notify();
             }
         },
@@ -557,8 +894,7 @@ fn navicat_main_new(
             .default_value(initial_mcp_port.to_string())
             .placeholder(tr("app.ai.mcp.port_placeholder"))
             .validate(|value, _| {
-                value.trim().is_empty()
-                    || value.trim().parse::<u16>().is_ok_and(|port| port > 0)
+                value.trim().is_empty() || value.trim().parse::<u16>().is_ok_and(|port| port > 0)
             })
     });
     let field_filter_search_input =
@@ -1049,12 +1385,10 @@ fn navicat_main_new(
     let query_history_quick_search_input = cx.new(|cx| {
         InputState::new(window, cx).placeholder(tr("app.placeholder.search_executed_sql"))
     });
-    let quick_open_table_input = cx.new(|cx| {
-        InputState::new(window, cx).placeholder(tr("app.placeholder.search_table"))
-    });
-    let command_palette_input = cx.new(|cx| {
-        InputState::new(window, cx).placeholder(tr("app.command_palette.placeholder"))
-    });
+    let quick_open_table_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search_table")));
+    let command_palette_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.command_palette.placeholder")));
     let redis_history_search_input = cx.new(|cx| {
         InputState::new(window, cx).placeholder(tr("app.placeholder.search_command_scope"))
     });
@@ -1250,76 +1584,61 @@ fn navicat_main_new(
     let sqlserver_security_default_select = cx.new(|cx| {
         SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
     });
-                        let sqlserver_security_permission_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.placeholder.permission_name"))
-                        });
-                        let sqlserver_security_permission_target_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.placeholder.permission_target"))
-                        });
-                        // Oracle 用户与权限：新建账号草稿字段。
-                        let oracle_security_name_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.name_placeholder"))
-                        });
-                        let oracle_security_password_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.placeholder.password"))
-                                .masked(true)
-                        });
-                        let oracle_security_confirm_password_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.placeholder.confirm_password"))
-                                .masked(true)
-                        });
-                        // 改密码独立于新建草稿，避免同步把正在输入的口令清掉。
-                        let oracle_security_new_password_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.new_password_placeholder"))
-                                .masked(true)
-                        });
-                        let oracle_security_new_password_confirm_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.placeholder.confirm_password"))
-                                .masked(true)
-                        });
-                        let oracle_security_default_ts_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.tablespace_placeholder"))
-                        });
-                        let oracle_security_temp_ts_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.tablespace_placeholder"))
-                        });
-                        let oracle_security_profile_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.profile_placeholder"))
-                        });
-                        let oracle_security_quota_ts_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.tablespace_placeholder"))
-                        });
-                        let oracle_security_quota_bytes_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.quota_placeholder"))
-                        });
-                        let oracle_security_grant_name_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.grant_name_placeholder"))
-                        });
-                        let oracle_security_grant_owner_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.grant_owner_placeholder"))
-                        });
-                        let oracle_security_grant_object_input = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(tr("app.oracle_security.grant_object_placeholder"))
-                        });
-                        let user_admin_max_queries_input =
-                            cx.new(|cx| InputState::new(window, cx).placeholder("0"));
-                        let user_admin_max_updates_input =
-                            cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+    let sqlserver_security_permission_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.permission_name")));
+    let sqlserver_security_permission_target_input = cx
+        .new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.permission_target")));
+    // Oracle 用户与权限：新建账号草稿字段。
+    let oracle_security_name_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.name_placeholder"))
+    });
+    let oracle_security_password_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(tr("app.placeholder.password"))
+            .masked(true)
+    });
+    let oracle_security_confirm_password_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(tr("app.placeholder.confirm_password"))
+            .masked(true)
+    });
+    // 改密码独立于新建草稿，避免同步把正在输入的口令清掉。
+    let oracle_security_new_password_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(tr("app.oracle_security.new_password_placeholder"))
+            .masked(true)
+    });
+    let oracle_security_new_password_confirm_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(tr("app.placeholder.confirm_password"))
+            .masked(true)
+    });
+    let oracle_security_default_ts_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.tablespace_placeholder"))
+    });
+    let oracle_security_temp_ts_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.tablespace_placeholder"))
+    });
+    let oracle_security_profile_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.profile_placeholder"))
+    });
+    let oracle_security_quota_ts_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.tablespace_placeholder"))
+    });
+    let oracle_security_quota_bytes_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.quota_placeholder"))
+    });
+    let oracle_security_grant_name_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.grant_name_placeholder"))
+    });
+    let oracle_security_grant_owner_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.grant_owner_placeholder"))
+    });
+    let oracle_security_grant_object_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.oracle_security.grant_object_placeholder"))
+    });
+    let user_admin_max_queries_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+    let user_admin_max_updates_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
     let user_admin_max_connections_input =
         cx.new(|cx| InputState::new(window, cx).placeholder("0"));
     let user_admin_max_user_connections_input =
@@ -2322,121 +2641,154 @@ fn navicat_main_new(
             }
         },
     );
-                        // Oracle 输入订阅：口令只进草稿，不回显到任何快照。
-                        let oracle_security_name_subscription = cx.subscribe(
-                            &oracle_security_name_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_create_field_changed(
-                                    input, event, fluxdb_app::OracleCreateDraftField::Name, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_password_subscription = cx.subscribe(
-                            &oracle_security_password_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_create_field_changed(
-                                    input, event, fluxdb_app::OracleCreateDraftField::Password, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_confirm_password_subscription = cx.subscribe(
-                            &oracle_security_confirm_password_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_create_field_changed(
-                                    input, event, fluxdb_app::OracleCreateDraftField::ConfirmPassword, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_default_ts_subscription = cx.subscribe(
-                            &oracle_security_default_ts_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_create_field_changed(
-                                    input, event, fluxdb_app::OracleCreateDraftField::DefaultTablespace, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_temp_ts_subscription = cx.subscribe(
-                            &oracle_security_temp_ts_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_create_field_changed(
-                                    input, event, fluxdb_app::OracleCreateDraftField::TemporaryTablespace, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_profile_subscription = cx.subscribe(
-                            &oracle_security_profile_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_create_field_changed(
-                                    input, event, fluxdb_app::OracleCreateDraftField::Profile, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_quota_ts_subscription = cx.subscribe(
-                            &oracle_security_quota_ts_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_create_field_changed(
-                                    input, event, fluxdb_app::OracleCreateDraftField::QuotaTablespace, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_quota_bytes_subscription = cx.subscribe(
-                            &oracle_security_quota_bytes_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_create_field_changed(
-                                    input, event, fluxdb_app::OracleCreateDraftField::QuotaBytes, cx,
-                                );
-                            },
-                        );
-                        // 改密口令：明文只进内存草稿，保存时随计划一起执行。
-                        let oracle_security_new_password_subscription = cx.subscribe(
-                            &oracle_security_new_password_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                if matches!(event, InputEvent::Change)
-                                    && let Some(tab_id) = this.active_oracle_admin_tab_id()
-                                {
-                                    this.dispatch(
-                                        AppCommand::SetOracleUserPassword {
-                                            tab_id,
-                                            password: input.read(cx).value().to_string(),
-                                        },
-                                        cx,
-                                    );
-                                }
-                            },
-                        );
-                        // 确认框不入状态，只需重绘以刷新「两次口令不一致」提示。
-                        let oracle_security_new_password_confirm_subscription = cx.subscribe(
-                            &oracle_security_new_password_confirm_input,
-                            |_this: &mut NavicatMain, _, event: &InputEvent, cx| {
-                                if matches!(event, InputEvent::Change) {
-                                    cx.notify();
-                                }
-                            },
-                        );
-                        let oracle_security_grant_name_subscription = cx.subscribe(
-                            &oracle_security_grant_name_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_grant_field_changed(
-                                    input, event, fluxdb_app::OracleGrantDraftField::Name, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_grant_owner_subscription = cx.subscribe(
-                            &oracle_security_grant_owner_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_grant_field_changed(
-                                    input, event, fluxdb_app::OracleGrantDraftField::Owner, cx,
-                                );
-                            },
-                        );
-                        let oracle_security_grant_object_subscription = cx.subscribe(
-                            &oracle_security_grant_object_input,
-                            |this: &mut NavicatMain, input, event: &InputEvent, cx| {
-                                this.oracle_grant_field_changed(
-                                    input, event, fluxdb_app::OracleGrantDraftField::Object, cx,
-                                );
-                            },
-                        );
+    // Oracle 输入订阅：口令只进草稿，不回显到任何快照。
+    let oracle_security_name_subscription = cx.subscribe(
+        &oracle_security_name_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_create_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleCreateDraftField::Name,
+                cx,
+            );
+        },
+    );
+    let oracle_security_password_subscription = cx.subscribe(
+        &oracle_security_password_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_create_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleCreateDraftField::Password,
+                cx,
+            );
+        },
+    );
+    let oracle_security_confirm_password_subscription = cx.subscribe(
+        &oracle_security_confirm_password_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_create_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleCreateDraftField::ConfirmPassword,
+                cx,
+            );
+        },
+    );
+    let oracle_security_default_ts_subscription = cx.subscribe(
+        &oracle_security_default_ts_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_create_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleCreateDraftField::DefaultTablespace,
+                cx,
+            );
+        },
+    );
+    let oracle_security_temp_ts_subscription = cx.subscribe(
+        &oracle_security_temp_ts_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_create_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleCreateDraftField::TemporaryTablespace,
+                cx,
+            );
+        },
+    );
+    let oracle_security_profile_subscription = cx.subscribe(
+        &oracle_security_profile_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_create_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleCreateDraftField::Profile,
+                cx,
+            );
+        },
+    );
+    let oracle_security_quota_ts_subscription = cx.subscribe(
+        &oracle_security_quota_ts_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_create_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleCreateDraftField::QuotaTablespace,
+                cx,
+            );
+        },
+    );
+    let oracle_security_quota_bytes_subscription = cx.subscribe(
+        &oracle_security_quota_bytes_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_create_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleCreateDraftField::QuotaBytes,
+                cx,
+            );
+        },
+    );
+    // 改密口令：明文只进内存草稿，保存时随计划一起执行。
+    let oracle_security_new_password_subscription = cx.subscribe(
+        &oracle_security_new_password_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(tab_id) = this.active_oracle_admin_tab_id()
+            {
+                this.dispatch(
+                    AppCommand::SetOracleUserPassword {
+                        tab_id,
+                        password: input.read(cx).value().to_string(),
+                    },
+                    cx,
+                );
+            }
+        },
+    );
+    // 确认框不入状态，只需重绘以刷新「两次口令不一致」提示。
+    let oracle_security_new_password_confirm_subscription = cx.subscribe(
+        &oracle_security_new_password_confirm_input,
+        |_this: &mut NavicatMain, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        },
+    );
+    let oracle_security_grant_name_subscription = cx.subscribe(
+        &oracle_security_grant_name_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_grant_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleGrantDraftField::Name,
+                cx,
+            );
+        },
+    );
+    let oracle_security_grant_owner_subscription = cx.subscribe(
+        &oracle_security_grant_owner_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_grant_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleGrantDraftField::Owner,
+                cx,
+            );
+        },
+    );
+    let oracle_security_grant_object_subscription = cx.subscribe(
+        &oracle_security_grant_object_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            this.oracle_grant_field_changed(
+                input,
+                event,
+                fluxdb_app::OracleGrantDraftField::Object,
+                cx,
+            );
+        },
+    );
     let user_admin_new_password_subscription = cx.subscribe(
         &user_admin_new_password_input,
         |this: &mut NavicatMain, input, event: &InputEvent, cx| {
@@ -2720,10 +3072,7 @@ fn navicat_main_new(
     });
     let settings_ui_font_subscription = cx.subscribe(
         &settings_ui_font_select,
-        |this: &mut NavicatMain,
-         _select,
-         event: &SelectEvent<SearchableVec<FontChoice>>,
-         cx| {
+        |this: &mut NavicatMain, _select, event: &SelectEvent<SearchableVec<FontChoice>>, cx| {
             if let SelectEvent::Confirm(Some(family)) = event {
                 this.settings_editor_draft.global_font_family = family.clone();
                 this.preview_settings(cx);
@@ -2742,10 +3091,7 @@ fn navicat_main_new(
     });
     let settings_code_font_subscription = cx.subscribe(
         &settings_code_font_select,
-        |this: &mut NavicatMain,
-         _select,
-         event: &SelectEvent<SearchableVec<FontChoice>>,
-         cx| {
+        |this: &mut NavicatMain, _select, event: &SelectEvent<SearchableVec<FontChoice>>, cx| {
             if let SelectEvent::Confirm(Some(family)) = event {
                 this.settings_editor_draft.editor_font_family = family.clone();
                 this.preview_settings(cx);
@@ -2821,7 +3167,7 @@ fn navicat_main_new(
         er_field_highlights: BTreeMap::new(),
         er_minimap_rect: BTreeMap::new(),
     }));
-    NavicatMain {
+    let mut app = NavicatMain {
         ai_chat: AiChatUi::new(window, cx),
         focus_handle: cx.focus_handle(),
         controller,
@@ -3274,46 +3620,36 @@ fn navicat_main_new(
         _sqlserver_security_permissions_task: None,
         _sqlserver_security_preview_task: None,
         _sqlserver_security_apply_task: None,
-                            oracle_security_name_input,
-                            _oracle_security_name_subscription: oracle_security_name_subscription,
-                            oracle_security_password_input,
-                            _oracle_security_password_subscription:
-                                oracle_security_password_subscription,
-                            oracle_security_confirm_password_input,
-                            _oracle_security_confirm_password_subscription:
-                                oracle_security_confirm_password_subscription,
-                            oracle_security_new_password_input,
-                            _oracle_security_new_password_subscription:
-                                oracle_security_new_password_subscription,
-                            oracle_security_new_password_confirm_input,
-                            _oracle_security_new_password_confirm_subscription:
-                                oracle_security_new_password_confirm_subscription,
-                            oracle_security_default_ts_input,
-                            _oracle_security_default_ts_subscription:
-                                oracle_security_default_ts_subscription,
-                            oracle_security_temp_ts_input,
-                            _oracle_security_temp_ts_subscription:
-                                oracle_security_temp_ts_subscription,
-                            oracle_security_profile_input,
-                            _oracle_security_profile_subscription:
-                                oracle_security_profile_subscription,
-                            oracle_security_quota_ts_input,
-                            _oracle_security_quota_ts_subscription:
-                                oracle_security_quota_ts_subscription,
-                            oracle_security_quota_bytes_input,
-                            _oracle_security_quota_bytes_subscription:
-                                oracle_security_quota_bytes_subscription,
-                            oracle_security_grant_name_input,
-                            _oracle_security_grant_name_subscription:
-                                oracle_security_grant_name_subscription,
-                            oracle_security_grant_owner_input,
-                            _oracle_security_grant_owner_subscription:
-                                oracle_security_grant_owner_subscription,
-                            oracle_security_grant_object_input,
-                            _oracle_security_grant_object_subscription:
-                                oracle_security_grant_object_subscription,
-                            _oracle_security_load_task: None,
-                            _oracle_security_apply_task: None,
+        oracle_security_name_input,
+        _oracle_security_name_subscription: oracle_security_name_subscription,
+        oracle_security_password_input,
+        _oracle_security_password_subscription: oracle_security_password_subscription,
+        oracle_security_confirm_password_input,
+        _oracle_security_confirm_password_subscription:
+            oracle_security_confirm_password_subscription,
+        oracle_security_new_password_input,
+        _oracle_security_new_password_subscription: oracle_security_new_password_subscription,
+        oracle_security_new_password_confirm_input,
+        _oracle_security_new_password_confirm_subscription:
+            oracle_security_new_password_confirm_subscription,
+        oracle_security_default_ts_input,
+        _oracle_security_default_ts_subscription: oracle_security_default_ts_subscription,
+        oracle_security_temp_ts_input,
+        _oracle_security_temp_ts_subscription: oracle_security_temp_ts_subscription,
+        oracle_security_profile_input,
+        _oracle_security_profile_subscription: oracle_security_profile_subscription,
+        oracle_security_quota_ts_input,
+        _oracle_security_quota_ts_subscription: oracle_security_quota_ts_subscription,
+        oracle_security_quota_bytes_input,
+        _oracle_security_quota_bytes_subscription: oracle_security_quota_bytes_subscription,
+        oracle_security_grant_name_input,
+        _oracle_security_grant_name_subscription: oracle_security_grant_name_subscription,
+        oracle_security_grant_owner_input,
+        _oracle_security_grant_owner_subscription: oracle_security_grant_owner_subscription,
+        oracle_security_grant_object_input,
+        _oracle_security_grant_object_subscription: oracle_security_grant_object_subscription,
+        _oracle_security_load_task: None,
+        _oracle_security_apply_task: None,
         user_admin_max_queries_input,
         _user_admin_max_queries_subscription: user_admin_max_queries_subscription,
         user_admin_max_updates_input,
@@ -3428,9 +3764,9 @@ fn navicat_main_new(
         _create_table_apply_tasks: BTreeMap::new(),
         _create_table_reference_columns_tasks: BTreeMap::new(),
         _cell_binary_download_tasks: BTreeMap::new(),
-                            _cell_text_load_tasks: BTreeMap::new(),
-                            _cell_content_chunk_tasks: BTreeMap::new(),
-                            _cell_content_save_tasks: BTreeMap::new(),
+        _cell_text_load_tasks: BTreeMap::new(),
+        _cell_content_chunk_tasks: BTreeMap::new(),
+        _cell_content_save_tasks: BTreeMap::new(),
         _data_export_tasks: BTreeMap::new(),
         _data_export_cancel_flags: BTreeMap::new(),
         _backup_tasks: BTreeMap::new(),
@@ -3607,6 +3943,124 @@ fn navicat_main_new(
         _query_replace_input_subscriptions: BTreeMap::new(),
         redis_workbench_inputs: BTreeMap::new(),
         _redis_workbench_input_subscriptions: BTreeMap::new(),
+        http_request_section: BTreeMap::new(),
+        // 自动生成的请求头默认折叠，避免 8 行把用户自己的请求头挤到滚动区。
+        http_hide_auto_headers: true,
+        http_auto_header_disabled: BTreeMap::new(),
+        http_auth_kind: BTreeMap::new(),
+        http_auth_inputs: BTreeMap::new(),
+        http_auth_textareas: BTreeMap::new(),
+        http_auth_scrolls: BTreeMap::new(),
+        http_response_section: BTreeMap::new(),
+        http_response_body_formats: BTreeMap::new(),
+        http_response_body_inputs: BTreeMap::new(),
+        http_response_body_sync: BTreeMap::new(),
+        http_response_cookie_rows: BTreeMap::new(),
+        http_response_search_open: BTreeSet::new(),
+        http_response_search_inputs: BTreeMap::new(),
+        http_response_search_subscriptions: BTreeMap::new(),
+        http_transport_timeout_inputs: BTreeMap::new(),
+        http_transport_timeout_subscriptions: BTreeMap::new(),
+        http_response_test_inputs: BTreeMap::new(),
+        http_response_test_results: BTreeMap::new(),
+        http_pre_script_selections: BTreeMap::new(),
+        http_post_script_selections: BTreeMap::new(),
+        http_pre_script_inputs: BTreeMap::new(),
+        http_post_script_inputs: BTreeMap::new(),
+        http_script_row_expanded: BTreeSet::new(),
+        http_script_section_collapsed: BTreeSet::new(),
+        http_script_variables: BTreeMap::new(),
+        http_header_scrolls: BTreeMap::new(),
+        http_header_row_counts: BTreeMap::new(),
+        http_header_key_inputs: BTreeMap::new(),
+        http_header_value_inputs: BTreeMap::new(),
+        http_header_enabled: BTreeMap::new(),
+        http_header_row_subscriptions: BTreeMap::new(),
+        http_param_scrolls: BTreeMap::new(),
+        http_param_row_counts: BTreeMap::new(),
+        http_param_name_inputs: BTreeMap::new(),
+        http_param_value_inputs: BTreeMap::new(),
+        http_param_description_inputs: BTreeMap::new(),
+        http_param_enabled: BTreeMap::new(),
+        http_param_input_subscriptions: BTreeMap::new(),
+        http_var_completion: None,
+        http_url_inputs: BTreeMap::new(),
+        http_url_subscriptions: BTreeMap::new(),
+        http_host_inputs: BTreeMap::new(),
+        http_host_subscriptions: BTreeMap::new(),
+        http_headers_inputs: BTreeMap::new(),
+        http_body_inputs: BTreeMap::new(),
+        http_body_validation_subscriptions: BTreeMap::new(),
+        http_body_kinds: BTreeMap::new(),
+        http_body_languages: BTreeMap::new(),
+        http_body_language_texts: BTreeMap::new(),
+        http_body_row_counts: BTreeMap::new(),
+        http_body_name_inputs: BTreeMap::new(),
+        http_body_value_inputs: BTreeMap::new(),
+        http_body_enabled: BTreeMap::new(),
+        http_body_scrolls: BTreeMap::new(),
+        http_body_search_open: BTreeMap::new(),
+        http_body_search_replace_mode: BTreeMap::new(),
+        http_body_search_inputs: BTreeMap::new(),
+        http_body_search_replace_inputs: BTreeMap::new(),
+        http_body_search_subscriptions: BTreeMap::new(),
+        http_body_search_widths: BTreeMap::new(),
+        http_body_search_resize_start: None,
+        http_request_panel_heights: BTreeMap::new(),
+        http_request_panel_resize_start: None,
+        http_send_tasks: BTreeMap::new(),
+        http_cancelled_requests: BTreeSet::new(),
+        http_env_selected: None,
+        http_env_manager_open: false,
+        http_param_bulk_modal: None,
+        http_active_environment: restored_http_environment,
+        http_saved_requests: restored_http_saved_requests,
+        http_scripts: restored_http_scripts,
+        http_script_library_open: false,
+        http_script_library_selected: None,
+        http_script_library_delete_armed: None,
+        http_script_name_input,
+        http_script_source_input,
+        http_folders: restored_http_folders,
+        http_folder_collapsed: BTreeSet::new(),
+        http_collections_open: true,
+        http_focus_folder: None,
+        http_history_section_open: true,
+        http_history_groups_open: BTreeMap::new(),
+        http_sidebar_menu: None,
+        http_drag_hover: None,
+        http_sidebar_filter,
+        _http_sidebar_filter_subscription: http_sidebar_filter_subscription,
+        http_tab_saved_id: BTreeMap::new(),
+        http_tab_history_id: BTreeMap::new(),
+        http_rename_target: None,
+        http_saved_rename_input,
+        http_title_edit: None,
+        http_title_input,
+        _http_title_input_subscription: http_title_input_subscription,
+        http_collection_input,
+        _http_collection_input_subscription: http_collection_input_subscription,
+        http_collection_input_open: false,
+        http_new_folder_parent: None,
+        http_pending_folders: BTreeMap::new(),
+        http_history: restored_http_history,
+        http_history_clear_armed: false,
+        http_cookies: restored_http_cookies,
+        http_pending_history: BTreeMap::new(),
+        http_env_name_input,
+        http_env_base_input,
+        _http_env_input_subscriptions: vec![http_env_name_subscription, http_env_base_subscription],
+        http_env_rows: BTreeMap::new(),
+        _http_env_row_subscriptions: BTreeMap::new(),
+        http_env_row_seq: 0,
+        http_env_sidebar: HttpEnvSidebarSection::Environments,
+        http_global_params: restored_http_global_params,
+        http_global_param_rows: Vec::new(),
+        _http_global_param_subscriptions: Vec::new(),
+        http_global_param_seq: 0,
+        http_global_param_tab: HttpGlobalParamKind::Header,
+        http_globals_dirty: false,
+        http_globals_loaded: false,
         terminal_sessions: BTreeMap::new(),
         _terminal_session_pump: None,
         pubsub_sessions: BTreeMap::new(),
@@ -3713,7 +4167,7 @@ fn navicat_main_new(
         query_output_resize_start: None,
         query_result_sort_rules: BTreeMap::new(),
         query_result_cell_detail: BTreeMap::new(),
-                            large_value_windows: BTreeMap::new(),
+        large_value_windows: BTreeMap::new(),
         data_change_sql_preview_tabs: BTreeSet::new(),
         data_filter_panels: BTreeSet::new(),
         data_filter_rules: BTreeMap::new(),
@@ -3777,8 +4231,13 @@ fn navicat_main_new(
         table_hover_color: None,
         table_hover_blocked_by_overlay: false,
         show_connection_browser: true,
+        home_sidebar_visible: false,
+        home_sidebar_is_http: false,
+        last_workspace_sidebar_is_http: false,
         connection_browser_width: CONNECTION_BROWSER_DEFAULT_WIDTH,
         connection_browser_resize_start: None,
         table_info_resize_start: None,
-    }
+    };
+    app.restore_workspace_snapshot(cx);
+    app
 }

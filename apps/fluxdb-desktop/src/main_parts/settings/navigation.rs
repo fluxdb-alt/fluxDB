@@ -15,6 +15,12 @@ fn settings_content(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
+    http_env_selected: Option<String>,
+    http_env_rows: &[HttpEnvVarRow],
+    http_env_inputs: (Entity<InputState>, Entity<InputState>),
+    http_env_sidebar: HttpEnvSidebarSection,
+    http_global_param_tab: HttpGlobalParamKind,
+    http_global_param_rows: &[HttpGlobalParamRow],
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -73,6 +79,12 @@ fn settings_content(
                                     clients,
                                     dangerous_actions_collapsed,
                                     data_groups,
+                                    http_env_selected,
+                                    http_env_rows,
+                                    http_env_inputs,
+                                    http_env_sidebar,
+                                    http_global_param_tab,
+                                    http_global_param_rows,
                                     window,
                                     cx,
                                 )),
@@ -127,6 +139,7 @@ fn settings_sidebar_groups(
             item(SettingsPanelSection::Editor),
             item(SettingsPanelSection::Shortcuts),
             item(SettingsPanelSection::Appearance),
+            item(SettingsPanelSection::Modules),
         ]),
         SidebarGroup::new(tr("app.settings.group.data_connections")).children([
             item(SettingsPanelSection::Data),
@@ -212,7 +225,7 @@ fn settings_panel_header(
                     )
                     .child(
                         Button::new("settings-editor-save")
-                                    .label(tr("app.common.save"))
+                            .label(tr("app.common.save"))
                             .small()
                             .rounded(colors.radius)
                             .primary()
@@ -248,6 +261,7 @@ fn settings_panel_header(
                 SettingsPanelSection::Shortcuts,
                 &state.settings,
                 &editor_draft,
+                false,
                 cx,
             ))
         })
@@ -256,14 +270,37 @@ fn settings_panel_header(
                 SettingsPanelSection::System,
                 &state.settings,
                 &editor_draft,
+                false,
                 cx,
             ))
         })
+        .when(active_section == SettingsPanelSection::Modules, |this| {
+            this.child(settings_section_header_actions(
+                SettingsPanelSection::Modules,
+                &state.settings,
+                &editor_draft,
+                false,
+                cx,
+            ))
+        })
+        .when(
+            active_section == SettingsPanelSection::HttpEnvironments,
+            |this| {
+                this.child(settings_section_header_actions(
+                    SettingsPanelSection::HttpEnvironments,
+                    &state.settings,
+                    &editor_draft,
+                    false,
+                    cx,
+                ))
+            },
+        )
         .when(active_section == SettingsPanelSection::About, |this| {
             this.child(settings_section_header_actions(
                 SettingsPanelSection::About,
                 &state.settings,
                 &editor_draft,
+                false,
                 cx,
             ))
         })
@@ -274,6 +311,7 @@ fn settings_panel_header(
                 SettingsPanelSection::Data,
                 &state.settings,
                 &editor_draft,
+                false,
                 cx,
             ))
         })
@@ -303,16 +341,19 @@ fn settings_panel_body(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
+    http_env_selected: Option<String>,
+    http_env_rows: &[HttpEnvVarRow],
+    http_env_inputs: (Entity<InputState>, Entity<InputState>),
+    http_env_sidebar: HttpEnvSidebarSection,
+    http_global_param_tab: HttpGlobalParamKind,
+    http_global_param_rows: &[HttpGlobalParamRow],
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     match active_section {
-        SettingsPanelSection::Editor => settings_editor_panel(
-            editor_draft,
-            colors,
-            dangerous_actions_collapsed,
-            cx,
-        ),
+        SettingsPanelSection::Editor => {
+            settings_editor_panel(editor_draft, colors, dangerous_actions_collapsed, cx)
+        }
         SettingsPanelSection::Shortcuts => {
             settings_shortcuts_panel(&editor_draft, colors, window, cx)
         }
@@ -330,6 +371,20 @@ fn settings_panel_body(
             cx,
         ),
         SettingsPanelSection::System => settings_system_panel(&editor_draft, colors, cx),
+        SettingsPanelSection::Modules => settings_modules_panel(&editor_draft, colors, cx),
+        SettingsPanelSection::HttpEnvironments => settings_http_environments_panel(
+            &editor_draft,
+            http_env_selected,
+            state.settings.http_active_environment_id.as_deref(),
+            http_env_rows,
+            http_env_inputs,
+            http_env_sidebar,
+            http_global_param_tab,
+            http_global_param_rows,
+            colors,
+            window,
+            cx,
+        ),
         SettingsPanelSection::Data => {
             settings_data_panel(&editor_draft, clients, data_groups, colors, window, cx)
         }

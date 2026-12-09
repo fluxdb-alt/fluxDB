@@ -80,6 +80,13 @@ pub fn create_schema(conn: &Connection) -> Result<i64> {
     conn.execute_batch(crate::sync_run_store::CREATE_SQL)
         .map_err(sqlite_error)?;
     crate::connection_secrets::ensure_schema(conn)?;
+    crate::http_folders::ensure_schema(conn)?;
+    crate::http_saved_requests::ensure_schema(conn)?;
+    crate::http_scripts::ensure_schema(conn)?;
+    crate::http_history::ensure_schema(conn)?;
+    crate::http_cookies::ensure_schema(conn)?;
+    crate::http_global_params::ensure_schema(conn)?;
+    crate::workspace_store::ensure_schema(conn)?;
     crate::ai_platform::ensure_schema(conn)?;
     let version = if fresh {
         crate::migrations::stamp_latest(conn)?;

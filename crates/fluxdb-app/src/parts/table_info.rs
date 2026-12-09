@@ -184,6 +184,7 @@ fn tab_belongs_to_database(tab: &TabState, connection_id: ConnectionId, database
             list.connection_id == connection_id && list.database == database
         }
         TabKind::Settings(_) => false,
+        TabKind::HttpRequest(_) => false,
         TabKind::AiChat { workspace } => workspace.as_ref().is_some_and(|workspace| {
             workspace.connection_id == connection_id && workspace.database == database
         }),
@@ -232,6 +233,7 @@ fn tab_belongs_to_connection(tab: &TabState, connection_id: ConnectionId) -> boo
         TabKind::RedisServerPanel(panel) => panel.connection_id == connection_id,
         TabKind::MongoServerPanel(panel) => panel.connection_id == connection_id,
         TabKind::Settings(_) => false,
+        TabKind::HttpRequest(_) => false,
         TabKind::AiChat { workspace } => workspace
             .as_ref()
             .is_some_and(|workspace| workspace.connection_id == connection_id),

@@ -18,6 +18,7 @@ impl NavicatMain {
             || self.data_row_context_menu.take().is_some()
             || self.tab_switcher.take().is_some()
             || self.group_context_menu.take().is_some()
+            || self.http_sidebar_menu.take().is_some()
             || std::mem::take(&mut self.query_history_open)
             || std::mem::take(&mut self.query_history_quick_open)
             || std::mem::take(&mut self.quick_open_table_open)
@@ -278,6 +279,7 @@ impl NavicatMain {
             cx.notify();
             return;
         }
+        self.save_workspace_snapshot();
         cx.quit();
     }
 
@@ -300,6 +302,7 @@ impl NavicatMain {
             FirstLevelScope::RedisConnection(connection_id) => {
                 Some(connection_name(state, *connection_id))
             }
+            FirstLevelScope::Http => Some(tr("app.tabs.http_request").to_string()),
             FirstLevelScope::Settings | FirstLevelScope::AiChat => None,
         };
         let mut pending = PendingCloseWorkspace {

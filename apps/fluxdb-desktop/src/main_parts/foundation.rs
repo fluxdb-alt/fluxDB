@@ -136,6 +136,7 @@ const CELL_DETAIL_DRAWER_MAX_HEIGHT: f32 = 360.;
 const SQL_HIGHLIGHT_LANGUAGE: &str = "sql";
 const MYSQL_DDL_HIGHLIGHT_LANGUAGE: &str = "mysql-ddl";
 const JSON_HIGHLIGHT_LANGUAGE: &str = "json";
+const XML_HIGHLIGHT_LANGUAGE: &str = "xml";
 /// 底部提示（`app_message_overlay`）的自动消失时长。
 const APP_MESSAGE_DURATION: Duration = Duration::from_millis(3000);
 /// 底部提示的行高。gpui-component 的默认行高对 14px 小字号偏松，提示条会显得很占地方。
@@ -317,29 +318,52 @@ fn apply_global_theme_settings(settings: &Settings, cx: &mut App) {
     ComponentTheme::sync_base(cx);
 }
 
+const JSON_HIGHLIGHT_THEME_NAME: &str = "gdb-json-highlight";
+
 /// 覆盖全局 `HighlightTheme` 的 JSON token 色，使编辑态高亮与查看态 `JsonEditorTheme` 一致。
 ///
 /// 默认 Zed 主题把 string 染成绿色、number 染成蓝色，与 Redis JSON 值展示明显不符；
-/// 当前应用内所有 `InputState::code_editor` 均为 JSON，因此全局覆盖不会影响其它语言。
+/// 当前应用内 `InputState::code_editor` 只有 JSON 与 XML/HTML（请求体），
+/// 因此全局覆盖不会影响其它语言。
+///
+/// capture 名必须与 grammar 的 `highlights.scm` 对齐：JSON key 是 `@property`，
+/// XML/HTML 标签是 `@tag`、属性名是 `@attribute`，标点/括号是 `@punctuation`，
+/// `null` 是 `@constant.builtin`（回退到 `constant`）。
 fn apply_json_highlight_theme(mode: ThemeMode, cx: &mut App) {
     use gpui_component::highlighter::HighlightTheme;
     let (appearance, syntax) = match mode {
         ThemeMode::Dark => (
             "dark",
-            r##"{"string":{"color":"#ff7b9c"},"number":{"color":"#7ee787"},"boolean":{"color":"#79c0ff"},"constant":{"color":"#79c0ff"},"string.special":{"color":"#bb9aff"},"comment":{"color":"#8b949e"},"punctuation":{"color":"#8b949e"},"string.escape":{"color":"#8b949e"}}"##,
+            r##"{"property":{"color":"#bb9aff"},"tag":{"color":"#bb9aff"},"attribute":{"color":"#79c0ff"},"string":{"color":"#ff7b9c"},"number":{"color":"#7ee787"},"boolean":{"color":"#79c0ff"},"constant":{"color":"#79c0ff"},"string.special":{"color":"#bb9aff"},"comment":{"color":"#8b949e"},"punctuation":{"color":"#8b949e"},"string.escape":{"color":"#8b949e"}}"##,
         ),
         ThemeMode::Light => (
             "light",
-            r##"{"string":{"color":"#c7377e"},"number":{"color":"#1a7f37"},"boolean":{"color":"#0969da"},"constant":{"color":"#0969da"},"string.special":{"color":"#7d5bb0"},"comment":{"color":"#57606a"},"punctuation":{"color":"#57606a"},"string.escape":{"color":"#57606a"}}"##,
+            r##"{"property":{"color":"#7d5bb0"},"tag":{"color":"#7d5bb0"},"attribute":{"color":"#0969da"},"string":{"color":"#c7377e"},"number":{"color":"#1a7f37"},"boolean":{"color":"#0969da"},"constant":{"color":"#0969da"},"string.special":{"color":"#7d5bb0"},"comment":{"color":"#57606a"},"punctuation":{"color":"#57606a"},"string.escape":{"color":"#57606a"}}"##,
         ),
     };
     let json = format!(
-        r#"{{"name":"gdb-json-highlight","appearance":"{}","style":{{"syntax":{}}}}}"#,
-        appearance, syntax
+        r#"{{"name":"{}","appearance":"{}","style":{{"syntax":{}}}}}"#,
+        JSON_HIGHLIGHT_THEME_NAME, appearance, syntax
     );
     if let Ok(theme) = serde_json::from_str::<HighlightTheme>(&json) {
         ComponentTheme::global_mut(cx).highlight_theme = std::sync::Arc::new(theme);
     }
+}
+
+/// 主题注册表重载（文件监听、切换主题）会经 `Theme::change` 把 `highlight_theme`
+/// 重置回主题文件里的值，把上面注入的 JSON 配色冲掉；观察 Theme 变化并在被重置时补回。
+///
+/// 写入 `highlight_theme` 自身也会触发一次观察，按 name 判断避免自激循环。
+pub(crate) fn watch_json_highlight_theme(cx: &mut App) {
+    cx.observe_global::<ComponentTheme>(|cx| {
+        if ComponentTheme::global(cx).highlight_theme.name == JSON_HIGHLIGHT_THEME_NAME {
+            return;
+        }
+        let mode = ComponentTheme::global(cx).mode;
+        apply_json_highlight_theme(mode, cx);
+        cx.refresh_windows();
+    })
+    .detach();
 }
 
 fn parse_theme_hex_color(hex: &str) -> Option<gpui::Rgba> {
@@ -451,6 +475,8 @@ enum AppIcon {
     FolderInput,
     FolderUp,
     Github,
+    /// 网络概况（地球）。
+    Globe,
     GripVertical,
     Home,
     Info,
@@ -528,6 +554,7 @@ fn app_icon_path(icon: AppIcon) -> &'static str {
         AppIcon::FolderInput => "icons/folder-input.svg",
         AppIcon::FolderUp => "icons/folder-up.svg",
         AppIcon::Github => "icons/github.svg",
+        AppIcon::Globe => "icons/globe.svg",
         AppIcon::GripVertical => "icons/grip-vertical.svg",
         AppIcon::Home => "icons/home.svg",
         AppIcon::Info => "icons/info.svg",

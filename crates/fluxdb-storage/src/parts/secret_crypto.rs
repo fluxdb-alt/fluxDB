@@ -77,6 +77,60 @@ pub(crate) fn connection_aad(connection_id: u64, secret_kind: &str) -> Vec<u8> {
     format!("fluxdb-connection-secret\0v1\0{connection_id}\0{secret_kind}").into_bytes()
 }
 
+/// 已保存请求的 AAD：绑定请求 id，密文不能跨记录搬运。
+pub(crate) fn http_saved_request_aad(request_id: &str) -> Vec<u8> {
+    let mut aad = Vec::new();
+    aad.extend_from_slice(b"fluxdb-http-saved-request\0v1\0");
+    aad.extend_from_slice(request_id.len().to_string().as_bytes());
+    aad.push(b':');
+    aad.extend_from_slice(request_id.as_bytes());
+    aad.push(0);
+    aad
+}
+
+/// 脚本库记录的 AAD：绑定脚本 id。
+pub(crate) fn http_script_aad(script_id: &str) -> Vec<u8> {
+    let mut aad = Vec::new();
+    aad.extend_from_slice(b"fluxdb-http-script\0v1\0");
+    aad.extend_from_slice(script_id.len().to_string().as_bytes());
+    aad.push(b':');
+    aad.extend_from_slice(script_id.as_bytes());
+    aad.push(0);
+    aad
+}
+
+/// HTTP 请求历史的 AAD：绑定历史 id。
+pub(crate) fn http_history_aad(history_id: &str) -> Vec<u8> {
+    let mut aad = Vec::new();
+    aad.extend_from_slice(b"fluxdb-http-history\0v1\0");
+    aad.extend_from_slice(history_id.len().to_string().as_bytes());
+    aad.push(b':');
+    aad.extend_from_slice(history_id.as_bytes());
+    aad.push(0);
+    aad
+}
+
+/// 工作区恢复快照的 AAD：单条记录，无外部键。
+pub(crate) fn workspace_snapshot_aad() -> Vec<u8> {
+    b"fluxdb-workspace-snapshot\0v1\0".to_vec()
+}
+
+/// 全局参数的 AAD：整组一条记录，无外部键。
+pub(crate) fn http_global_params_aad() -> Vec<u8> {
+    b"fluxdb-http-global-params\0v1\0".to_vec()
+}
+
+/// HTTP Cookie 的 AAD：绑定 `domain|path|name`。
+pub(crate) fn http_cookie_aad(cookie_id: &str) -> Vec<u8> {
+    let mut aad = Vec::new();
+    aad.extend_from_slice(b"fluxdb-http-cookie\0v1\0");
+    aad.extend_from_slice(cookie_id.len().to_string().as_bytes());
+    aad.push(b':');
+    aad.extend_from_slice(cookie_id.as_bytes());
+    aad.push(0);
+    aad
+}
+
 /// 模型 API Key 的 AAD：绑定域、模型、密钥代次，避免密文跨行搬运复用。
 ///
 /// 编码使用长度前缀，避免分隔符歧义（旧连接 AAD 是历史格式，不改）。

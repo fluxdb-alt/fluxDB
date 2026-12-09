@@ -173,6 +173,15 @@ impl AppController {
             | AppCommand::OpenMongoServerPanel(..)
             | AppCommand::OpenSettings
             | AppCommand::OpenAiChatTab
+            | AppCommand::OpenHttpRequest
+            | AppCommand::RestoreWorkspace { .. }
+            | AppCommand::UpdateHttpRequest { .. }
+            | AppCommand::SetHttpRequestName { .. }
+            | AppCommand::SetHttpRequestHost { .. }
+            | AppCommand::SetHttpTransportSettings { .. }
+            | AppCommand::BeginHttpRequest { .. }
+            | AppCommand::SendHttpRequest { .. }
+            | AppCommand::FinishHttpRequest { .. }
             | AppCommand::OpenQueryEditorInDatabase { .. }
             | AppCommand::OpenRedisWorkbench { .. }
             | AppCommand::OpenRedisCli { .. }

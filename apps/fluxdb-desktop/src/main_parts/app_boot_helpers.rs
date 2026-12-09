@@ -371,6 +371,7 @@ fn install_close_quit_confirm(window: &Window, cx: &mut App) {
             return true;
         };
         if !main.read(cx).has_unsaved_work() {
+            main.update(cx, |main, _| main.save_workspace_snapshot());
             return true;
         }
         main.update(cx, |main, cx| {

@@ -42,19 +42,25 @@ fn settings_section_changed(
                 || saved.log_path != draft.log_path
                 || saved.performance_diagnostics != draft.performance_diagnostics
         }
+        SettingsPanelSection::Modules => {
+            saved.database_enabled != draft.database_enabled
+                || saved.http_enabled != draft.http_enabled
+        }
+        SettingsPanelSection::HttpEnvironments => {
+            saved.http_environments != draft.http_environments
+        }
         SettingsPanelSection::Data => {
             saved.data_table_page_size != draft.data_table_page_size
-        || saved.backup_dir != draft.backup_dir
-        || saved.mysqldump_path != draft.mysqldump_path
-        || saved.mysql_client_dir != draft.mysql_client_dir
-        || saved.mysql_client_download_source != draft.mysql_client_download_source
-        || saved.sqlite3_path != draft.sqlite3_path
-        || saved.pg_dump_path != draft.pg_dump_path
-        || saved.pg_client_dir != draft.pg_client_dir
-        || saved.pg_client_download_source != draft.pg_client_download_source
+                || saved.backup_dir != draft.backup_dir
+                || saved.mysqldump_path != draft.mysqldump_path
+                || saved.mysql_client_dir != draft.mysql_client_dir
+                || saved.mysql_client_download_source != draft.mysql_client_download_source
+                || saved.sqlite3_path != draft.sqlite3_path
+                || saved.pg_dump_path != draft.pg_dump_path
+                || saved.pg_client_dir != draft.pg_client_dir
+                || saved.pg_client_download_source != draft.pg_client_download_source
         }
-        SettingsPanelSection::ConnectionSecurity
-        | SettingsPanelSection::DatabaseSupport => false,
+        SettingsPanelSection::ConnectionSecurity | SettingsPanelSection::DatabaseSupport => false,
         SettingsPanelSection::About => saved.auto_check_updates != draft.auto_check_updates,
     }
 }
@@ -94,12 +100,20 @@ fn settings_apply_section_fields(
         }
         SettingsPanelSection::Appearance => settings_apply_appearance_fields(settings, draft),
         SettingsPanelSection::System => settings_apply_system_fields(settings, draft),
+        SettingsPanelSection::Modules => {
+            settings.database_enabled = draft.database_enabled;
+            settings.http_enabled = draft.http_enabled;
+        }
+        SettingsPanelSection::HttpEnvironments => {
+            settings.http_environments = draft.http_environments.clone();
+            // 当前生效环境只存 id，跟随环境列表一起保存。
+            settings.http_active_environment_id = draft.http_active_environment_id.clone();
+        }
         SettingsPanelSection::Data => settings_apply_backup_fields(settings, draft),
         SettingsPanelSection::About => {
             settings.auto_check_updates = draft.auto_check_updates;
         }
-        SettingsPanelSection::ConnectionSecurity
-        | SettingsPanelSection::DatabaseSupport => {}
+        SettingsPanelSection::ConnectionSecurity | SettingsPanelSection::DatabaseSupport => {}
     }
 }
 
@@ -134,8 +148,7 @@ fn reset_settings_section(
             let defaults = Settings::default();
             this.settings_editor_draft.log_level = defaults.log_level;
             this.settings_editor_draft.log_path = defaults.log_path;
-            this.settings_editor_draft.performance_diagnostics =
-                defaults.performance_diagnostics;
+            this.settings_editor_draft.performance_diagnostics = defaults.performance_diagnostics;
             this.show_message(
                 tr("app.settings.message.system_reset"),
                 AppMessageKind::Info,
@@ -172,6 +185,11 @@ fn reset_settings_section(
             );
             cx.notify();
         }
+        SettingsPanelSection::HttpEnvironments => {
+            this.settings_editor_draft.http_environments.clear();
+            this.http_env_selected = None;
+            cx.notify();
+        }
         _ => {}
     }
 }
@@ -181,6 +199,9 @@ fn save_settings_section_from_ui(
     section: SettingsPanelSection,
     cx: &mut Context<NavicatMain>,
 ) {
+    if section == SettingsPanelSection::HttpEnvironments {
+        this.http_env_commit_rows(cx);
+    }
     let saved = this.controller.state().settings.clone();
     let draft = this.settings_editor_draft.clone();
     let mut settings = saved.clone();
@@ -199,7 +220,13 @@ fn save_settings_section_from_ui(
     }
 
     let _ = this.controller.dispatch(AppCommand::SaveSettings(settings));
-    let _ = this.storage.save_settings(&this.controller.state().settings);
+    let _ = this
+        .storage
+        .save_settings(&this.controller.state().settings);
+    if section == SettingsPanelSection::HttpEnvironments {
+        this.http_globals_persist(cx);
+    }
+    close_tabs_for_disabled_modules(this, &saved, cx);
     let locale = fluxdb_i18n::effective_locale(&this.controller.state().settings.locale);
     apply_ui_locale(&locale, cx);
     // 保存后按已落盘的草稿重新应用主题、界面字体与代码字体/字号/行高，
@@ -218,6 +245,53 @@ fn save_settings_section_from_ui(
         cx,
     );
     cx.notify();
+}
+
+/// 模块关闭后收掉对应标签页。
+///
+/// 只关闭未改动（`dirty == false`）的标签页；有未保存改动的保留并提示用户先处理，
+/// 避免「关模块」变成静默丢弃草稿。数据库标签页按工作区归属识别，
+/// 设置 / AI / HTTP 这类全局标签不受数据库开关影响。
+fn close_tabs_for_disabled_modules(
+    this: &mut NavicatMain,
+    before: &Settings,
+    cx: &mut Context<NavicatMain>,
+) {
+    let after = this.controller.state().settings.clone();
+    let close_database = before.database_enabled && !after.database_enabled;
+    let close_http = before.http_enabled && !after.http_enabled;
+    if !close_database && !close_http {
+        return;
+    }
+    let mut close_ids = Vec::new();
+    let mut blocked = false;
+    for tab in &this.controller.state().tabs {
+        let affects = (close_database
+            && tab_workspace_scope(tab).is_some()
+            && !matches!(
+                tab.kind,
+                TabKind::AiChat { .. } | TabKind::Settings(_) | TabKind::HttpRequest(_)
+            ))
+            || (close_http && matches!(tab.kind, TabKind::HttpRequest(_)));
+        if !affects {
+            continue;
+        }
+        if tab.dirty {
+            blocked = true;
+        } else {
+            close_ids.push(tab.id);
+        }
+    }
+    if !close_ids.is_empty() {
+        let _ = this.dispatch(AppCommand::CloseTabs(close_ids), cx);
+    }
+    if blocked {
+        this.show_message(
+            tr("app.settings.modules.close_blocked"),
+            AppMessageKind::Warning,
+            cx,
+        );
+    }
 }
 
 fn settings_apply_editor_fields(settings: &mut Settings, draft: &Settings) {
@@ -239,11 +313,7 @@ fn settings_default_editor_draft(saved: &Settings) -> Settings {
 
 impl NavicatMain {
     /// 消费 AI 的结构化动作；配置提案仍需确认，SQL 修改走独立的范围校验。
-    fn apply_ai_ui_action(
-        &mut self,
-        action: fluxdb_app::UiAction,
-        cx: &mut Context<NavicatMain>,
-    ) {
+    fn apply_ai_ui_action(&mut self, action: fluxdb_app::UiAction, cx: &mut Context<NavicatMain>) {
         match action {
             fluxdb_app::UiAction::TablePage(request) => self.apply_ai_table_page(request, cx),
             fluxdb_app::UiAction::EditSqlEditor(request) => {
@@ -263,9 +333,7 @@ impl NavicatMain {
     }
 }
 
-fn settings_panel_section_from_ai(
-    section: fluxdb_app::SettingsSection,
-) -> SettingsPanelSection {
+fn settings_panel_section_from_ai(section: fluxdb_app::SettingsSection) -> SettingsPanelSection {
     match section {
         fluxdb_app::SettingsSection::Editor => SettingsPanelSection::Editor,
         fluxdb_app::SettingsSection::Appearance => SettingsPanelSection::Appearance,
@@ -286,7 +354,10 @@ fn save_settings_from_ui(
     // 工具栏切换是仅本次会话的临时覆盖，若无条件同步，用户改个字号一保存就会把布局莫名拉回。
     // 必须在 dispatch 之前比较 —— 那一步会把 state.settings 换成新值。
     let _ = this.controller.dispatch(AppCommand::SaveSettings(settings));
-    let _ = this.storage.save_settings(&this.controller.state().settings);
+    let _ = this
+        .storage
+        .save_settings(&this.controller.state().settings);
+    close_tabs_for_disabled_modules(this, &settings_before, cx);
     this.settings_editor_draft = this.controller.state().settings.clone();
     this.apply_saved_settings_runtime(&settings_before, cx);
     this.show_message(message, AppMessageKind::Success, cx);
@@ -321,10 +392,7 @@ fn settings_preference_row(
     let title = title.into();
     let detail = detail.into();
     let status = status.into();
-    settings_row_container_dynamic(
-        format!("settings-preference:{title}:{status}"),
-        colors,
-    )
+    settings_row_container_dynamic(format!("settings-preference:{title}:{status}"), colors)
         .h(px(52.))
         .child(
             div()
@@ -364,11 +432,13 @@ fn settings_status_chip(
 ) -> impl IntoElement {
     let title = title.into();
     let label = label.into();
-    Button::new(SharedString::from(format!("settings-status:{title}:{label}")))
-        .label(label)
-        .small()
-        .rounded(colors.radius)
-        .disabled(true)
+    Button::new(SharedString::from(format!(
+        "settings-status:{title}:{label}"
+    )))
+    .label(label)
+    .small()
+    .rounded(colors.radius)
+    .disabled(true)
 }
 
 fn settings_status_id(title: &str, label: &str) -> u64 {
