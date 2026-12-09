@@ -14,10 +14,10 @@ cask "fluxdb" do
 
   # 应用为 ad-hoc 签名、未公证，直接打开会被 Gatekeeper 判为「已损坏」。
   # 清除下载隔离属性；只在自建 tap 中使用，官方 cask 不接受该做法。
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/FluxDB.app"],
-                   must_succeed: false
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args: ["-dr", "com.apple.quarantine", "{{appdir}}/FluxDB.app"],
+        must_succeed: false
   end
 
   zap trash: [
