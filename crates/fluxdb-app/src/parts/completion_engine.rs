@@ -72,10 +72,19 @@ impl<'a> IndexMetadataSource<'a> {
         if self.cancelled() {
             return Vec::new();
         }
+        // MySQL 家族与 ClickHouse 的两段名是 `database.table`：限定符必须覆盖当前库，
+        // 否则 `archive.` 会错查当前库的同名表。
+        let (database, schema) = if self.config.kind.is_mysql_family()
+            || self.config.kind == DatabaseKind::ClickHouse
+        {
+            (schema.or(self.database.as_deref()), None)
+        } else {
+            (self.database.as_deref(), schema)
+        };
         match self.controller.indexed_completion_tables_with_cancel(
             self.config,
             self.connection_id,
-            self.database.as_deref(),
+            database,
             schema,
             self.should_cancel,
         ) {

@@ -458,6 +458,21 @@ mod tests {
         }
     }
 
+    /// ClickHouse 表名后的子句关键字（PREWHERE/FINAL 等）也要能补出来。
+    #[test]
+    fn clickhouse_clause_keywords_after_table() {
+        for (text, expected) in [
+            ("SELECT * FROM users PREW|", "PREWHERE"),
+            ("SELECT * FROM users FIN|", "FINAL"),
+        ] {
+            let items = labels_for(&dialect::CLICKHOUSE, text);
+            assert!(
+                items.contains(&expected.to_string()),
+                "缺少 {expected}，候选：{items:?}"
+            );
+        }
+    }
+
     /// 打字中前缀命中的关键字照旧可补：`AND|` → AND。
     #[test]
     fn typed_prefix_keeps_matching_keywords() {

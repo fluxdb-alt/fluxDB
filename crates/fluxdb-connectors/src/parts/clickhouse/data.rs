@@ -740,7 +740,11 @@ pub(crate) fn clickhouse_completion_tables(
     limit: u64,
 ) -> fluxdb_core::Result<Vec<CompletionTable>> {
     let client = ClickHouseClient::connect(config)?;
-    let mut conditions = vec!["NOT is_temporary".to_string()];
+    // 物化视图的内部表与对象树一致地隐藏，避免补全里出现 `.inner_id.*`。
+    let mut conditions = vec![
+        "NOT is_temporary".to_string(),
+        "NOT startsWith(name, '.inner')".to_string(),
+    ];
     if let Some(database) = database.filter(|database| !database.is_empty()) {
         conditions.push(format!("database = {}", clickhouse_sql_string(database)));
     } else {
