@@ -483,6 +483,40 @@ fn localize_backend_error_text(text: &str) -> String {
         "参数不匹配声明的固定取值" => "app.backend_error.app_msg_params_fixed_value_mismatch",
         "安装已取消" => "app.backend_error.app_msg_install_cancelled",
         "SQLite 暂不支持通过设计表修改已有字段类型或约束" => "app.backend_error.app_msg_sqlite_design_type_change_unsupported",
+        "请输入表引擎" => "app.backend_error.app_msg_clickhouse_engine_required",
+        "Array/Map/Tuple 等复合类型不能使用 Nullable" => {
+            "app.backend_error.app_msg_clickhouse_composite_nullable_unsupported"
+        }
+        "MergeTree 引擎需要填写排序键（ORDER BY）" => {
+            "app.backend_error.app_msg_clickhouse_order_by_required"
+        }
+        "只有 MergeTree 系列引擎支持排序键、分区键和 TTL" => {
+            "app.backend_error.app_msg_clickhouse_merge_tree_only"
+        }
+        "ClickHouse 检查约束需要填写名称" => {
+            "app.backend_error.app_msg_clickhouse_check_name_required"
+        }
+        "ClickHouse 不支持 NOT ENFORCED 检查约束" => {
+            "app.backend_error.app_msg_clickhouse_not_enforced_unsupported"
+        }
+        "ClickHouse 不支持直接修改表引擎，请重建表" => {
+            "app.backend_error.app_msg_clickhouse_engine_immutable"
+        }
+        "ClickHouse 不支持直接修改排序键，请重建表" => {
+            "app.backend_error.app_msg_clickhouse_order_by_immutable"
+        }
+        "ClickHouse 不支持直接修改分区键，请重建表" => {
+            "app.backend_error.app_msg_clickhouse_partition_immutable"
+        }
+        "ClickHouse 不支持直接修改 SETTINGS，请重建表" => {
+            "app.backend_error.app_msg_clickhouse_settings_immutable"
+        }
+        "ClickHouse 暂不支持在设计表中修改 MATERIALIZED/ALIAS 计算列" => {
+            "app.backend_error.app_msg_clickhouse_generated_column_immutable"
+        }
+        "重命名只接受单段新表名（不带数据库）" => {
+            "app.backend_error.app_msg_clickhouse_rename_single_segment"
+        }
         "PostgreSQL 不支持 NOT ENFORCED 检查约束" => "app.backend_error.app_msg_pg_not_enforced_unsupported",
         "触发器名称不能为空" => "app.backend_error.app_msg_trigger_name_required",
         "触发器定义不能为空" => "app.backend_error.app_msg_trigger_definition_required",
@@ -729,6 +763,14 @@ fn localize_backend_parameter_error(text: &str) -> Option<String> {
 
 fn localize_backend_dynamic_error(text: &str) -> Option<String> {
     if let Some(out) = localize_backend_parameter_error(text) {
+        return Some(out);
+    }
+    if let Some(out) = localize_backend_single_slot(
+        text,
+        "app.backend_error.app_msg_check_name_duplicate_dynamic",
+        "检查名称重复：",
+        "",
+    ) {
         return Some(out);
     }
     if let Some(reason) = text

@@ -184,7 +184,7 @@ fn create_table_clickhouse_check_lines(create: &CreateTableState) -> Result<Vec<
         if name.is_empty() {
             return Err("ClickHouse 检查约束需要填写名称".to_string());
         }
-        if !names.insert(name.to_ascii_lowercase()) {
+        if !names.insert(name.to_string()) {
             return Err(format!("检查名称重复：{name}"));
         }
         let expression = check.expression.trim();
@@ -221,7 +221,7 @@ fn create_table_clickhouse_validation_error(create: &CreateTableState) -> Option
 
     let mut names = BTreeSet::new();
     for column in &named_columns {
-        if !names.insert(column.name.trim().to_ascii_lowercase()) {
+        if !names.insert(column.name.trim().to_string()) {
             return Some("字段名不能重复");
         }
         if column.data_type.trim().is_empty() {
@@ -266,8 +266,12 @@ fn create_table_clickhouse_effective_order_by(create: &CreateTableState) -> Stri
     let explicit = create.order_by.trim();
     if !explicit.is_empty() {
         explicit.to_string()
-    } else {
+    } else if create_table_clickhouse_is_merge_tree(create) {
         create_table_clickhouse_order_by(&create.columns)
+    } else {
+        // 非 MergeTree 引擎不支持排序键；字段页的排序键勾选不应被当成显式 ORDER BY
+        // 去触发表引擎校验或生成非法 DDL。
+        String::new()
     }
 }
 
@@ -407,11 +411,10 @@ fn create_table_apply_clickhouse_design_ddl(create: &mut CreateTableState, ddl: 
     // 表达式排序键保持原样，避免误拆。
     if let Some(names) = clickhouse_simple_order_by_columns(&create.order_by) {
         for column in &mut create.columns {
-            column.primary_key = names
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(column.name.trim()));
+            // ClickHouse 标识符区分大小写。
+            column.primary_key = names.iter().any(|name| name.as_str() == column.name.trim());
         }
-        create.order_by = create_table_clickhouse_order_by(&create.columns);
+        // 保留 DDL 的 ORDER BY 原文：重排简单列清单会改变排序键语义。
     }
 
     for entry in create_table_ddl_entries(ddl) {
@@ -421,7 +424,7 @@ fn create_table_apply_clickhouse_design_ddl(create: &mut CreateTableState, ddl: 
         let Some(column) = create
             .columns
             .iter_mut()
-            .find(|column| column.name.trim().eq_ignore_ascii_case(&name))
+            .find(|column| column.name.trim() == name.as_str())
         else {
             continue;
         };
@@ -433,6 +436,35 @@ fn create_table_apply_clickhouse_design_ddl(create: &mut CreateTableState, ddl: 
             column.comment = comment;
         }
     }
+    create.checks = create_table_clickhouse_checks_from_ddl(ddl);
+}
+
+/// ClickHouse SHOW CREATE 的 CHECK 表达式不带外层括号，不能复用要求括号的通用解析。
+fn create_table_clickhouse_checks_from_ddl(ddl: &str) -> Vec<CreateTableCheck> {
+    create_table_ddl_entries(ddl)
+        .into_iter()
+        .filter_map(|entry| {
+            let check_pos = create_table_find_ci(&entry, "CHECK")?;
+            let name = create_table_constraint_name(entry[..check_pos].trim()).unwrap_or_default();
+            let after = entry[check_pos + "CHECK".len()..].trim();
+            let expression = if after.starts_with('(') {
+                create_table_parenthesized(after).unwrap_or_else(|| after.to_string())
+            } else {
+                after.to_string()
+            };
+            (!expression.is_empty()).then_some(CreateTableCheck {
+                id: 0,
+                name,
+                expression,
+                not_enforced: false,
+            })
+        })
+        .enumerate()
+        .map(|(position, mut check)| {
+            check.id = position as u64 + 1;
+            check
+        })
+        .collect()
 }
 
 const CLICKHOUSE_CLAUSE_KEYWORDS: &[&str] = &[
@@ -478,6 +510,11 @@ fn clickhouse_keyword_positions(
     'scan: while index < chars.len() {
         let (offset, ch) = chars[index];
         if let Some(end_quote) = quote {
+            if ch == '\\' {
+                // ClickHouse 字符串用反斜杠转义；跳过被转义的字符，避免引号奇偶错乱。
+                index += 2;
+                continue;
+            }
             if ch == end_quote {
                 quote = None;
             }
@@ -612,7 +649,7 @@ fn clickhouse_ddl_column_parts(entry: &str) -> (Option<String>, Option<String>, 
 fn clickhouse_ddl_column_entry(ddl: &str, name: &str) -> Option<String> {
     create_table_ddl_entries(ddl).into_iter().find(|entry| {
         clickhouse_entry_identifier(entry)
-            .is_some_and(|entry_name| entry_name.eq_ignore_ascii_case(name.trim()))
+            .is_some_and(|entry_name| entry_name == name.trim())
     })
 }
 
@@ -870,19 +907,12 @@ impl TableActionSqlProvider for ClickHouseTableActionSqlProvider {
 
     fn drop_table_sql(
         &self,
-        kind: ObjectKind,
+        _: ObjectKind,
         _: Option<&str>,
         table_name: &str,
     ) -> Result<String, String> {
-        let keyword = if matches!(kind, ObjectKind::View) {
-            "DROP VIEW"
-        } else {
-            "DROP TABLE"
-        };
-        Ok(format!(
-            "{keyword} {};",
-            clickhouse_quote_identifier(table_name)
-        ))
+        // ClickHouse 的物化视图/窗口视图也用 DROP TABLE 删除，DROP VIEW 只接受普通视图。
+        Ok(format!("DROP TABLE {};", clickhouse_quote_identifier(table_name)))
     }
 
     fn truncate_table_sql(
@@ -987,7 +1017,7 @@ mod clickhouse_create_table_tests {
         );
 
         assert_eq!(create.engine, "ReplacingMergeTree(ver)");
-        assert_eq!(create.order_by, "`id`");
+        assert_eq!(create.order_by, "id");
         assert_eq!(create.partition_expression, "toYYYYMM(id)");
         assert_eq!(create.ttl, "id + INTERVAL 1 DAY");
         assert_eq!(create.settings, "index_granularity = 8192");
@@ -1069,6 +1099,85 @@ mod clickhouse_create_table_tests {
     }
 
     #[test]
+    fn composite_type_clears_nullable_and_rename_updates_derived_order_by() {
+        let mut create =
+            CreateTableState::new(ConnectionId(1), Some("db".into()), DatabaseKind::ClickHouse);
+        create.set_column_field(1, CreateTableColumnField::DataType, "Array(String)".into());
+        assert!(
+            !create.columns[0].nullable,
+            "Array cannot stay nullable after switching type"
+        );
+        create.add_column();
+        create.set_column_field(2, CreateTableColumnField::Name, "ts".into());
+        create.set_column_field(2, CreateTableColumnField::DataType, "DateTime".into());
+        create.toggle_column_flag(2, CreateTableColumnFlag::PrimaryKey);
+        assert_eq!(create.order_by, "`id`, `ts`");
+
+        create.set_column_field(2, CreateTableColumnField::Name, "created_at".into());
+        assert_eq!(create.order_by, "`id`, `created_at`");
+        create.remove_column(2);
+        assert_eq!(create.order_by, "`id`");
+    }
+
+    #[test]
+    fn non_merge_tree_engine_ignores_column_sort_keys() {
+        let mut create =
+            CreateTableState::new(ConnectionId(1), Some("db".into()), DatabaseKind::ClickHouse);
+        create.table_name = "logs".into();
+        create.engine = "Log".into();
+        assert_eq!(create.validation_error(), None);
+        let sql = create.sql_preview().expect("Log engine preview");
+        assert!(sql.contains("ENGINE = Log"), "{sql}");
+        assert!(!sql.contains("ORDER BY"), "{sql}");
+    }
+
+    #[test]
+    fn design_keeps_order_by_text_and_parses_unparenthesized_checks() {
+        let ddl = "CREATE TABLE db.items (\
+            `id` UInt64, \
+            `ts` DateTime, \
+            CONSTRAINT c CHECK length(toString(id)) > 0\
+            ) ENGINE = MergeTree ORDER BY (ts, id)";
+        let mut create = design(
+            vec![
+                completion("id", "UInt64", false),
+                completion("ts", "DateTime", false),
+            ],
+            ddl,
+        );
+        assert_eq!(create.order_by, "(ts, id)");
+        assert!(create.columns[0].primary_key);
+        assert!(create.columns[1].primary_key);
+        assert_eq!(create.checks.len(), 1);
+        assert_eq!(create.checks[0].name, "c");
+        assert_eq!(create.checks[0].expression, "length(toString(id)) > 0");
+        create.table_name = "items".into();
+        assert!(
+            create_table_clickhouse_design_statements(&create)
+                .expect("design")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn identifiers_are_case_sensitive_and_escaped_quotes_keep_parsing() {
+        let ddl = r"CREATE TABLE db.items (`a` String, `A` String COMMENT 'it\'s ok') ENGINE = MergeTree ORDER BY a";
+        let mut create = design(
+            vec![
+                completion("a", "String", false),
+                completion("A", "String", false),
+            ],
+            ddl,
+        );
+        assert!(create.columns[0].primary_key);
+        assert!(!create.columns[1].primary_key);
+        assert_eq!(create.columns[1].comment, "it's ok");
+        create.table_name = "items".into();
+        create.mode = CreateTableMode::Create;
+        assert_eq!(create.validation_error(), None);
+    }
+
+    #[test]
     fn table_actions_cover_clickhouse_syntax() {
         let provider = ClickHouseTableActionSqlProvider;
         assert_eq!(
@@ -1081,7 +1190,7 @@ mod clickhouse_create_table_tests {
         );
         assert_eq!(
             provider.drop_table_sql(ObjectKind::View, None, "v"),
-            Ok("DROP VIEW `v`;".to_string())
+            Ok("DROP TABLE `v`;".to_string())
         );
         assert_eq!(
             provider.truncate_table_sql(None, "t", false),

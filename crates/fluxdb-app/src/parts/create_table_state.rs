@@ -223,7 +223,15 @@ impl CreateTableState {
             return;
         };
         let old_name = self.columns[index].name.trim().to_string();
+        let previous_order_by = (self.database_kind == DatabaseKind::ClickHouse)
+            .then(|| create_table_clickhouse_order_by(&self.columns));
         self.columns.remove(index);
+        if let Some(previous) = previous_order_by
+            && !self.order_by.trim().is_empty()
+            && self.order_by.trim() == previous.trim()
+        {
+            self.order_by = create_table_clickhouse_order_by(&self.columns);
+        }
         if !old_name.is_empty() {
             for index in &mut self.indexes {
                 index
@@ -357,6 +365,9 @@ impl CreateTableState {
         value: String,
     ) {
         let provider = create_table_provider(self.database_kind);
+        let clickhouse = self.database_kind == DatabaseKind::ClickHouse;
+        let previous_order_by =
+            clickhouse.then(|| create_table_clickhouse_order_by(&self.columns));
         let Some(column) = self.columns.iter_mut().find(|column| column.id == column_id) else {
             return;
         };
@@ -386,9 +397,17 @@ impl CreateTableState {
             }
             CreateTableColumnField::DataType => {
                 column.set_data_type(provider, value);
+                if clickhouse && !clickhouse_type_can_be_nullable(&column.data_type) {
+                    // 复合类型没有 Nullable 变体；默认新列可空，切换类型后必须同步取消，
+                    // 否则界面会留下无法点击取消的可空勾选并卡住保存。
+                    column.nullable = false;
+                }
             }
             CreateTableColumnField::CustomType => {
                 column.set_data_type(provider, value);
+                if clickhouse && !clickhouse_type_can_be_nullable(&column.data_type) {
+                    column.nullable = false;
+                }
             }
             CreateTableColumnField::Length => {
                 let capabilities = provider.type_capabilities(&column.data_type);
@@ -437,6 +456,14 @@ impl CreateTableState {
                     column.key_length.clear();
                 }
             }
+        }
+        // 勾选排序键后 ORDER BY 文本由当前列名推导；改名必须同步，
+        // 否则保存会带着已不存在的旧列名。显式填写的表达式保持不动。
+        if let (Some(previous), CreateTableColumnField::Name) = (previous_order_by, field)
+            && !self.order_by.trim().is_empty()
+            && self.order_by.trim() == previous.trim()
+        {
+            self.order_by = create_table_clickhouse_order_by(&self.columns);
         }
     }
 

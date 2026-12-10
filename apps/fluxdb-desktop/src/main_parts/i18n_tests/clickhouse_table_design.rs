@@ -186,7 +186,16 @@ fn clickhouse_create_and_design_round_trip_through_ui(cx: &mut TestAppContext) {
         ]
     );
 
-    // 真实 ALTER：修改已有列 + 新增列，保存后再开一次确认刷新。
+    // 真实 ALTER：修改已有列 + 新增列 + 改名，保存后再开一次确认刷新。
+    let renamed = format!("{table}_r");
+    dispatch(
+        cx,
+        AppCommand::SetCreateTableField {
+            tab_id: design_tab,
+            field: CreateTableField::TableName,
+            value: renamed.clone(),
+        },
+    );
     dispatch(
         cx,
         AppCommand::SetCreateTableColumnField {
@@ -220,7 +229,11 @@ fn clickhouse_create_and_design_round_trip_through_ui(cx: &mut TestAppContext) {
     clickhouse_e2e_wait_apply(cx, &view, design_tab);
     dispatch(cx, AppCommand::CloseTab(design_tab));
 
-    let design_tab = match dispatch(cx, AppCommand::OpenDesignTable(object.clone())) {
+    let renamed_object = ObjectPath {
+        name: renamed.clone(),
+        ..object.clone()
+    };
+    let design_tab = match dispatch(cx, AppCommand::OpenDesignTable(renamed_object.clone())) {
         AppEvent::TabOpened(tab_id) => tab_id,
         AppEvent::Failed(error) => panic!("重新打开设计表失败: {}", error.message),
         _ => panic!("设计表页签没有重新打开"),
@@ -237,7 +250,7 @@ fn clickhouse_create_and_design_round_trip_through_ui(cx: &mut TestAppContext) {
     let _ = dispatch(
         cx,
         AppCommand::DropTable {
-            object,
+            object: renamed_object,
             foreign_key_check: ForeignKeyCheckMode::Default,
         },
     );

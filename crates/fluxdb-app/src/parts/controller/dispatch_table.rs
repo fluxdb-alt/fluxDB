@@ -1302,7 +1302,14 @@ impl AppController {
             let CreateTableMode::Design { object, .. } = &create.mode else {
                 return Ok(());
             };
-            object.clone()
+            let mut object = object.clone();
+            // 设计表可能刚执行过 RENAME TABLE；刷新必须按新表名读取，
+            // 否则会查旧名失败并留下可重复执行的改名语句。
+            let renamed = create.table_name.trim();
+            if !renamed.is_empty() {
+                object.name = renamed.to_string();
+            }
+            object
         };
         let fresh = self.prepare_design_table(&object)?;
         if let Some(tab) = self.find_tab_mut(tab_id)

@@ -70,7 +70,9 @@ fn create_table_apply_design_ddl(create: &mut CreateTableState, ddl: &str) {
         create_table_apply_mysql_partition(create, ddl);
     }
     if create.database_kind == DatabaseKind::ClickHouse {
+        // ClickHouse 的 CHECK 不带括号，交给专用解析；通用解析会截断表达式。
         create_table_apply_clickhouse_design_ddl(create, Some(ddl));
+        return;
     }
     create.checks = create_table_checks_from_ddl(ddl);
 }
@@ -204,9 +206,14 @@ fn create_table_parenthesized(text: &str) -> Option<String> {
 fn create_table_matching_paren(text: &str, start: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut quote = None;
+    let mut escaped = false;
     for (index, ch) in text.char_indices().skip_while(|(index, _)| *index < start) {
         if let Some(end_quote) = quote {
-            if ch == end_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == end_quote {
                 quote = None;
             }
             continue;
@@ -231,9 +238,14 @@ fn create_table_split_top_level(text: &str) -> Vec<String> {
     let mut start = 0usize;
     let mut depth = 0usize;
     let mut quote = None;
+    let mut escaped = false;
     for (index, ch) in text.char_indices() {
         if let Some(end_quote) = quote {
-            if ch == end_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == end_quote {
                 quote = None;
             }
             continue;
