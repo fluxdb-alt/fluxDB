@@ -5,6 +5,8 @@
 // `ureq` 与 Connector 的阻塞契约一致。`USE` / `SET` 这类会话状态不保证跨请求
 // 保留，因此每条语句都显式带上目标 database。
 
+use std::io::Read as _;
+
 /// 单次响应体上限。超过时明确报错，而不是无界读进内存。
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -155,6 +157,101 @@ impl ClickHouseClient {
             .map(str::trim)
             .filter(|database| !database.is_empty())
             .or_else(|| use_default_database.then_some(self.database.as_deref()).flatten());
+        let url = self.request_url(
+            None,
+            read_only,
+            database,
+            session_id,
+            query_id,
+            parameters,
+        );
+        self.send(&url, statement.as_bytes())
+    }
+
+    /// 把查询放在 URL、数据放在请求体里发送。
+    ///
+    /// 用于 `INSERT ... FORMAT RawBLOB/Values`：大字段正文作为请求体流式传输，
+    /// SQL 本身保持很小，不触发服务端的查询文本长度限制。
+    pub(crate) fn query_with_body(
+        &self,
+        statement: &str,
+        database: Option<&str>,
+        body: &mut dyn std::io::Read,
+    ) -> fluxdb_core::Result<ClickHouseReply> {
+        let database = database
+            .map(str::trim)
+            .filter(|database| !database.is_empty())
+            .or(self.database.as_deref());
+        let url = self.request_url(Some(statement), false, database, None, None, &[]);
+        self.send(&url, ureq::SendBody::from_reader(body))
+    }
+
+    /// 执行查询并把响应体流式写入 `writer`；用于可能超过内存上限的导出。
+    pub(crate) fn query_to_writer(
+        &self,
+        statement: &str,
+        database: Option<&str>,
+        writer: &mut dyn std::io::Write,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> fluxdb_core::Result<u64> {
+        // 语句只走请求体：同时放进 URL 与服务端会把两段文本拼成一个查询。
+        let database = database
+            .map(str::trim)
+            .filter(|database| !database.is_empty())
+            .or(self.database.as_deref());
+        let url = self.request_url(None, false, database, None, None, &[]);
+        let mut response = self.execute(&url, statement.as_bytes())?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let exception_code = response
+                .headers()
+                .get("x-clickhouse-exception-code")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok());
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(MAX_RESPONSE_BYTES)
+                .read_to_string()
+                .unwrap_or_default();
+            return Err(clickhouse_error(status, exception_code, &body));
+        }
+        let mut reader = response.into_body().into_reader();
+        let mut buffer = [0u8; 64 * 1024];
+        let mut written = 0u64;
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::new(ErrorKind::Cancelled, "备份已取消"));
+            }
+            let read = reader.read(&mut buffer).map_err(|error| {
+                Error::new(
+                    ErrorKind::Query,
+                    format!("读取 ClickHouse 响应失败：{error}"),
+                )
+            })?;
+            if read == 0 {
+                break;
+            }
+            writer.write_all(&buffer[..read]).map_err(|error| {
+                Error::new(
+                    ErrorKind::Internal,
+                    format!("写入备份文件失败：{error}"),
+                )
+            })?;
+            written += read as u64;
+        }
+        Ok(written)
+    }
+
+    fn request_url(
+        &self,
+        query: Option<&str>,
+        read_only: bool,
+        database: Option<&str>,
+        session_id: Option<&str>,
+        query_id: Option<&str>,
+        parameters: &[(String, String)],
+    ) -> String {
         let mut url = self.base_url.clone();
         if let Some(database) = database {
             url.push_str("&database=");
@@ -171,6 +268,10 @@ impl ClickHouseClient {
             url.push_str("&query_id=");
             url.push_str(&percent_encode(query_id));
         }
+        if let Some(query) = query {
+            url.push_str("&query=");
+            url.push_str(&percent_encode(query));
+        }
         // 服务端查询参数与 SQL 文本分离传输，值不参与 SQL 解析。
         for (name, value) in parameters {
             url.push_str("&param_");
@@ -178,33 +279,15 @@ impl ClickHouseClient {
             url.push('=');
             url.push_str(&percent_encode(value));
         }
-        let mut request = self
-            .agent
-            .post(&url)
-            .header("Content-Type", "text/plain; charset=utf-8");
-        if !self.username.is_empty() {
-            request = request.header("X-ClickHouse-User", &self.username);
-        }
-        if !self.password.is_empty() {
-            request = request.header("X-ClickHouse-Key", &self.password);
-        }
+        url
+    }
 
-        let mut response = match request.send(statement.as_bytes()) {
-            Ok(response) => response,
-            Err(ureq::Error::Timeout(_)) => {
-                return Err(Error::new(ErrorKind::Query, "ClickHouse 请求超时"));
-            }
-            Err(ureq::Error::ConnectionFailed) => {
-                return Err(Error::new(ErrorKind::Connection, "无法连接 ClickHouse 服务"));
-            }
-            Err(error) => {
-                return Err(Error::new(
-                    ErrorKind::Connection,
-                    format!("ClickHouse 传输失败：{error}"),
-                ));
-            }
-        };
-
+    fn send(
+        &self,
+        url: &str,
+        body: impl ureq::AsSendBody,
+    ) -> fluxdb_core::Result<ClickHouseReply> {
+        let mut response = self.execute(url, body)?;
         let status = response.status().as_u16();
         let exception_code = response
             .headers()
@@ -236,6 +319,38 @@ impl ClickHouseClient {
         }
 
         Ok(ClickHouseReply { body, written_rows })
+    }
+
+    fn execute(
+        &self,
+        url: &str,
+        body: impl ureq::AsSendBody,
+    ) -> fluxdb_core::Result<ureq::http::Response<ureq::Body>> {
+        let mut request = self
+            .agent
+            .post(url)
+            .header("Content-Type", "text/plain; charset=utf-8");
+        if !self.username.is_empty() {
+            request = request.header("X-ClickHouse-User", &self.username);
+        }
+        if !self.password.is_empty() {
+            request = request.header("X-ClickHouse-Key", &self.password);
+        }
+        match request.send(body) {
+            Ok(response) => Ok(response),
+            Err(ureq::Error::Timeout(_)) => Err(Error::new(
+                ErrorKind::Query,
+                "ClickHouse 请求超时",
+            )),
+            Err(ureq::Error::ConnectionFailed) => Err(Error::new(
+                ErrorKind::Connection,
+                "无法连接 ClickHouse 服务",
+            )),
+            Err(error) => Err(Error::new(
+                ErrorKind::Connection,
+                format!("ClickHouse 传输失败：{error}"),
+            )),
+        }
     }
 }
 

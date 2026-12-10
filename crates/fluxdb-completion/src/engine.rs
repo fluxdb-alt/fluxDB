@@ -961,6 +961,22 @@ mod tests {
         assert_eq!(users.insert_text, "users", "MySQL 裸表名不带 schema 限定");
     }
 
+    #[test]
+    fn clickhouse_dialect_completes_clickhouse_clauses() {
+        let items = candidates_with(&dialect::CLICKHOUSE, "SELECT * FROM users u WHERE u.id = |");
+        assert!(
+            items.iter().any(|item| item.label == "AND"),
+            "{:?}",
+            items.iter().map(|item| &item.label).collect::<Vec<_>>()
+        );
+        let items = candidates_with(&dialect::CLICKHOUSE, "SEL|");
+        assert!(
+            items.iter().any(|item| item.label == "SELECT"),
+            "{:?}",
+            items.iter().map(|item| &item.label).collect::<Vec<_>>()
+        );
+    }
+
     /// 标识符引用字符由方言决定：函数名为包装成 `()` 插入，表名按方言引号。
     #[test]
     fn identifier_quote_follows_dialect() {

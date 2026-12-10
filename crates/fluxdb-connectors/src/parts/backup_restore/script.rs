@@ -163,31 +163,259 @@ fn for_each_statement(
     }
     Ok(())
 }
+/// 去掉 ClickHouse 建表语句末尾的顶层 `SETTINGS ...`，只用于解析校验。
+fn clickhouse_strip_settings(sql: &str) -> String {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let chars: Vec<char> = sql.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == active {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match ch {
+            '\'' | '"' | '`' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && (ch == 's' || ch == 'S') => {
+                let rest: String = chars[index..].iter().collect();
+                let upper = rest.to_ascii_uppercase();
+                if upper.starts_with("SETTINGS")
+                    && chars
+                        .get(index + "SETTINGS".len())
+                        .is_none_or(|ch| !ch.is_ascii_alphanumeric() && *ch != '_')
+                {
+                    return chars[..index]
+                        .iter()
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string();
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    sql.to_string()
+}
+
+/// 取 ClickHouse 视图 DDL 顶层 `AS` 之后的查询文本（`SELECT`/`WITH` 开头）。
+fn clickhouse_view_query(sql: &str) -> Option<&str> {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut previous = None;
+    for (index, ch) in sql.char_indices() {
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == active {
+                quote = None;
+            }
+            previous = Some(ch);
+            continue;
+        }
+        match ch {
+            '\'' | '"' | '`' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0
+                && previous.is_none_or(|c: char| !c.is_alphanumeric() && c != '_')
+                && sql[index..]
+                    .get(..2)
+                    .is_some_and(|word| word.eq_ignore_ascii_case("as")) =>
+            {
+                let after = &sql[index + 2..];
+                let query = after.trim_start();
+                let boundary = after.len() != query.len();
+                let starts_query = ["SELECT", "WITH"].iter().any(|p| {
+                    query
+                        .get(..p.len())
+                        .is_some_and(|word| word.eq_ignore_ascii_case(p))
+                });
+                if boundary && starts_query {
+                    return Some(query);
+                }
+            }
+            _ => {}
+        }
+        previous = Some(ch);
+    }
+    None
+}
+
+/// ClickHouse 脚本是否包含可访问外部资源的表函数或引擎。
+///
+/// 先去掉字符串字面量和空白再匹配，避免把 INSERT 数据里的 `file(` 当成表函数。
+fn clickhouse_contains_external_access(sql: &str) -> bool {
+    let mut code = String::with_capacity(sql.len());
+    let mut quote = None;
+    let mut escaped = false;
+    for ch in sql.chars() {
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == active {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"' | '`') {
+            quote = Some(ch);
+            continue;
+        }
+        if !ch.is_whitespace() {
+            code.push(ch.to_ascii_lowercase());
+        }
+    }
+    const BLOCKED_FUNCTIONS: &[&str] = &[
+        "file(",
+        "url(",
+        "s3(",
+        "s3cluster(",
+        "hdfs(",
+        "remote(",
+        "remotesecure(",
+        "mysql(",
+        "postgresql(",
+        "jdbc(",
+        "odbc(",
+        "mongodb(",
+        "redis(",
+        "sqlite(",
+        "executable(",
+        "input(",
+        "cluster(",
+        "clusterallreplicas(",
+    ];
+    const BLOCKED_ENGINES: &[&str] = &[
+        "engine=file",
+        "engine=url",
+        "engine=s3",
+        "engine=hdfs",
+        "engine=mysql",
+        "engine=postgresql",
+        "engine=jdbc",
+        "engine=odbc",
+        "engine=mongodb",
+        "engine=redis",
+        "engine=sqlite",
+        "engine=executable",
+    ];
+    BLOCKED_FUNCTIONS.iter().any(|pattern| code.contains(pattern))
+        || BLOCKED_ENGINES
+            .iter()
+            .any(|pattern| code.contains(pattern))
+}
+
 fn validate_statement(sql: &str, kind: DatabaseKind) -> fluxdb_core::Result<()> {
     use sqlparser::{
         ast::{
             CopySource, CopyTarget, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
             Statement, Value, visit_expressions, visit_relations,
         },
-        dialect::{MySqlDialect, PostgreSqlDialect},
+        dialect::{
+            ClickHouseDialect as SqlparserClickHouseDialect, MySqlDialect, PostgreSqlDialect,
+        },
         parser::Parser,
     };
     use std::ops::ControlFlow;
-    let dialect: &dyn sqlparser::dialect::Dialect = if kind == DatabaseKind::Postgres {
-        &PostgreSqlDialect {}
-    } else {
-        &MySqlDialect {}
+    let dialect: &dyn sqlparser::dialect::Dialect = match kind {
+        DatabaseKind::Postgres => &PostgreSqlDialect {},
+        DatabaseKind::ClickHouse => &SqlparserClickHouseDialect {},
+        _ => &MySqlDialect {},
     };
     // mysqldump 的 ALTER TABLE ... DISABLE/ENABLE KEYS 是临时禁用/启用索引，
     // 只影响目标表索引，安全；sqlparser 的 MySqlDialect 解析不了，单独放行。
     let upper = sql.trim().to_ascii_uppercase();
+    if kind == DatabaseKind::ClickHouse {
+        let allowed = [
+            "CREATE TABLE ",
+            "CREATE VIEW ",
+            "CREATE MATERIALIZED VIEW ",
+            "CREATE LIVE VIEW ",
+            "CREATE WINDOW VIEW ",
+            "DROP TABLE IF EXISTS ",
+            "DROP VIEW IF EXISTS ",
+            "INSERT INTO ",
+            "TRUNCATE TABLE ",
+        ];
+        if !allowed.iter().any(|prefix| upper.starts_with(prefix)) {
+            return Err(task_error(
+                "ClickHouse 恢复只接受建表/建视图、删表、插入和清空语句；请人工检查",
+            ));
+        }
+        if upper.starts_with("INSERT INTO ") && !upper.contains(" VALUES ") {
+            return Err(task_error(
+                "ClickHouse 恢复只接受带 VALUES 的插入语句，禁止 INSERT ... SELECT",
+            ));
+        }
+        if clickhouse_contains_external_access(sql) {
+            return Err(task_error(
+                "脚本包含可访问外部资源的 ClickHouse 表函数或引擎，禁止自动恢复",
+            ));
+        }
+    }
     if upper.starts_with("ALTER TABLE ")
         && (upper.trim_end().ends_with(" DISABLE KEYS")
             || upper.trim_end().ends_with(" ENABLE KEYS"))
     {
         return Ok(());
     }
-    let statements = Parser::parse_sql(dialect, sql)
+    // sqlparser 不支持物化/实时/窗口视图的 ENGINE、SETTINGS、POPULATE 等子句，
+    // 只解析定义查询：仍能拦截跨库引用；外部表函数/引擎已由整句扫描拦截。
+    if kind == DatabaseKind::ClickHouse
+        && (upper.starts_with("CREATE MATERIALIZED VIEW ")
+            || upper.starts_with("CREATE LIVE VIEW ")
+            || upper.starts_with("CREATE WINDOW VIEW "))
+    {
+        let (name, schema) = read_qualified_ident(sql, 3);
+        if name.is_none() || schema.is_some() {
+            return Err(task_error(
+                "脚本包含显式数据库限定名，不能保证只恢复到选定目标",
+            ));
+        }
+        let query = clickhouse_view_query(sql)
+            .ok_or_else(|| task_error("无法解析视图定义中的查询语句，请人工检查脚本"))?;
+        let statements = Parser::parse_sql(dialect, query)
+            .map_err(|_| task_error("SQL 含无法可靠解析的语句，自动恢复已停止；请人工检查脚本"))?;
+        for statement in &statements {
+            let relations = visit_relations(statement, |name| {
+                if name.0.len() > 1 {
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            });
+            if relations.is_break() {
+                return Err(task_error(
+                    "脚本包含显式数据库限定名，不能保证只恢复到选定目标",
+                ));
+            }
+        }
+        return Ok(());
+    }
+    // sqlparser 的 ClickHouseDialect 不解析建表末尾的 SETTINGS 子句；
+    // 它只是表级参数，去掉后再做结构校验，执行时仍使用原始语句。
+    let parse_sql = if kind == DatabaseKind::ClickHouse {
+        clickhouse_strip_settings(sql)
+    } else {
+        sql.to_string()
+    };
+    let statements = Parser::parse_sql(dialect, &parse_sql)
         .map_err(|_| task_error("SQL 含无法可靠解析的语句，自动恢复已停止；请人工检查脚本"))?;
     if statements.len() != 1 {
         return Err(task_error("恢复语句边界不明确"));
@@ -202,6 +430,7 @@ fn validate_statement(sql: &str, kind: DatabaseKind) -> fluxdb_core::Result<()> 
             "CREATE SCHEMA ",
             "CREATE TABLE ",
             "CREATE VIEW ",
+            "CREATE MATERIALIZED VIEW ",
             "CREATE SEQUENCE ",
             "CREATE INDEX ",
             "CREATE UNIQUE INDEX ",
@@ -215,6 +444,8 @@ fn validate_statement(sql: &str, kind: DatabaseKind) -> fluxdb_core::Result<()> 
             "LOCK TABLE ",
             "LOCK TABLES ",
             "UNLOCK TABLES",
+            // 仅 ClickHouse 使用；已在上面的 CH 专属白名单中校验。
+            "TRUNCATE TABLE ",
         ];
         let sequence = rendered.starts_with("SELECT PG_CATALOG.SETVAL(")
             || rendered.starts_with("SELECT PG_CATALOG.SET_CONFIG('SEARCH_PATH', '', FALSE)");
@@ -238,7 +469,13 @@ fn validate_statement(sql: &str, kind: DatabaseKind) -> fluxdb_core::Result<()> 
             || rendered.contains("INTO DUMPFILE")
             || rendered.contains("DIRECTORY")
             || rendered.contains("TABLESPACE")
-            || rendered.contains(" AS SELECT ")
+            // CREATE TABLE ... AS SELECT 会把数据来源藏进 DDL；视图的 AS SELECT 是定义本身。
+            || (rendered.contains(" AS SELECT ")
+                && !(kind == DatabaseKind::ClickHouse
+                    && (rendered.starts_with("CREATE VIEW ")
+                        || rendered.starts_with("CREATE MATERIALIZED VIEW ")
+                        || rendered.starts_with("CREATE LIVE VIEW ")
+                        || rendered.starts_with("CREATE WINDOW VIEW "))))
         {
             return Err(task_error("脚本包含无法安全限定范围的对象定义"));
         }
@@ -264,6 +501,11 @@ fn validate_statement(sql: &str, kind: DatabaseKind) -> fluxdb_core::Result<()> 
         let blocked_function = std::cell::RefCell::new(None);
         let expressions = visit_expressions(statement, |expr| {
             if let Expr::Function(function) = expr {
+                // ClickHouse 的标量函数数量多且持续新增，逐个白名单会让合法备份无法恢复；
+                // 外部资源访问已在语句级按表函数/引擎名拦截。
+                if kind == DatabaseKind::ClickHouse {
+                    return ControlFlow::Continue(());
+                }
                 let name = function.name.to_string().to_ascii_lowercase();
                 // MySQL 前缀索引 `KEY idx (col(255))` 会被解析成函数 `col(255)`。
                 // 参数全为纯数字字面量且名字是单段标识符时按列前缀对待，不是真正的函数调用。
@@ -424,4 +666,45 @@ fn validate_statement(sql: &str, kind: DatabaseKind) -> fluxdb_core::Result<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod clickhouse_restore_script_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_clickhouse_ddl_and_values_insert() {
+        for sql in [
+            "CREATE TABLE `t` (`id` UInt64, `s` Nullable(String)) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8192",
+            "CREATE VIEW `v` (`id` UInt64) AS SELECT `id` FROM `t`",
+            "CREATE MATERIALIZED VIEW `mv` TO `t` AS SELECT `id` FROM `src`",
+            "CREATE MATERIALIZED VIEW `mv` ENGINE = MergeTree ORDER BY `id` AS SELECT `id` FROM `src`",
+            "CREATE MATERIALIZED VIEW `mv` ENGINE = MergeTree ORDER BY 名称 AS SELECT `id` FROM `src`",
+            "CREATE LIVE VIEW `lv` AS SELECT `id` FROM `src`",
+            "CREATE WINDOW VIEW `wv` AS SELECT `id` FROM `src`",
+            "INSERT INTO `t` (`id`, `s`) VALUES (1, 'a')",
+            "DROP TABLE IF EXISTS `t`",
+            "TRUNCATE TABLE `t`",
+        ] {
+            validate_statement(sql, DatabaseKind::ClickHouse).expect(sql);
+        }
+    }
+
+    #[test]
+    fn rejects_clickhouse_insert_select_and_external_access() {
+        for sql in [
+            "INSERT INTO `t` (`id`) SELECT `id` FROM `other`",
+            "CREATE TABLE `t` ENGINE = File(CSV, 'x.csv')",
+            "CREATE TABLE `t` AS SELECT * FROM file('x.csv')",
+            "ALTER TABLE `t` DELETE WHERE 1",
+            "CREATE MATERIALIZED VIEW `other`.`mv` AS SELECT `id` FROM `src`",
+            "CREATE MATERIALIZED VIEW `mv` AS SELECT `id` FROM `other`.`t`",
+            "CREATE LIVE VIEW `lv` AS SELECT `id` FROM `other`.`t`",
+        ] {
+            assert!(
+                validate_statement(sql, DatabaseKind::ClickHouse).is_err(),
+                "{sql}"
+            );
+        }
+    }
 }

@@ -52,6 +52,8 @@ pub enum SqlDialect {
     Oracle,
     /// 达梦。PL/SQL 与 Oracle 同源，关键字表共用；分页/`TOP` 差异走补全引擎的词表。
     Dameng,
+    /// ClickHouse。反引号标识符、`PREWHERE`/`SETTINGS` 等专有关键字来自补全词表。
+    ClickHouse,
 }
 
 impl SqlDialect {
@@ -65,6 +67,7 @@ impl SqlDialect {
             SqlDialect::SqlServer => "sql_sqlserver",
             SqlDialect::Oracle => "sql_oracle",
             SqlDialect::Dameng => "sql_dameng",
+            SqlDialect::ClickHouse => "sql_clickhouse",
         }
     }
 
@@ -77,6 +80,7 @@ impl SqlDialect {
             SqlDialect::SqlServer => "SQL Server",
             SqlDialect::Oracle => "Oracle",
             SqlDialect::Dameng => "Dameng",
+            SqlDialect::ClickHouse => "ClickHouse",
         }
     }
 
@@ -90,6 +94,7 @@ impl SqlDialect {
             SqlDialect::SqlServer => "--",
             SqlDialect::Oracle => "--",
             SqlDialect::Dameng => "--",
+            SqlDialect::ClickHouse => "--",
         })
     }
 
@@ -112,6 +117,7 @@ impl SqlDialect {
             SqlDialect::SqlServer => SQLSERVER_KEYWORDS,
             SqlDialect::Oracle => ORACLE_TABLE.as_slice(),
             SqlDialect::Dameng => DAMENG_TABLE.as_slice(),
+            SqlDialect::ClickHouse => CLICKHOUSE_TABLE.as_slice(),
         }
     }
 
@@ -127,10 +133,9 @@ impl SqlDialect {
             DatabaseKind::Dameng => SqlDialect::Dameng,
             DatabaseKind::Oracle => SqlDialect::Oracle,
             DatabaseKind::SqlServer => SqlDialect::SqlServer,
-            // ClickHouse 与 MySQL 一样用反引号标识符；非 SQL 类型仅作兜底。
-            DatabaseKind::ClickHouse | DatabaseKind::MongoDb | DatabaseKind::Redis => {
-                SqlDialect::Mysql
-            }
+            DatabaseKind::ClickHouse => SqlDialect::ClickHouse,
+            // 非 SQL 类型仅作兜底。
+            DatabaseKind::MongoDb | DatabaseKind::Redis => SqlDialect::Mysql,
         }
     }
 
@@ -146,6 +151,7 @@ impl SqlDialect {
             SqlDialect::SqlServer => DatabaseKind::SqlServer,
             SqlDialect::Oracle => DatabaseKind::Oracle,
             SqlDialect::Dameng => DatabaseKind::Dameng,
+            SqlDialect::ClickHouse => DatabaseKind::ClickHouse,
         }
     }
 
@@ -163,6 +169,10 @@ static ORACLE_TABLE: std::sync::LazyLock<Vec<KeywordDef>> =
 /// 达梦关键字 / 函数表，由补全引擎的 `DAMENG` 词表生成。
 static DAMENG_TABLE: std::sync::LazyLock<Vec<KeywordDef>> =
     std::sync::LazyLock::new(|| completion_keyword_defs(&fluxdb_completion::DAMENG));
+
+/// ClickHouse 关键字 / 函数表，由补全引擎的 `CLICKHOUSE` 词表生成。
+static CLICKHOUSE_TABLE: std::sync::LazyLock<Vec<KeywordDef>> =
+    std::sync::LazyLock::new(|| completion_keyword_defs(&fluxdb_completion::CLICKHOUSE));
 
 /// 把补全方言的关键字 / 函数词表转成 [`KeywordDef`]。
 ///
@@ -191,10 +201,10 @@ fn completion_keyword_defs(
 /// 达梦常用函数与伪列；MongoDB/Redis 没有 SQL 条件，返回空表。
 pub fn data_filter_keywords(kind: DatabaseKind) -> Vec<KeywordDef> {
     match kind {
-        DatabaseKind::MySql
-        | DatabaseKind::TiDb
-        | DatabaseKind::MariaDb
-        | DatabaseKind::ClickHouse => MYSQL_KEYWORDS.to_vec(),
+        DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
+            MYSQL_KEYWORDS.to_vec()
+        }
+        DatabaseKind::ClickHouse => CLICKHOUSE_TABLE.to_vec(),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => POSTGRES_KEYWORDS.to_vec(),
         DatabaseKind::Sqlite => SQLITE_KEYWORDS.to_vec(),
         DatabaseKind::SqlServer => SQLSERVER_KEYWORDS.to_vec(),
@@ -659,6 +669,24 @@ mod dialect_oracle_tests {
         }
         assert!(!dialect.is_keyword("limit"), "Oracle 没有 LIMIT");
         assert!(dialect.is_keyword("rownum"));
+    }
+
+    /// ClickHouse 不能落回 MySQL 方言：那会把 `PREWHERE`/`SETTINGS` 漏掉，
+    /// 又把 MySQL 的 `AUTO_INCREMENT` 等不存在语法当成关键字。
+    #[test]
+    fn clickhouse_keeps_its_own_dialect_and_keywords() {
+        assert_eq!(
+            SqlDialect::from_database_kind(DatabaseKind::ClickHouse),
+            SqlDialect::ClickHouse
+        );
+        assert_eq!(
+            SqlDialect::ClickHouse.database_kind(),
+            DatabaseKind::ClickHouse
+        );
+        for word in ["prewhere", "settings", "final", "sample"] {
+            assert!(SqlDialect::ClickHouse.is_keyword(word), "{word} 应被 ClickHouse 词表收录");
+        }
+        assert!(!SqlDialect::ClickHouse.is_keyword("auto_increment"));
     }
 
     /// 高亮路径按词表分类：函数名要给 `function` 颜色，不能被当成关键字。

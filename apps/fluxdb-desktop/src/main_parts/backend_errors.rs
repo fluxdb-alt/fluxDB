@@ -517,6 +517,21 @@ fn localize_backend_error_text(text: &str) -> String {
         "重命名只接受单段新表名（不带数据库）" => {
             "app.backend_error.app_msg_clickhouse_rename_single_segment"
         }
+        "ClickHouse 系统库为只读，不能修改数据" => {
+            "app.backend_error.app_msg_clickhouse_system_database_read_only"
+        }
+        "ClickHouse 未返回建表语句" => {
+            "app.backend_error.app_msg_clickhouse_backup_ddl_missing"
+        }
+        "ClickHouse 恢复只接受建表/建视图、删表、插入和清空语句；请人工检查" => {
+            "app.backend_error.app_msg_clickhouse_restore_statement_unsupported"
+        }
+        "ClickHouse 恢复只接受带 VALUES 的插入语句，禁止 INSERT ... SELECT" => {
+            "app.backend_error.app_msg_clickhouse_restore_insert_select_unsupported"
+        }
+        "脚本包含可访问外部资源的 ClickHouse 表函数或引擎，禁止自动恢复" => {
+            "app.backend_error.app_msg_clickhouse_restore_external_access"
+        }
         "PostgreSQL 不支持 NOT ENFORCED 检查约束" => "app.backend_error.app_msg_pg_not_enforced_unsupported",
         "触发器名称不能为空" => "app.backend_error.app_msg_trigger_name_required",
         "触发器定义不能为空" => "app.backend_error.app_msg_trigger_definition_required",
@@ -773,6 +788,38 @@ fn localize_backend_dynamic_error(text: &str) -> Option<String> {
     ) {
         return Some(out);
     }
+    if let Some(out) = localize_backend_single_slot(
+        text,
+        "app.backend_error.app_msg_clickhouse_key_column_immutable_dynamic",
+        "字段 ",
+        " 属于 ClickHouse 主键/排序/分区/采样键，不能直接更新",
+    ) {
+        return Some(out);
+    }
+    if let Some(out) = localize_backend_single_slot(
+        text,
+        "app.backend_error.app_msg_clickhouse_computed_column_immutable_dynamic",
+        "字段 ",
+        " 是 ALIAS/MATERIALIZED 列，不能直接更新",
+    ) {
+        return Some(out);
+    }
+    if let Some(out) = localize_backend_single_slot(
+        text,
+        "app.backend_error.app_msg_clickhouse_identity_count_dynamic",
+        "行身份命中 ",
+        " 行（需要恰好 1 行），已取消提交；请刷新后重试",
+    ) {
+        return Some(out);
+    }
+    if let Some(out) = localize_backend_single_slot(
+        text,
+        "app.backend_error.app_msg_clickhouse_engine_mutation_unsupported_dynamic",
+        "ClickHouse 表引擎 ",
+        " 不支持行更新/删除；仅 MergeTree 家族支持",
+    ) {
+        return Some(out);
+    }
     if let Some(reason) = text
         .strip_prefix("正在压缩上下文（")
         .and_then(|value| value.strip_suffix("）…"))
@@ -882,6 +929,12 @@ fn localize_backend_dynamic_error(text: &str) -> Option<String> {
             " 无法建立连接：",
             "）",
         ),
+        (
+            "app.backend_error.app_msg_clickhouse_restore_statement_failed_dynamic",
+            "第 ",
+            " 条语句执行失败：",
+            "；此前已执行的语句不会回滚",
+        ),
     ];
     for (key, prefix, middle, suffix) in TWO_SLOT {
         if let Some(out) = localize_backend_two_slot(text, key, prefix, middle, suffix) {
@@ -894,6 +947,16 @@ fn localize_backend_dynamic_error(text: &str) -> Option<String> {
             "app.backend_error.dyn_upload_too_large",
             "上传文件超过 ",
             " MB，超过单个大字段的暂存上限，请拆分或缩小文件后重试",
+        ),
+        (
+            "app.backend_error.app_msg_clickhouse_backup_object_missing_dynamic",
+            "所选对象在数据库中不存在：",
+            "",
+        ),
+        (
+            "app.backend_error.app_msg_clickhouse_backup_object_unsupported_dynamic",
+            "暂不支持备份该 ClickHouse 对象类型：",
+            "",
         ),
         (
             "app.backend_error.dyn_readwrite_statement_rejected",

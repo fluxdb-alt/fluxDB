@@ -68,6 +68,24 @@ impl DatabaseKind {
         !matches!(self, DatabaseKind::MongoDb | DatabaseKind::Redis)
     }
 
+    /// 是否为数据库自带的系统库/元数据库。
+    ///
+    /// 名称按小写比较。ClickHouse 的 `system` 只对本方言生效，避免把其它数据库中
+    /// 用户自建的 `system` 库误隐藏；`default` 是 ClickHouse 普通库，保持可见。
+    pub fn is_system_database_name(self, name: &str) -> bool {
+        let name = name.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            return false;
+        }
+        if matches!(self, DatabaseKind::ClickHouse) && name == "system" {
+            return true;
+        }
+        matches!(
+            name.as_str(),
+            "information_schema" | "mysql" | "performance_schema" | "sys" | "admin" | "local"
+        )
+    }
+
     /// 是否支持连接级「服务器状态」面板。
     ///
     /// 这些数据库都实现了会话/锁等待/状态的只读读取与终止入口；
@@ -87,12 +105,13 @@ impl DatabaseKind {
         )
     }
 
-    /// 是否支持「按块追加写入」大字段（上传替换的流式路径）。
+    /// 是否支持「分块传输」写入大字段（上传替换的流式路径）。
     ///
-    /// 只有实现了逐块追加的连接器才返回 true。Oracle/达梦暂时为 false；
-    /// Kingbase 也未在真实实例上验证逐块写入，先按 false 让上层明确拒绝超阈值上传。
-    /// 它们的真流式路径依赖 LOB 定位符与驱动侧写接口，尚未在本仓库验证过，
-    /// 与其给出一个可能写坏数据的路径，不如让上层明确拒绝超阈值上传。
+    /// MySQL/SQLite/PostgreSQL 按块追加；ClickHouse 先把正文流式写入临时表，
+    /// 再由 mutation 整值替换。Oracle/达梦暂时为 false；Kingbase 也未在真实实例上
+    /// 验证逐块写入，先按 false 让上层明确拒绝超阈值上传。它们的真流式路径依赖
+    /// LOB 定位符与驱动侧写接口，尚未在本仓库验证过，与其给出一个可能写坏数据的
+    /// 路径，不如让上层明确拒绝超阈值上传。
     ///
     /// 判定必须在上传暂存**之前**使用，避免先落几百 MiB 再在提交时失败。
     pub fn supports_streamed_lob_write(self) -> bool {
@@ -104,6 +123,7 @@ impl DatabaseKind {
                 | DatabaseKind::Sqlite
                 | DatabaseKind::Postgres
                 | DatabaseKind::SqlServer
+                | DatabaseKind::ClickHouse
         )
     }
 }
@@ -657,5 +677,23 @@ fn connection_option_is_true(value: Option<&String>) -> bool {
     value
         .map(|v| v.trim().to_ascii_lowercase())
         .is_some_and(|v| matches!(v.as_str(), "true" | "y" | "yes" | "1" | "on"))
+}
+
+#[cfg(test)]
+mod system_database_tests {
+    use super::*;
+
+    #[test]
+    fn clickhouse_system_is_hidden_but_default_is_visible() {
+        assert!(DatabaseKind::ClickHouse.is_system_database_name("system"));
+        assert!(DatabaseKind::ClickHouse.is_system_database_name("SYSTEM"));
+        assert!(!DatabaseKind::ClickHouse.is_system_database_name("default"));
+    }
+
+    #[test]
+    fn user_database_named_system_is_only_hidden_for_clickhouse() {
+        assert!(!DatabaseKind::MySql.is_system_database_name("system"));
+        assert!(DatabaseKind::MySql.is_system_database_name("mysql"));
+    }
 }
 

@@ -148,6 +148,11 @@ fn clickhouse_execute_statement(
                     parsed.rows = parsed.rows.into_iter().skip(start).take(end - start).collect();
                 }
                 let returned_rows = parsed.rows.len() as u64;
+                let owner =
+                    fluxdb_core::result_content_owner(request.session_id, request.connection_id);
+                for row in &mut parsed.rows {
+                    spill_large_cells(&owner, &mut row.values)?;
+                }
                 let page = DataPage {
                     columns: parsed.columns,
                     rows: parsed.rows,

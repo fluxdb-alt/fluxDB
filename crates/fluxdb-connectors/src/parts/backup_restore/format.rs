@@ -29,6 +29,7 @@ pub fn format_for_execution(
         ) => true,
         (DatabaseKind::SqlServer, BackupExecution::SqlDump) => true,
         (DatabaseKind::Oracle, BackupExecution::SqlDump) => true,
+        (DatabaseKind::ClickHouse, BackupExecution::SqlDump) => true,
         (DatabaseKind::MongoDb, BackupExecution::MongoDump) => true,
         _ => false,
     };

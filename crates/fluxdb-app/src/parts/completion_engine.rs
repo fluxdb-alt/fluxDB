@@ -13,10 +13,10 @@ use fluxdb_completion::{
 /// 连接类型 → 补全方言（TiDB 与 MySQL 语法一致；Mongo/Redis 走通用词表）。
 fn app_completion_dialect(kind: DatabaseKind) -> &'static dyn CompletionDialect {
     match kind {
-        DatabaseKind::MySql
-        | DatabaseKind::TiDb
-        | DatabaseKind::MariaDb
-        | DatabaseKind::ClickHouse => &fluxdb_completion::MYSQL,
+        DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
+            &fluxdb_completion::MYSQL
+        }
+        DatabaseKind::ClickHouse => &fluxdb_completion::CLICKHOUSE,
         DatabaseKind::Sqlite => &fluxdb_completion::SQLITE,
         DatabaseKind::Postgres | DatabaseKind::Kingbase => &fluxdb_completion::POSTGRES,
         DatabaseKind::Dameng => &fluxdb_completion::DAMENG,

@@ -130,6 +130,23 @@ fn classify(
         let (name, schema) = read_qualified_ident(raw, 2);
         return (StmtKind::TableDdl, name, schema);
     }
+    // ClickHouse 备份按对象选择，视图（含物化/窗口/实时视图）也是可恢复对象；
+    // 归入 TableDdl 才能被逐表决策过滤。
+    if kind == DatabaseKind::ClickHouse
+        && (upper.starts_with("DROP VIEW")
+            || upper.starts_with("CREATE VIEW")
+            || upper.starts_with("CREATE MATERIALIZED VIEW")
+            || upper.starts_with("CREATE LIVE VIEW")
+            || upper.starts_with("CREATE WINDOW VIEW"))
+    {
+        let skip = if upper.starts_with("CREATE VIEW ") || upper.starts_with("DROP VIEW") {
+            2
+        } else {
+            3
+        };
+        let (name, schema) = read_qualified_ident(raw, skip);
+        return (StmtKind::TableDdl, name, schema);
+    }
     if upper.starts_with("INSERT INTO") {
         let (name, schema) = read_qualified_ident(raw, 2);
         return (StmtKind::TableData, name, schema);
@@ -387,7 +404,12 @@ pub(crate) fn reconstruct_sql(
         }
     }
     // MySQL：存在清空后导入时用 FOREIGN_KEY_CHECKS 包裹，避免 DELETE 触发外键失败。
-    if any_truncate && kind != DatabaseKind::Postgres {
+    if any_truncate
+        && !matches!(
+            kind,
+            DatabaseKind::Postgres | DatabaseKind::ClickHouse
+        )
+    {
         let mut sql = String::from("SET FOREIGN_KEY_CHECKS=0;\n");
         sql.push_str(&body);
         sql.push_str("SET FOREIGN_KEY_CHECKS=1;\n");
@@ -406,6 +428,11 @@ fn truncate_statement(kind: DatabaseKind, schema: Option<&str>, key: &str) -> St
             .strip_prefix(&format!("{schema}."))
             .unwrap_or(key);
         format!("TRUNCATE TABLE \"{schema}\".\"{bare}\" RESTART IDENTITY;")
+    } else if kind == DatabaseKind::ClickHouse {
+        format!(
+            "TRUNCATE TABLE {};",
+            fluxdb_core::ClickHouseDialect.quote_identifier(key)
+        )
     } else {
         format!("DELETE FROM `{key}`;")
     }

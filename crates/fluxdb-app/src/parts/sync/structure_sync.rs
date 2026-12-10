@@ -43,6 +43,7 @@ impl AppController {
         let (source_config, target_config) =
             self.sync_endpoint_configs(&request.source, &request.target)?;
         ensure_data_sync_comparable(&source_config, &target_config)?;
+        ensure_structure_sync_kinds(source_config.kind, target_config.kind)?;
         let cross_type = !structure_kinds_compatible(source_config.kind, target_config.kind);
 
         let source_tables = inventory::endpoint_tables(self, &request.source)?;
@@ -124,6 +125,7 @@ impl AppController {
         let (source_config, target_config) =
             self.sync_endpoint_configs(&request.source, &request.target)?;
         ensure_data_sync_comparable(&source_config, &target_config)?;
+        ensure_structure_sync_kinds(source_config.kind, target_config.kind)?;
         crate::ensure_read_only_allows(&target_config, WriteIntent::Mutation)?;
         let cross_type = !structure_kinds_compatible(source_config.kind, target_config.kind);
 
@@ -605,6 +607,23 @@ fn drop_extra_table(
 }
 
 /// 读取单表结构快照；元数据不完整时抛错，由调用方降级为该表失败。
+/// ClickHouse 的建表必须带引擎与排序键，跨类型 DDL/类型映射尚未覆盖；
+/// 在预览前明确拒绝，避免生成无法执行的 `CREATE TABLE`。
+fn ensure_structure_sync_kinds(
+    source: DatabaseKind,
+    target: DatabaseKind,
+) -> fluxdb_core::Result<()> {
+    if source != target
+        && (source == DatabaseKind::ClickHouse || target == DatabaseKind::ClickHouse)
+    {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "ClickHouse 结构同步仅支持同类型连接之间进行",
+        ));
+    }
+    Ok(())
+}
+
 fn load_table_def(config: &ConnectionConfig, path: &ObjectPath) -> fluxdb_core::Result<TableDef> {
     let metadata = connector_for(config)?.load_table_design_metadata(path)?;
     table_def_from_metadata(&metadata).map_err(|reason| {
@@ -635,6 +654,20 @@ mod tests {
     use super::super::test_support::{create_sqlite, execute, temp_db};
     use super::*;
     use crate::SyncEndpoint;
+
+    #[test]
+    fn clickhouse_cross_type_structure_sync_is_rejected() {
+        assert!(
+            ensure_structure_sync_kinds(DatabaseKind::ClickHouse, DatabaseKind::ClickHouse).is_ok()
+        );
+        assert!(ensure_structure_sync_kinds(DatabaseKind::MySql, DatabaseKind::MySql).is_ok());
+        assert!(
+            ensure_structure_sync_kinds(DatabaseKind::ClickHouse, DatabaseKind::MySql).is_err()
+        );
+        assert!(
+            ensure_structure_sync_kinds(DatabaseKind::MySql, DatabaseKind::ClickHouse).is_err()
+        );
+    }
 
     #[test]
     fn sqlite_preview_and_execute_add_missing_column_only() {

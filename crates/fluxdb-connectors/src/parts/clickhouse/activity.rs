@@ -132,6 +132,49 @@ pub(crate) fn clickhouse_kill_query(
     Ok(())
 }
 
+/// 一键维护：只有 `OPTIMIZE TABLE` 有等价语义，逐张 MergeTree 表触发合并。
+///
+/// ClickHouse 没有 `ANALYZE`/`VACUUM`/`REINDEX`；视图与外部引擎表执行 OPTIMIZE
+/// 会报错，所以只对 MergeTree 家族发起，任一张表失败即中止。
+pub(crate) fn clickhouse_server_maintenance(
+    config: &ConnectionConfig,
+    request: &ServerMaintenanceRequest,
+) -> fluxdb_core::Result<String> {
+    if config.is_read_only() {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "只读连接不允许执行维护",
+        ));
+    }
+    if request.action != ServerMaintenanceAction::Optimize {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "该维护动作不适用于 ClickHouse",
+        ));
+    }
+    let database = request.database.trim();
+    if database.is_empty() {
+        return Err(Error::new(ErrorKind::Query, "维护需要指定数据库"));
+    }
+    let client = ClickHouseClient::connect(config)?;
+    let sql = format!(
+        "SELECT name FROM system.tables \
+         WHERE database = {} AND NOT is_temporary AND engine LIKE '%MergeTree' \
+         ORDER BY name",
+        clickhouse_sql_string(database)
+    );
+    let page = clickhouse_query_page(&client, &sql)?;
+    for name in page
+        .rows
+        .iter()
+        .filter_map(|row| row.values.first().and_then(clickhouse_cell_text))
+    {
+        let table = fluxdb_core::ClickHouseDialect.quote_identifier(&name);
+        client.query_on(&format!("OPTIMIZE TABLE {table}"), false, Some(database))?;
+    }
+    Ok(String::new())
+}
+
 fn clickhouse_first_cell(
     client: &ClickHouseClient,
     sql: &str,

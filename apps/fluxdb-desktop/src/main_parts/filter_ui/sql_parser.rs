@@ -1153,8 +1153,11 @@ fn data_change_sql_preview(
             .collect::<Vec<_>>()
             .join(", ");
         let where_clause = row_identity_sql(&update.identity, db_kind);
-        statements.push(format!(
-            "UPDATE {table} SET {assignments} WHERE {where_clause};"
+        statements.push(row_update_statement(
+            db_kind,
+            &table,
+            &assignments,
+            &where_clause,
         ));
     }
 
@@ -1185,9 +1188,10 @@ fn data_change_sql_preview(
     }
 
     for identity in &changes.deletes {
-        statements.push(format!(
-            "DELETE FROM {table} WHERE {};",
-            row_identity_sql(identity, db_kind)
+        statements.push(row_delete_statement(
+            db_kind,
+            &table,
+            &row_identity_sql(identity, db_kind),
         ));
     }
 
@@ -1345,12 +1349,34 @@ fn row_update_sql(object: &ObjectPath, fields: &[RowFieldSnapshot], db_kind: Dat
     } else {
         identity.as_str()
     };
-    format!(
-        "UPDATE {} SET {} WHERE {};",
-        sql_qualified_object_name(object, db_kind),
-        assignments,
-        where_clause
+    row_update_statement(
+        db_kind,
+        &sql_qualified_object_name(object, db_kind),
+        &assignments,
+        &where_clause,
     )
+}
+
+/// ClickHouse 的行更新/删除走 `ALTER TABLE` mutation；其余方言沿用 UPDATE/DELETE。
+fn row_update_statement(
+    db_kind: DatabaseKind,
+    table: &str,
+    assignments: &str,
+    where_clause: &str,
+) -> String {
+    if db_kind == DatabaseKind::ClickHouse {
+        format!("ALTER TABLE {table} UPDATE {assignments} WHERE {where_clause};")
+    } else {
+        format!("UPDATE {table} SET {assignments} WHERE {where_clause};")
+    }
+}
+
+fn row_delete_statement(db_kind: DatabaseKind, table: &str, where_clause: &str) -> String {
+    if db_kind == DatabaseKind::ClickHouse {
+        format!("ALTER TABLE {table} DELETE WHERE {where_clause};")
+    } else {
+        format!("DELETE FROM {table} WHERE {where_clause};")
+    }
 }
 
 fn row_identity_sql(identity: &RowIdentity, db_kind: DatabaseKind) -> String {
@@ -1441,6 +1467,26 @@ mod sql_parser_tests {
         assert_eq!(
             trim_suffix_case_insensitive("名字 IS NULL", " IS NULL"),
             Some("名字")
+        );
+    }
+
+    #[test]
+    fn clickhouse_row_sql_uses_alter_table_mutations() {
+        assert_eq!(
+            row_update_statement(DatabaseKind::ClickHouse, "`db`.`t`", "`a` = 1", "`id` = 2"),
+            "ALTER TABLE `db`.`t` UPDATE `a` = 1 WHERE `id` = 2;"
+        );
+        assert_eq!(
+            row_delete_statement(DatabaseKind::ClickHouse, "`db`.`t`", "`id` = 2"),
+            "ALTER TABLE `db`.`t` DELETE WHERE `id` = 2;"
+        );
+        assert_eq!(
+            row_update_statement(DatabaseKind::MySql, "`db`.`t`", "`a` = 1", "`id` = 2"),
+            "UPDATE `db`.`t` SET `a` = 1 WHERE `id` = 2;"
+        );
+        assert_eq!(
+            row_delete_statement(DatabaseKind::MySql, "`db`.`t`", "`id` = 2"),
+            "DELETE FROM `db`.`t` WHERE `id` = 2;"
         );
     }
 }

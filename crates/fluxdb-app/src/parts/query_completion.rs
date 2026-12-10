@@ -163,7 +163,7 @@ pub fn identifier_needs_quote(
 
 /// 按方言给标识符加引号并对内部引号做转义（P1.6）。
 ///
-/// 规则：MySQL/TiDB 用反引号；SQL Server 用方括号；其余用双引号。
+/// 规则：MySQL/TiDB/ClickHouse 用反引号；SQL Server 用方括号；其余用双引号。
 /// 普通安全标识符（非保留字、无特殊字符）原样返回，避免候选过度带引号。
 pub fn quote_identifier(name: &str, kind: DatabaseKind, reserved: impl Fn(&str) -> bool) -> String {
     if !identifier_needs_quote(name, kind, &reserved) {
@@ -173,6 +173,7 @@ pub fn quote_identifier(name: &str, kind: DatabaseKind, reserved: impl Fn(&str) 
         DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
             fluxdb_core::MySqlDialect.quote_identifier(name)
         }
+        DatabaseKind::ClickHouse => fluxdb_core::ClickHouseDialect.quote_identifier(name),
         DatabaseKind::SqlServer => fluxdb_core::SqlServerDialect.quote_identifier(name),
         _ => fluxdb_core::PostgresDialect.quote_identifier(name),
     }
@@ -262,4 +263,21 @@ fn completion_top_candidates(items: &[QueryCompletionItem], limit: usize) -> Str
         out.push_str(&format!("{:?}:{}", item.kind, item.label));
     }
     out
+}
+
+#[cfg(test)]
+mod query_completion_tests {
+    use super::*;
+
+    #[test]
+    fn clickhouse_quotes_identifiers_with_backticks() {
+        assert_eq!(
+            quote_identifier("order", DatabaseKind::ClickHouse, |_| true),
+            "`order`"
+        );
+        assert_eq!(
+            quote_identifier("safe_name", DatabaseKind::ClickHouse, |_| false),
+            "safe_name"
+        );
+    }
 }

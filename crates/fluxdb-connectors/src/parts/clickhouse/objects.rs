@@ -42,7 +42,7 @@ fn clickhouse_relations(
     let sql = format!(
         "SELECT name, engine, total_rows, total_bytes \
          FROM system.tables \
-         WHERE database = {} AND NOT is_temporary \
+         WHERE database = {} AND NOT is_temporary AND NOT startsWith(name, '.inner') \
          ORDER BY name",
         clickhouse_sql_string(database)
     );

@@ -5,9 +5,9 @@
 fn clickhouse_create_and_design_round_trip_through_ui(cx: &mut TestAppContext) {
     use fluxdb_app::{
         AppCommand, AppEvent, CreateTableColumnField, CreateTableColumnFlag, CreateTableField,
-        ForeignKeyCheckMode,
+        ForeignKeyCheckMode, QueryPaneId,
     };
-    use fluxdb_core::{DatabaseKind, ObjectKind, ObjectPath};
+    use fluxdb_core::{CellValue, DatabaseKind, ObjectKind, ObjectPath, SqlDialect as _};
 
     let Some(settings) = clickhouse_e2e_settings() else {
         return;
@@ -247,6 +247,140 @@ fn clickhouse_create_and_design_round_trip_through_ui(cx: &mut TestAppContext) {
         ]
     );
     dispatch(cx, AppCommand::CloseTab(design_tab));
+
+    // 查询结果网格：ClickHouse 无主键，用整行值定位；真实提交后再查询确认。
+    let query_tab = match dispatch(cx, AppCommand::OpenQueryEditor(connection_id)) {
+        AppEvent::TabOpened(tab_id) => tab_id,
+        _ => panic!("查询页签没有打开"),
+    };
+    let table_name = format!(
+        "{}.{}",
+        fluxdb_core::ClickHouseDialect.quote_identifier(&database),
+        fluxdb_core::ClickHouseDialect.quote_identifier(&renamed)
+    );
+    let insert = format!(
+        "INSERT INTO {table_name} (`id`, `payload`, `score`) VALUES (1, 'alpha', 1.5), (2, 'beta', 2.5)"
+    );
+    let execution = match dispatch(
+        cx,
+        AppCommand::ExecuteQueryText {
+            tab_id: query_tab,
+            pane_id: QueryPaneId(1),
+            text: insert,
+        },
+    ) {
+        AppEvent::QueryFinished(_, _, execution) => execution,
+        AppEvent::Failed(error) => panic!("插入测试数据失败: {}", error.message),
+        _ => panic!("插入测试数据没有返回执行结果"),
+    };
+    assert!(
+        execution.summaries.iter().all(|summary| summary.success),
+        "插入失败: {:?}",
+        execution.summaries
+    );
+
+    let select = format!("SELECT `id`, `payload`, `score` FROM {table_name} ORDER BY `id`");
+    let execution = match dispatch(
+        cx,
+        AppCommand::ExecuteQueryText {
+            tab_id: query_tab,
+            pane_id: QueryPaneId(1),
+            text: select.clone(),
+        },
+    ) {
+        AppEvent::QueryFinished(_, _, execution) => execution,
+        AppEvent::Failed(error) => panic!("查询测试数据失败: {}", error.message),
+        _ => panic!("查询测试数据没有返回执行结果"),
+    };
+    assert!(
+        execution.summaries.iter().all(|summary| summary.success),
+        "查询失败: {:?}",
+        execution.summaries
+    );
+    let (has_editor, row_count) = cx.update(|_, cx| {
+        let this = view.read(cx);
+        let tab = this
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == query_tab)
+            .expect("query tab");
+        let fluxdb_app::TabKind::QueryEditor(editor) = &tab.kind else {
+            panic!("query tab kind");
+        };
+        let pane = editor.pane(QueryPaneId(1)).expect("query pane");
+        (
+            pane.result_editors.contains_key(&0),
+            pane.results.first().map(|page| page.rows.len()).unwrap_or(0),
+        )
+    });
+    assert!(has_editor, "ClickHouse 查询结果应允许网格编辑");
+    assert_eq!(row_count, 2, "查询结果应有两条测试数据");
+
+    dispatch(
+        cx,
+        AppCommand::EditDataCell {
+            tab_id: query_tab,
+            row: 0,
+            column: 1,
+            value: CellValue::Text("changed".into()),
+        },
+    );
+    dispatch(cx, AppCommand::StartApplyDataChanges(query_tab));
+    let apply_event = dispatch(
+        cx,
+        AppCommand::RunApplyDataChanges {
+            tab_id: query_tab,
+            sort: Vec::new(),
+            filters: Vec::new(),
+        },
+    );
+    assert!(
+        !matches!(apply_event, AppEvent::Failed(_)),
+        "提交查询结果编辑失败: {apply_event:?}"
+    );
+
+    let verify = match dispatch(
+        cx,
+        AppCommand::ExecuteQueryText {
+            tab_id: query_tab,
+            pane_id: QueryPaneId(1),
+            text: select,
+        },
+    ) {
+        AppEvent::QueryFinished(_, _, execution) => execution,
+        AppEvent::Failed(error) => panic!("复核查询失败: {}", error.message),
+        _ => panic!("复核查询没有返回执行结果"),
+    };
+    let payload = verify
+        .results
+        .first()
+        .and_then(|page| page.rows.first())
+        .and_then(|row| row.values.get(1))
+        .map(|value| value.display_label())
+        .unwrap_or_default();
+    assert_eq!(payload, "changed", "查询结果网格编辑应写回 ClickHouse");
+    dispatch(cx, AppCommand::CloseTab(query_tab));
+
+    // 导出预览走真实控制器与连接器：行数来自 count()，SQL 只含已选字段。
+    let preview = cx
+        .update(|_, cx| {
+            view.read(cx).controller.preview_data_export(
+                &renamed_object,
+                &["id".to_string(), "payload".to_string()],
+                &[],
+                &[],
+            )
+        })
+        .unwrap_or_else(|error| panic!("导出预览失败: {}", error.message));
+    assert_eq!(preview.row_count, 2, "导出预览行数应为两条测试数据");
+    assert!(
+        preview.sql.contains("SELECT `id`, `payload`"),
+        "导出预览 SQL 字段不正确: {}",
+        preview.sql
+    );
+
     let _ = dispatch(
         cx,
         AppCommand::DropTable {

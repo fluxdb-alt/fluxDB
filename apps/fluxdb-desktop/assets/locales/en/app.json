@@ -4165,7 +4165,9 @@
       "mongo_source": "Built-in MongoDB connector",
       "mongo_detail": "Supports connection string import, collection and document browsing, document editing, query building, aggregation, and import/export",
       "redis_source": "Built-in Redis connector",
-      "redis_detail": "Supports key browsing, key editing, TTL, command execution, and Pub/Sub"
+      "redis_detail": "Supports key browsing, key editing, TTL, command execution, and Pub/Sub",
+      "clickhouse_source": "Built-in ClickHouse connector",
+      "clickhouse_detail": "Supports connection tests, object browsing, data viewing and editing, SQL execution, table design, structure sync, backup/restore, and server status"
     },
     "about": {
       "group": {
@@ -5605,6 +5607,18 @@
     "app_msg_clickhouse_settings_immutable": "ClickHouse cannot change SETTINGS in place; rebuild the table",
     "app_msg_clickhouse_generated_column_immutable": "ClickHouse cannot edit MATERIALIZED/ALIAS computed columns in the designer yet",
     "app_msg_clickhouse_rename_single_segment": "Renaming accepts a single table name segment (without database)",
+    "app_msg_clickhouse_system_database_read_only": "ClickHouse system databases are read-only; data cannot be modified",
+    "app_msg_clickhouse_key_column_immutable_dynamic": "Column %{value} is a ClickHouse primary/sorting/partition/sampling key and cannot be updated directly",
+    "app_msg_clickhouse_computed_column_immutable_dynamic": "Column %{value} is an ALIAS/MATERIALIZED column and cannot be updated directly",
+    "app_msg_clickhouse_identity_count_dynamic": "The row identity matched %{value} rows (exactly 1 required); the commit was cancelled. Refresh and try again",
+    "app_msg_clickhouse_engine_mutation_unsupported_dynamic": "ClickHouse engine %{value} does not support row updates/deletes; only the MergeTree family does",
+    "app_msg_clickhouse_backup_object_missing_dynamic": "Selected object does not exist in the database: %{value}",
+    "app_msg_clickhouse_backup_ddl_missing": "ClickHouse did not return a CREATE statement",
+    "app_msg_clickhouse_backup_object_unsupported_dynamic": "Backing up this ClickHouse object type is not supported: %{value}",
+    "app_msg_clickhouse_restore_statement_failed_dynamic": "Statement %{first} failed: %{second}; previously executed statements will not be rolled back",
+    "app_msg_clickhouse_restore_statement_unsupported": "ClickHouse restore only accepts CREATE TABLE/VIEW, DROP TABLE/VIEW, INSERT, and TRUNCATE statements; please review the script manually",
+    "app_msg_clickhouse_restore_insert_select_unsupported": "ClickHouse restore only accepts INSERT with VALUES; INSERT ... SELECT is not allowed",
+    "app_msg_clickhouse_restore_external_access": "The script contains ClickHouse table functions or engines that can access external resources; automatic restore is blocked",
     "app_msg_check_expression_required": "Check expression cannot be empty",
     "app_msg_not_enforced_unsupported": "This connection type does not support non-enforced checks",
     "app_msg_trigger_name_duplicate": "Duplicate trigger name",

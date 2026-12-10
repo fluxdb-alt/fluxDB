@@ -1,0 +1,363 @@
+// ClickHouse 逻辑备份/恢复。
+//
+// 没有可移植的原生 dump 工具：这里通过 HTTP 生成标准 SQL（DDL + `FORMAT SQLInsert`），
+// 恢复时逐条执行。ClickHouse 无事务，失败前已执行的语句不会回滚，进度消息会如实说明。
+//
+// 一致性：ClickHouse 的 HTTP 接口没有跨请求快照；本模块在 manifest 中标记
+// `consistent=false`，并发写入时备份可能包含不同时间点的数据。
+
+// 单页行数。`SQLInsert` 把一页写成一条单行 `INSERT`；恢复端单行上限 16 MiB，
+// 所以单行本身超过该上限的超大字段可以备份但无法自动恢复。分页仍需保留：
+// 整表单条 INSERT 会更长，恢复端必须整条语句进内存。
+const CLICKHOUSE_BACKUP_PAGE_ROWS: u64 = 1000;
+
+fn logical_backup_clickhouse(
+    request: &BackupRequest,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(DatabaseTaskProgress),
+) -> fluxdb_core::Result<BackupManifest> {
+    let resolved = resolve_backup_scope(request)?;
+    let connector = connector_for(&request.config)?;
+    let root = ObjectPath {
+        connection_id: request.config.id,
+        database: Some(request.database.clone()),
+        schema: None,
+        name: String::new(),
+        kind: ObjectKind::Schema,
+    };
+    let objects = connector.list_objects(Some(&root))?;
+    let selected: std::collections::BTreeSet<&str> =
+        resolved.keys.iter().map(String::as_str).collect();
+    let mut objects: Vec<_> = objects
+        .into_iter()
+        .filter(|object| {
+            matches!(object.path.kind, ObjectKind::Table | ObjectKind::View)
+                && selected.contains(object.path.name.as_str())
+        })
+        .collect();
+    // 视图（含物化视图）可能引用表；恢复按脚本顺序执行，先导出表避免建视图时目标表还没有。
+    objects.sort_by_key(|object| object.path.kind == ObjectKind::View);
+    if objects.len() != resolved.keys.len() {
+        let found: std::collections::BTreeSet<&str> = objects
+            .iter()
+            .map(|object| object.path.name.as_str())
+            .collect();
+        let missing: Vec<&str> = resolved
+            .keys
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !found.contains(key))
+            .collect();
+        return Err(task_error(format!(
+            "所选对象在数据库中不存在：{}",
+            missing.join("、")
+        )));
+    }
+
+    let client = ClickHouseClient::connect(&request.config)?;
+    let mut writer = std::io::BufWriter::new(new_output(&request.output)?);
+    writeln!(writer, "-- fluxDB ClickHouse logical backup").map_err(io_error)?;
+    let mut meta = manifest(request, Vec::new());
+    for object in objects {
+        canceled(cancel)?;
+        report(progress, "对象", format!("正在导出 {}", object.path.name));
+        if request.include_schema {
+            let (ddl, drop_keyword) =
+                clickhouse_backup_ddl(&client, &request.database, &object.path)?;
+            writeln!(
+                writer,
+                "DROP {drop_keyword} IF EXISTS {};",
+                fluxdb_core::ClickHouseDialect.quote_identifier(&object.path.name)
+            )
+            .map_err(io_error)?;
+            writeln!(writer, "{ddl};").map_err(io_error)?;
+        }
+        let rows = if request.include_data && object.path.kind == ObjectKind::Table {
+            Some(clickhouse_backup_table_data(
+                &client,
+                &request.database,
+                &object.path,
+                &mut writer,
+                cancel,
+                progress,
+            )?)
+        } else {
+            None
+        };
+        meta.objects.push(object.path.name.clone());
+        meta.object_stats.push(BackupObjectStats {
+            name: object.path.name,
+            rows,
+        });
+    }
+    // HTTP 请求彼此独立，没有跨对象一致快照；明确标注，避免恢复时误称为一致备份。
+    meta.consistent = Some(false);
+    writer.flush().map_err(io_error)?;
+    drop(writer);
+    finalize_embedded_manifest(&request.output, &mut meta)?;
+    Ok(meta)
+}
+
+/// 返回 `(DDL, DROP 关键字)`。普通视图用 `DROP VIEW`；物化/窗口/实时视图
+/// 与表一样必须 `DROP TABLE`。实参从 DDL 前缀推导，避免再查一次引擎。
+fn clickhouse_backup_ddl(
+    client: &ClickHouseClient,
+    database: &str,
+    path: &ObjectPath,
+) -> fluxdb_core::Result<(String, &'static str)> {
+    let sql = format!(
+        "SELECT create_table_query FROM system.tables \
+         WHERE database = {} AND name = {}",
+        clickhouse_sql_string(database),
+        clickhouse_sql_string(&path.name)
+    );
+    let page = clickhouse_query_page(client, &sql)?;
+    let ddl = page
+        .rows
+        .first()
+        .and_then(|row| row.values.first())
+        .and_then(clickhouse_cell_text)
+        .filter(|ddl| !ddl.is_empty())
+        .ok_or_else(|| task_error("ClickHouse 未返回建表语句"))?;
+    let upper = ddl.trim_start().to_ascii_uppercase();
+    let drop_keyword = if upper.starts_with("CREATE VIEW ") {
+        "VIEW"
+    } else if [
+        "CREATE TABLE ",
+        "CREATE MATERIALIZED VIEW ",
+        "CREATE LIVE VIEW ",
+        "CREATE WINDOW VIEW ",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix))
+    {
+        "TABLE"
+    } else {
+        return Err(task_error(format!(
+            "暂不支持备份该 ClickHouse 对象类型：{}",
+            ddl.lines().next().unwrap_or_default()
+        )));
+    };
+    Ok((clickhouse_unqualify_database(&ddl, database), drop_keyword))
+}
+
+/// 去掉同库限定名，让 DDL 恢复到目标库而不是源库。
+///
+/// 只处理引号外的 `db.` / `` `db`. ``；字符串字面量与其它库的限定名保持原样
+/// （后者会被恢复校验拒绝，避免误连外部数据库）。
+fn clickhouse_unqualify_database(sql: &str, database: &str) -> String {
+    let raw = format!("{database}.");
+    let quoted = format!("{}.", fluxdb_core::ClickHouseDialect.quote_identifier(database));
+    let mut output = String::with_capacity(sql.len());
+    let mut quote = None;
+    let mut escaped = false;
+    let chars: Vec<char> = sql.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if let Some(active) = quote {
+            output.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == active {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        // 先匹配库限定名：带引号的库名本身以反引号开头，不能先进入引号状态。
+        let rest: String = chars[index..].iter().collect();
+        if rest.starts_with(&quoted) {
+            index += quoted.chars().count();
+            continue;
+        }
+        if rest.starts_with(&raw) {
+            index += raw.chars().count();
+            continue;
+        }
+        if matches!(ch, '\'' | '"' | '`') {
+            quote = Some(ch);
+            output.push(ch);
+            index += 1;
+            continue;
+        }
+        output.push(ch);
+        index += 1;
+    }
+    output
+}
+
+/// 把一张表的数据写成 `INSERT ... VALUES ...;` 并直接流式写入备份文件。
+///
+/// `FORMAT SQLInsert` 由服务端负责转义与类型格式化；分页只控制单次响应体大小，
+/// 每页仍直接写文件，不在进程内存里拼接整表。
+fn clickhouse_backup_table_data(
+    client: &ClickHouseClient,
+    database: &str,
+    path: &ObjectPath,
+    writer: &mut impl Write,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(DatabaseTaskProgress),
+) -> fluxdb_core::Result<u64> {
+    let columns = clickhouse_backup_columns(client, database, &path.name)?;
+    if columns.is_empty() {
+        return Ok(0);
+    }
+    let select_list = columns
+        .iter()
+        .map(|column| fluxdb_core::ClickHouseDialect.quote_identifier(column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let table = fluxdb_core::ClickHouseDialect.qualified_object_name(path);
+    let count_sql = format!("SELECT count() FROM {table}");
+    let count_page = clickhouse_query_page(client, &count_sql)?;
+    let total = count_page
+        .rows
+        .first()
+        .and_then(|row| row.values.first())
+        .and_then(clickhouse_cell_u64)
+        .ok_or_else(|| task_error("ClickHouse 未返回表行数"))?;
+    if total == 0 {
+        return Ok(0);
+    }
+
+    let quoted_name = fluxdb_core::ClickHouseDialect.quote_identifier(&path.name);
+    let settings = format!(
+        "output_format_sql_insert_table_name = {}",
+        clickhouse_sql_string(&quoted_name)
+    );
+    let mut offset = 0u64;
+    while offset < total {
+        canceled(cancel)?;
+        // 分页必须按整行全序：没有 ORDER BY 时服务端可因 part 顺序/合并在两次
+        // 请求间重排行，OFFSET 分页就会重复或漏掉记录。`ORDER BY ALL` 对可比较
+        // 类型给出稳定的全行排序；遇到不可比较类型时宁可报错，不能静默丢数据。
+        let sql = format!(
+            "SELECT {select_list} FROM {table} ORDER BY ALL \
+             LIMIT {CLICKHOUSE_BACKUP_PAGE_ROWS} OFFSET {offset} \
+             FORMAT SQLInsert SETTINGS {settings}"
+        );
+        client.query_to_writer(&sql, Some(database), writer, cancel)?;
+        offset = offset.saturating_add(CLICKHOUSE_BACKUP_PAGE_ROWS);
+        if total > CLICKHOUSE_BACKUP_PAGE_ROWS {
+            report(
+                progress,
+                "对象",
+                format!(
+                    "{} 已导出 {} / {} 行",
+                    path.name,
+                    offset.min(total),
+                    total
+                ),
+            );
+        }
+    }
+    Ok(total)
+}
+
+/// 可插入列：ALIAS/MATERIALIZED/EPHEMERAL 由服务端生成，不能出现在 INSERT 中。
+fn clickhouse_backup_columns(
+    client: &ClickHouseClient,
+    database: &str,
+    table: &str,
+) -> fluxdb_core::Result<Vec<String>> {
+    let sql = format!(
+        "SELECT name FROM system.columns \
+         WHERE database = {} AND table = {} \
+         AND default_kind NOT IN ('ALIAS', 'MATERIALIZED', 'EPHEMERAL') \
+         ORDER BY position",
+        clickhouse_sql_string(database),
+        clickhouse_sql_string(table)
+    );
+    let page = clickhouse_query_page(client, &sql)?;
+    Ok(page
+        .rows
+        .into_iter()
+        .filter_map(|row| row.values.first().and_then(clickhouse_cell_text))
+        .collect())
+}
+
+/// 逐条执行恢复 SQL。ClickHouse 没有客户端工具，也没有事务。
+fn clickhouse_restore_script(
+    request: &RestoreRequest,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(DatabaseTaskProgress),
+) -> fluxdb_core::Result<()> {
+    let client = ClickHouseClient::connect(&request.config)?;
+    // 逐表模式先把过滤后的脚本落到临时文件，执行路径与整库一致。
+    let temp_sql_path = if request.table_decisions.is_empty() {
+        None
+    } else {
+        let (parts, stmts) = partition_statements(&request.source, DatabaseKind::ClickHouse, cancel)?;
+        let connector = connector_for(&request.config)?;
+        let existing = target_table_keys(DatabaseKind::ClickHouse, request, &*connector)?;
+        let skeys = structure_keys(&parts, &request.table_decisions, &existing);
+        let (sql, warnings) =
+            reconstruct_sql(DatabaseKind::ClickHouse, &stmts, &request.table_decisions, &skeys);
+        for warning in warnings {
+            report(progress, "恢复", format!("提示：{warning}"));
+        }
+        let temp = std::env::temp_dir().join(format!(
+            "fluxdb-restore-ch-{}-{}.sql",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::write(&temp, sql).map_err(io_error)?;
+        Some(temp)
+    };
+    let path = temp_sql_path.as_deref().unwrap_or(&request.source);
+    report(progress, "恢复", "正在导入 SQL，遇错停止；ClickHouse 无事务");
+    let mut count = 0usize;
+    let outcome = for_each_statement(path, DatabaseKind::ClickHouse, cancel, &mut |statement| {
+        canceled(cancel)?;
+        client
+            .query_on(statement, false, Some(&request.target))
+            .map_err(|error| {
+                task_error(format!(
+                    "第 {} 条语句执行失败：{}；此前已执行的语句不会回滚",
+                    count + 1,
+                    error.message
+                ))
+            })?;
+        count += 1;
+        if count.is_multiple_of(100) {
+            report(progress, "恢复", format!("已执行 {count} 条语句"));
+        }
+        Ok(())
+    });
+    if let Some(path) = temp_sql_path {
+        let _ = fs::remove_file(path);
+    }
+    outcome?;
+    report(progress, "恢复", format!("SQL 执行完成，共 {count} 条语句"));
+    Ok(())
+}
+
+#[cfg(test)]
+mod clickhouse_backup_tests {
+    use super::*;
+
+    #[test]
+    fn unqualifies_only_same_database_outside_literals() {
+        let sql = "CREATE VIEW db.v AS SELECT * FROM db.t WHERE s = 'db.t'";
+        assert_eq!(
+            clickhouse_unqualify_database(sql, "db"),
+            "CREATE VIEW v AS SELECT * FROM t WHERE s = 'db.t'"
+        );
+        assert_eq!(
+            clickhouse_unqualify_database("SELECT * FROM other.t", "db"),
+            "SELECT * FROM other.t"
+        );
+    }
+
+    #[test]
+    fn unqualifies_quoted_database() {
+        let sql = "SELECT * FROM `db`.`t`";
+        assert_eq!(clickhouse_unqualify_database(sql, "db"), "SELECT * FROM `t`");
+    }
+}

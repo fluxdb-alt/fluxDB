@@ -3,18 +3,20 @@
 //! 仅在提供 `FLUXDB_CLICKHOUSE_SMOKE=host:port:user:password:database` 时运行；
 //! 默认忽略。测试自建唯一表/数据库并在结束时清理，不动已有对象。
 
-use fluxdb_connectors::{connector_for, table_data_import};
+use fluxdb_connectors::{connector_for, database_backup, table_data_import};
 use fluxdb_core::{
-    CellUpdate, ConnectionConfig, ConnectionId, CreateDatabaseRequest, DataChangeSet, DatabaseKind,
-    Endpoint, ObjectKind, ObjectPath, ParameterizedQueryRequest, QueryExecutionOptions, QueryMode,
-    QueryRequest, Row, RowIdentity, RowUpdate, SqlParameter, TableImportFormat, TableImportMode,
-    TableImportOptions, TableImportRequest,
+    CellContentMeta, CellContentStore, CellUpdate, ConnectionConfig, ConnectionId,
+    CreateDatabaseRequest, DataChangeSet, DatabaseKind, Endpoint, LargeValueKind, ObjectKind,
+    ObjectPath, ParameterizedQueryRequest, QueryExecutionOptions, QueryMode, QueryRequest, Row,
+    RowIdentity, RowUpdate, ServerMaintenanceAction, ServerMaintenanceRequest, SqlParameter,
+    StagedContent, StreamedValue, TableImportFormat, TableImportMode, TableImportOptions,
+    TableImportRequest,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -482,8 +484,482 @@ fn clickhouse_crud_import_index_and_server_panel() {
             path: None,
         })
         .expect("create database");
+    // 维护入口：OPTIMIZE 覆盖 MergeTree 表；其余动作用不支持明确拒绝。
+    execute_in(
+        &config,
+        &created_database,
+        "CREATE TABLE `maint` (id UInt64) ENGINE = MergeTree ORDER BY id",
+    );
+    connector
+        .run_server_maintenance(&ServerMaintenanceRequest {
+            connection_id: config.id,
+            database: created_database.clone(),
+            action: ServerMaintenanceAction::Optimize,
+        })
+        .expect("optimize tables");
+    assert!(
+        connector
+            .run_server_maintenance(&ServerMaintenanceRequest {
+                connection_id: config.id,
+                database: created_database.clone(),
+                action: ServerMaintenanceAction::Vacuum,
+            })
+            .is_err(),
+        "ClickHouse 没有 VACUUM"
+    );
     connector
         .delete_database(config.id, &created_database)
         .expect("delete database");
     cleanup.database = None;
+}
+
+/// 内存内容存储：让连接器按块读到暂存正文，验证重点在 HTTP 写入与 mutation。
+#[derive(Default)]
+struct MemoryStore {
+    entries: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+/// 内容存储是进程级单例：多个用例并行注册会互相覆盖，只注册一次。
+fn store() -> Arc<MemoryStore> {
+    static STORE: std::sync::OnceLock<Arc<MemoryStore>> = std::sync::OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            let store = Arc::new(MemoryStore::default());
+            fluxdb_core::register_cell_content_store(store.clone());
+            store
+        })
+        .clone()
+}
+
+impl CellContentStore for MemoryStore {
+    fn put(
+        &self,
+        _owner: &str,
+        _kind: LargeValueKind,
+        bytes: &[u8],
+    ) -> fluxdb_core::Result<String> {
+        let mut entries = self.entries.lock().expect("entries");
+        let id = format!("content-{}", entries.len());
+        entries.insert(id.clone(), bytes.to_vec());
+        Ok(id)
+    }
+
+    fn stat(&self, content_id: &str) -> Option<CellContentMeta> {
+        let entries = self.entries.lock().ok()?;
+        let bytes = entries.get(content_id)?;
+        Some(CellContentMeta {
+            byte_length: bytes.len() as u64,
+            kind: LargeValueKind::Text,
+        })
+    }
+
+    fn read(&self, content_id: &str, offset: u64, len: usize) -> fluxdb_core::Result<Vec<u8>> {
+        // 每次最多给 1 MiB，16 MiB 正文会分成多轮喂给 HTTP 请求体。
+        const MAX_READ: usize = 1024 * 1024;
+        let entries = self.entries.lock().expect("entries");
+        let bytes = entries
+            .get(content_id)
+            .ok_or_else(|| fluxdb_core::Error::new(fluxdb_core::ErrorKind::Query, "内容不存在"))?;
+        let start = (offset as usize).min(bytes.len());
+        let end = start.saturating_add(len.min(MAX_READ)).min(bytes.len());
+        Ok(bytes[start..end].to_vec())
+    }
+
+    fn release(&self, content_id: &str) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.remove(content_id);
+        }
+    }
+
+    fn release_owner(&self, _owner: &str) {}
+}
+
+fn execute_in(config: &ConnectionConfig, database: &str, text: &str) {
+    let result = connector_for(config)
+        .expect("connector")
+        .execute(&QueryRequest {
+            connection_id: config.id,
+            database: Some(database.to_string()),
+            schema: None,
+            session_id: None,
+            text: text.to_string(),
+            mode: QueryMode::All,
+            options: QueryExecutionOptions::default(),
+        })
+        .unwrap_or_else(|error| panic!("执行失败 {text}: {}", error.message));
+    if let Some(summary) = result.summaries.iter().find(|summary| !summary.success) {
+        panic!("执行失败 {text}: {}", summary.message);
+    }
+}
+
+fn query_scalar_in(config: &ConnectionConfig, database: &str, sql: &str) -> String {
+    let result = connector_for(config)
+        .expect("connector")
+        .execute(&QueryRequest {
+            connection_id: config.id,
+            database: Some(database.to_string()),
+            schema: None,
+            session_id: None,
+            text: sql.to_string(),
+            mode: QueryMode::All,
+            options: QueryExecutionOptions::default(),
+        })
+        .unwrap_or_else(|error| panic!("查询失败 {sql}: {}", error.message));
+    let page = result.results.first().expect("scalar result page");
+    match &page.rows[0].values[0] {
+        fluxdb_core::CellValue::Text(value) => value.clone(),
+        fluxdb_core::CellValue::I64(value) => value.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// 从内容引用按块读回完整文本；读完立即释放，避免测试自己吃满配额。
+fn read_large_text(content_id: &str) -> Vec<u8> {
+    let store = store();
+    let mut out = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let chunk = store
+            .read(content_id, offset, fluxdb_core::CELL_CHUNK_BYTES)
+            .expect("read content");
+        if chunk.is_empty() {
+            break;
+        }
+        offset += chunk.len() as u64;
+        out.extend_from_slice(&chunk);
+    }
+    store.release(content_id);
+    out
+}
+
+#[test]
+#[ignore = "需要 FLUXDB_CLICKHOUSE_SMOKE=host:port:user:password:database"]
+fn clickhouse_large_read_streamed_write_and_backup_restore() {
+    let config = smoke_config();
+    let suffix = std::process::id();
+    let database = format!("fluxdb_live_features_{suffix}");
+    let target = format!("fluxdb_live_restore_{suffix}");
+    let target_one = format!("{target}_one");
+    let output = std::env::temp_dir().join(format!("fluxdb_ch_backup_{suffix}.sql"));
+    let connector = connector_for(&config).expect("connector");
+    connector
+        .create_database(&CreateDatabaseRequest {
+            connection_id: config.id,
+            name: database.clone(),
+            charset: String::new(),
+            collation: String::new(),
+            owner: String::new(),
+            template: String::new(),
+            path: None,
+        })
+        .expect("create database");
+    let _cleanup = CleanupDatabases {
+        config: config.clone(),
+        databases: vec![database.clone(), target.clone(), target_one.clone()],
+        file: Some(output.clone()),
+    };
+
+    execute_in(
+        &config,
+        &database,
+        "CREATE TABLE `blobs` (id UInt64, body String) ENGINE = MergeTree ORDER BY id",
+    );
+    execute_in(&config, &database, "INSERT INTO `blobs` VALUES (1, 'seed')");
+
+    let path = ObjectPath {
+        connection_id: config.id,
+        database: Some(database.clone()),
+        schema: None,
+        name: "blobs".into(),
+        kind: ObjectKind::Table,
+    };
+    let page = connector
+        .load_data(&path, 0, 100, &[], &[])
+        .expect("load seed row");
+    let identity = RowIdentity {
+        values: page
+            .columns
+            .iter()
+            .zip(&page.rows[0].values)
+            .map(|(column, value)| (column.name.clone(), value.clone()))
+            .collect(),
+    };
+
+    // 16 MiB + 4096 字节：达到流式写入阈值，正文只经 HTTP 请求体传输。
+    let mut payload = "clickhouse-streamed-".repeat(1 << 20);
+    payload.push_str(&"尾部".repeat(2_000));
+    assert!(payload.len() as u64 > fluxdb_core::BLOB_UPLOAD_STREAM_THRESHOLD_BYTES);
+    let content_id = store()
+        .put("upload-staging", LargeValueKind::Text, payload.as_bytes())
+        .expect("put content");
+    connector
+        .apply_changes(&DataChangeSet {
+            object: path.clone(),
+            inserts: Vec::new(),
+            updates: vec![RowUpdate {
+                identity,
+                cells: vec![CellUpdate::streamed(
+                    "body",
+                    StreamedValue::new(
+                        Arc::new(StagedContent::new(&content_id, payload.len() as u64)),
+                        LargeValueKind::Text,
+                        fluxdb_core::CellValue::Text("String".into()),
+                    ),
+                )],
+            }],
+            deletes: Vec::new(),
+            insert_intents: None,
+        })
+        .expect("streamed write");
+    assert_eq!(
+        query_scalar_in(
+            &config,
+            &database,
+            "SELECT toString(length(body)) FROM `blobs`"
+        ),
+        payload.len().to_string(),
+        "落库长度必须与上传内容一致"
+    );
+    // 大字段读取：16 MiB 超过外置阈值，页里只留预览与内容引用。
+    let page = connector
+        .load_data(&path, 0, 100, &[], &[])
+        .expect("reload streamed row");
+    let large = page.rows[0].values[1]
+        .large_value()
+        .expect("大字段应外置成内容引用");
+    assert_eq!(large.byte_length, Some(payload.len() as u64));
+    assert!(large.preview_truncated, "预览不能声称覆盖完整内容");
+    assert_eq!(
+        read_large_text(&large.content_id),
+        payload.as_bytes(),
+        "按内容引用读回的正文必须与上传内容一致"
+    );
+
+    // 备份/恢复：DDL + SQLInsert 走 HTTP，恢复到新库后逐项核对。
+    execute_in(
+        &config,
+        &database,
+        "CREATE TABLE `notes` \
+         (id UInt64, name String, note Nullable(String), \
+          status String DEFAULT 'new' COMMENT '状态', \
+          upper_name String MATERIALIZED upper(name)) \
+         ENGINE = MergeTree ORDER BY id",
+    );
+    execute_in(
+        &config,
+        &database,
+        "INSERT INTO `notes` (`id`, `name`, `note`) VALUES \
+         (1, 'it''s', 'line1\\nline2'), (2, '数据', NULL), (3, 'back\\\\slash', '')",
+    );
+    execute_in(
+        &config,
+        &database,
+        "CREATE VIEW `notes_view` AS SELECT id FROM `notes` WHERE id > 1",
+    );
+    execute_in(
+        &config,
+        &database,
+        "CREATE TABLE `mv_target` (id UInt64) ENGINE = MergeTree ORDER BY id",
+    );
+    execute_in(
+        &config,
+        &database,
+        "CREATE MATERIALIZED VIEW `notes_mv` TO `mv_target` AS SELECT id FROM `notes`",
+    );
+    execute_in(
+        &config,
+        &database,
+        "CREATE MATERIALIZED VIEW `notes_mv_engine` ENGINE = MergeTree ORDER BY id \
+         AS SELECT id FROM `notes`",
+    );
+
+    // 设计表/结构同步元数据：默认值、注释与 MATERIALIZED 列都要能读到。
+    let notes_path = ObjectPath {
+        connection_id: config.id,
+        database: Some(database.clone()),
+        schema: None,
+        name: "notes".into(),
+        kind: ObjectKind::Table,
+    };
+    let metadata = connector
+        .load_table_design_metadata(&notes_path)
+        .expect("design metadata");
+    assert_eq!(
+        metadata.column_defaults.get("status").map(String::as_str),
+        Some("'new'")
+    );
+    assert!(
+        metadata
+            .columns
+            .iter()
+            .any(|column| column.name == "status" && column.comment.as_deref() == Some("状态"))
+    );
+    assert!(metadata.generated_columns.contains_key("upper_name"));
+
+    let provider = database_backup(DatabaseKind::ClickHouse).expect("provider");
+    let execution = provider
+        .execution(fluxdb_core::BackupMethod::Logical, false)
+        .expect("logical execution");
+    let backup = fluxdb_core::BackupRequest {
+        config: config.clone(),
+        database: database.clone(),
+        output: output.clone(),
+        execution,
+        tool: PathBuf::new(),
+        tool_version: None,
+        scope: fluxdb_core::BackupScope::Objects(vec![
+            fluxdb_core::BackupObjectRef::table("notes"),
+            fluxdb_core::BackupObjectRef::table("mv_target"),
+            fluxdb_core::BackupObjectRef {
+                schema: None,
+                kind: fluxdb_core::BackupObjectKind::View,
+                name: "notes_view".into(),
+            },
+            fluxdb_core::BackupObjectRef {
+                schema: None,
+                kind: fluxdb_core::BackupObjectKind::View,
+                name: "notes_mv".into(),
+            },
+            fluxdb_core::BackupObjectRef {
+                schema: None,
+                kind: fluxdb_core::BackupObjectKind::View,
+                name: "notes_mv_engine".into(),
+            },
+        ]),
+        include_schema: true,
+        include_data: true,
+        include_routines: false,
+        single_transaction: false,
+        lock_tables: false,
+        include_owner: false,
+        include_acl: false,
+    };
+    let cancel = AtomicBool::new(false);
+    let manifest = provider
+        .backup(&backup, &cancel, &mut |_| {})
+        .expect("backup");
+    assert_eq!(manifest.consistent, Some(false), "ClickHouse 无跨请求快照");
+    assert_eq!(
+        manifest
+            .object_stats
+            .iter()
+            .map(|stat| (stat.name.as_str(), stat.rows))
+            .collect::<Vec<_>>(),
+        vec![
+            ("mv_target", Some(0)),
+            ("notes", Some(3)),
+            ("notes_mv", None),
+            ("notes_mv_engine", None),
+            ("notes_view", None),
+        ]
+    );
+    let sql = std::fs::read_to_string(&output).expect("read backup");
+    assert!(sql.contains("CREATE TABLE"));
+    assert!(sql.contains("CREATE VIEW"));
+    assert!(sql.contains("CREATE MATERIALIZED VIEW"));
+
+    let restore = fluxdb_core::RestoreRequest {
+        config: config.clone(),
+        source: output.clone(),
+        target: target.clone(),
+        create_target: true,
+        tool: PathBuf::new(),
+        manifest: Some(manifest),
+        table_decisions: Vec::new(),
+        options: fluxdb_core::RestoreOptions::default(),
+    };
+    let plan = provider
+        .inspect_restore(&restore, &cancel)
+        .expect("inspect restore");
+    provider
+        .restore(&restore, &plan, &cancel, &mut |_| {})
+        .expect("restore");
+
+    assert_eq!(
+        query_scalar_in(&config, &target, "SELECT toString(count()) FROM `notes`"),
+        "3"
+    );
+    assert_eq!(
+        query_scalar_in(&config, &target, "SELECT name FROM `notes` WHERE id = 1"),
+        "it's"
+    );
+    assert_eq!(
+        query_scalar_in(
+            &config,
+            &target,
+            "SELECT toString(count()) FROM `notes_view`"
+        ),
+        "2"
+    );
+    // 两种物化视图都必须能恢复：TO 形式依赖目标表，ENGINE 形式自建内部表。
+    assert_eq!(
+        query_scalar_in(&config, &target, "SELECT toString(count()) FROM `notes_mv`"),
+        "0"
+    );
+    let engine = format!(
+        "SELECT engine FROM system.tables \
+         WHERE database = '{}' AND name = 'notes_mv_engine'",
+        target
+    );
+    assert_eq!(
+        query_scalar_in(&config, &target, &engine),
+        "MaterializedView"
+    );
+
+    // 逐表恢复：只选 `notes`，视图不应被创建。
+    let restore_one = fluxdb_core::RestoreRequest {
+        config: config.clone(),
+        source: output.clone(),
+        target: target_one.clone(),
+        create_target: true,
+        tool: PathBuf::new(),
+        manifest: None,
+        table_decisions: vec![fluxdb_core::PerTableDecision {
+            table: "notes".into(),
+            action: fluxdb_core::RestoreTableAction::Create,
+        }],
+        options: fluxdb_core::RestoreOptions::default(),
+    };
+    let plan = provider
+        .inspect_restore(&restore_one, &cancel)
+        .expect("inspect per-table restore");
+    provider
+        .restore(&restore_one, &plan, &cancel, &mut |_| {})
+        .expect("per-table restore");
+    assert_eq!(
+        query_scalar_in(
+            &config,
+            &target_one,
+            "SELECT toString(count()) FROM `notes`"
+        ),
+        "3"
+    );
+    let object_count = format!(
+        "SELECT toString(count()) FROM system.tables \
+         WHERE database = '{}' AND name = 'notes_view'",
+        target_one
+    );
+    assert_eq!(
+        query_scalar_in(&config, &target_one, &object_count),
+        "0",
+        "未选中的视图不应被创建"
+    );
+}
+
+struct CleanupDatabases {
+    config: ConnectionConfig,
+    databases: Vec<String>,
+    file: Option<PathBuf>,
+}
+
+impl Drop for CleanupDatabases {
+    fn drop(&mut self) {
+        for database in &self.databases {
+            let _ = connector_for(&self.config)
+                .and_then(|connector| connector.delete_database(self.config.id, database));
+        }
+        if let Some(file) = &self.file {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }

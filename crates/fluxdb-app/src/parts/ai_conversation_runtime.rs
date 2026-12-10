@@ -68,6 +68,7 @@ impl AiRuntimeHandle {
                                     | DatabaseKind::Kingbase
                                     | DatabaseKind::Dameng
                                     | DatabaseKind::SqlServer
+                                    | DatabaseKind::ClickHouse
                             )
                         })
                         .cloned()

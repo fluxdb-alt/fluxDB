@@ -68,12 +68,102 @@ pub(crate) fn clickhouse_load_data(
     if has_more {
         page.rows.truncate(limit as usize);
     }
+    // 单格超过阈值时把完整内容外置到受控存储，页面只留预览；
+    // 与其它连接器一致，避免大字段把整页撑爆或超出响应上限。
+    let owner = fluxdb_core::table_content_owner(path);
+    for row in &mut page.rows {
+        spill_large_cells(&owner, &mut row.values)?;
+    }
     page.columns = columns;
     page.offset = offset;
     page.limit = limit;
     page.has_more = has_more;
     page.incomplete = None;
     Ok(page)
+}
+
+pub(crate) fn clickhouse_preview_data_export(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    fields: &[String],
+    sort: &[SortSpec],
+    filters: &[FilterSpec],
+) -> fluxdb_core::Result<DataExportPreview> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(ErrorKind::Unsupported, "仅表和视图支持导出预览"));
+    }
+    let database = path
+        .database
+        .as_deref()
+        .filter(|database| !database.is_empty())
+        .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+    let client = ClickHouseClient::connect(config)?;
+    let columns = clickhouse_table_columns(&client, database, &path.name)?;
+    if columns.is_empty() {
+        return Err(Error::new(
+            ErrorKind::Query,
+            format!("表 {database}.{} 不存在或没有可读列", path.name),
+        ));
+    }
+
+    let (sql, count_sql) = clickhouse_export_preview_parts(path, fields, &columns, sort, filters)?;
+    let page = clickhouse_query_page(&client, &count_sql)?;
+    let row_count = page
+        .rows
+        .first()
+        .and_then(|row| row.values.first())
+        .and_then(clickhouse_cell_u64)
+        .ok_or_else(|| Error::new(ErrorKind::Query, "ClickHouse 未返回导出行数"))?;
+
+    Ok(DataExportPreview { sql, row_count })
+}
+
+/// 生成导出预览 SQL 与计数 SQL；字段必须精确命中真实列。
+fn clickhouse_export_preview_parts(
+    path: &ObjectPath,
+    fields: &[String],
+    columns: &[Column],
+    sort: &[SortSpec],
+    filters: &[FilterSpec],
+) -> fluxdb_core::Result<(String, String)> {
+    let dialect = fluxdb_core::ClickHouseDialect;
+    let mut selected = Vec::new();
+    for field in fields {
+        let column = columns
+            .iter()
+            .find(|column| column.name == *field)
+            .ok_or_else(|| Error::new(ErrorKind::Query, format!("未知字段：{field}")))?;
+        if selected.contains(&column.name) {
+            return Err(Error::new(ErrorKind::Query, format!("字段重复：{field}")));
+        }
+        selected.push(column.name.clone());
+    }
+    let select_list = if selected.is_empty() {
+        "*".to_string()
+    } else {
+        selected
+            .iter()
+            .map(|name| dialect.quote_identifier(name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let table_name = dialect.qualified_object_name(path);
+    let where_clause = clickhouse_render_filters(filters, columns, &dialect);
+    let order_by = clickhouse_order_by(sort, columns, &dialect);
+
+    let mut sql = format!("SELECT {select_list}\nFROM {table_name}");
+    if !where_clause.trim().is_empty() {
+        sql.push_str("\nWHERE ");
+        sql.push_str(where_clause.trim());
+    }
+    sql.push_str(&order_by);
+
+    let count_sql = if where_clause.trim().is_empty() {
+        format!("SELECT count() FROM {table_name}")
+    } else {
+        format!("SELECT count() FROM {table_name} WHERE {}", where_clause.trim())
+    };
+    Ok((sql, count_sql))
 }
 
 pub(crate) fn clickhouse_table_columns(
@@ -110,6 +200,103 @@ pub(crate) fn clickhouse_table_columns(
         .collect())
 }
 
+/// 设计表/结构同步元数据：在默认实现基础上补齐列默认值、注释与生成列信息。
+///
+/// `system.columns.default_kind` 区分 DEFAULT 与 MATERIALIZED/ALIAS/EPHEMERAL；
+/// 后三者的值由服务端计算，结构同步不能按普通列改写。
+pub(crate) fn clickhouse_table_design_metadata(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+) -> fluxdb_core::Result<TableDesignMetadata> {
+    let database = path
+        .database
+        .as_deref()
+        .filter(|database| !database.is_empty())
+        .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+    let client = ClickHouseClient::connect(config)?;
+    let sql = format!(
+        "SELECT name, type, default_kind, default_expression, comment \
+         FROM system.columns \
+         WHERE database = {} AND table = {} \
+         ORDER BY position",
+        clickhouse_sql_string(database),
+        clickhouse_sql_string(&path.name)
+    );
+    let page = clickhouse_query_page(&client, &sql)?;
+    let mut columns = Vec::with_capacity(page.rows.len());
+    let mut column_defaults = BTreeMap::new();
+    let mut generated_columns = BTreeMap::new();
+    for row in page.rows {
+        let Some(name) = row.values.first().and_then(clickhouse_cell_text) else {
+            continue;
+        };
+        let type_name = row.values.get(1).and_then(clickhouse_cell_text);
+        let default_kind = row
+            .values
+            .get(2)
+            .and_then(clickhouse_cell_text)
+            .unwrap_or_default();
+        let default_expression = row
+            .values
+            .get(3)
+            .and_then(clickhouse_cell_text)
+            .filter(|expression| !expression.is_empty());
+        let comment = row
+            .values
+            .get(4)
+            .and_then(clickhouse_cell_text)
+            .filter(|comment| !comment.is_empty());
+        match default_kind.as_str() {
+            "DEFAULT" => {
+                if let Some(expression) = default_expression.clone() {
+                    column_defaults.insert(name.clone(), expression);
+                }
+            }
+            "MATERIALIZED" | "ALIAS" | "EPHEMERAL" => {
+                if let Some(expression) = default_expression {
+                    generated_columns.insert(
+                        name.clone(),
+                        GeneratedColumn {
+                            expression,
+                            stored: Some(default_kind != "ALIAS"),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+        columns.push(CompletionColumn {
+            database: Some(database.to_string()),
+            schema: None,
+            table: path.name.clone(),
+            name,
+            nullable: type_name
+                .as_deref()
+                .is_some_and(clickhouse_type_is_nullable),
+            type_name,
+            primary_key: false,
+            comment,
+            stable: None,
+        });
+    }
+    Ok(TableDesignMetadata {
+        columns,
+        indexes: clickhouse_list_indexes(config, path)?,
+        foreign_keys: Vec::new(),
+        triggers: Vec::new(),
+        column_defaults,
+        auto_increment_columns: Default::default(),
+        generated_columns,
+        index_attributes: Default::default(),
+        foreign_key_actions: Default::default(),
+        checks: Vec::new(),
+        checks_loaded: false,
+        table_comment: None,
+        ddl: clickhouse_table_ddl(config, path)?,
+        details_loaded: true,
+    })
+}
+
 pub(crate) fn clickhouse_table_ddl(
     config: &ConnectionConfig,
     path: &ObjectPath,
@@ -133,6 +320,112 @@ pub(crate) fn clickhouse_table_ddl(
         .and_then(clickhouse_cell_text)
         .filter(|ddl| !ddl.is_empty())
         .ok_or_else(|| Error::new(ErrorKind::Query, "ClickHouse 未返回建表语句"))
+}
+
+/// 按行身份读取单个单元格的完整文本。
+///
+/// 数据页只保留预览（大字段被外置为 `LargeValue`），详情查看/编辑需要完整值。
+/// 与其它连接器一样只读一列、一行，响应仍受传输层的单次响应上限约束。
+pub(crate) fn clickhouse_load_cell_text(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    identity: &RowIdentity,
+    column: &str,
+) -> fluxdb_core::Result<String> {
+    let (client, database, table, quoted, where_clause) =
+        clickhouse_cell_lookup(config, path, identity, column)?;
+    let sql = format!("SELECT {quoted} FROM {table} WHERE {where_clause} LIMIT 1");
+    let page = clickhouse_query_page(&client, &sql)?;
+    match page
+        .rows
+        .first()
+        .and_then(|row| row.values.first())
+    {
+        Some(CellValue::Null) | None => Err(Error::new(ErrorKind::Query, "文本单元格为 NULL")),
+        Some(value) => clickhouse_cell_text(value)
+            .ok_or_else(|| Error::new(ErrorKind::Query, "文本单元格为空")),
+    }
+    .map_err(|error| {
+        // 保留原始错误类型；这里只补充库名，便于定位是哪个连接/表。
+        Error::new(
+            error.kind,
+            format!("读取 {database}.{} 失败：{}", path.name, error.message),
+        )
+    })
+}
+
+/// 按行身份读取单个二进制单元格。
+///
+/// ClickHouse 的 `String` 本身可存任意字节；用 `hex()` 取回十六进制再本地解码，
+/// 避免 TSV 转义把非 UTF-8 字节改成别的字符。
+pub(crate) fn clickhouse_load_cell_binary(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    identity: &RowIdentity,
+    column: &str,
+) -> fluxdb_core::Result<Vec<u8>> {
+    let (client, _, table, quoted, where_clause) =
+        clickhouse_cell_lookup(config, path, identity, column)?;
+    let sql = format!("SELECT hex({quoted}) FROM {table} WHERE {where_clause} LIMIT 1");
+    let page = clickhouse_query_page(&client, &sql)?;
+    let Some(CellValue::Text(hex)) = page.rows.first().and_then(|row| row.values.first()) else {
+        return Err(Error::new(ErrorKind::Query, "二进制单元格为 NULL"));
+    };
+    decode_hex(hex)
+}
+
+fn clickhouse_cell_lookup(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    identity: &RowIdentity,
+    column: &str,
+) -> fluxdb_core::Result<(
+    ClickHouseClient,
+    String,
+    String,
+    String,
+    String,
+)> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "仅表和视图支持单元格读取",
+        ));
+    }
+    let database = path
+        .database
+        .as_deref()
+        .filter(|database| !database.is_empty())
+        .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+    let client = ClickHouseClient::connect(config)?;
+    let columns = clickhouse_write_columns(&client, database, &path.name)?;
+    let column = clickhouse_write_column(&columns, column)?;
+    let quoted = fluxdb_core::ClickHouseDialect.quote_identifier(&column.column.name);
+    let table = fluxdb_core::ClickHouseDialect.qualified_object_name(path);
+    let where_clause = clickhouse_identity_where(identity, &columns)?;
+    Ok((
+        client,
+        database.to_string(),
+        table,
+        quoted,
+        where_clause,
+    ))
+}
+
+fn decode_hex(value: &str) -> fluxdb_core::Result<Vec<u8>> {
+    if !value.len().is_multiple_of(2) {
+        return Err(Error::new(ErrorKind::Query, "ClickHouse 返回的十六进制长度非法"));
+    }
+    let mut bytes = Vec::with_capacity(value.len() / 2);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let text = std::str::from_utf8(pair)
+            .map_err(|_| Error::new(ErrorKind::Query, "ClickHouse 返回的十六进制非法"))?;
+        bytes.push(
+            u8::from_str_radix(text, 16)
+                .map_err(|_| Error::new(ErrorKind::Query, "ClickHouse 返回的十六进制非法"))?,
+        );
+    }
+    Ok(bytes)
 }
 
 fn clickhouse_order_by(
@@ -450,6 +743,10 @@ pub(crate) fn clickhouse_completion_tables(
     let mut conditions = vec!["NOT is_temporary".to_string()];
     if let Some(database) = database.filter(|database| !database.is_empty()) {
         conditions.push(format!("database = {}", clickhouse_sql_string(database)));
+    } else {
+        // 没有当前库时，裸表名候选不混入系统元数据；显式输入 `system.` 仍会带
+        // database 限定走上面的分支。
+        conditions.push("lower(database) NOT IN ('system', 'information_schema')".to_string());
     }
     if !filter.trim().is_empty() {
         conditions.push(format!(
@@ -573,6 +870,13 @@ mod clickhouse_data_tests {
     use super::*;
 
     #[test]
+    fn decodes_clickhouse_hex_cell() {
+        assert_eq!(decode_hex("00FF7A").expect("hex"), vec![0, 255, 122]);
+        assert!(decode_hex("0").is_err());
+        assert!(decode_hex("GG").is_err());
+    }
+
+    #[test]
     fn literal_escapes_backslash_and_quote() {
         assert_eq!(clickhouse_literal(&CellValue::Text("a'b\\c".into())), "'a''b\\\\c'");
     }
@@ -583,5 +887,84 @@ mod clickhouse_data_tests {
             clickhouse_like(&CellValue::Text("50%_off".into()), LikePosition::Any),
             "'%50\\\\%\\\\_off%'"
         );
+    }
+
+    fn export_path() -> ObjectPath {
+        ObjectPath {
+            connection_id: ConnectionId(1),
+            database: Some("analytics".to_string()),
+            schema: None,
+            name: "events".to_string(),
+            kind: ObjectKind::Table,
+        }
+    }
+
+    fn export_columns() -> Vec<Column> {
+        vec![
+            Column {
+                name: "id".to_string(),
+                type_name: Some("UInt64".to_string()),
+                nullable: false,
+                primary_key: false,
+                comment: None,
+            },
+            Column {
+                name: "name".to_string(),
+                type_name: Some("String".to_string()),
+                nullable: true,
+                primary_key: false,
+                comment: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn export_preview_selects_fields_and_counts_with_filters() {
+        let filters = vec![FilterSpec {
+            field: "id".to_string(),
+            op: FilterOp::Eq,
+            values: vec![CellValue::I64(7)],
+            enabled: true,
+        }];
+        let sort = vec![SortSpec {
+            field: "name".to_string(),
+            direction: SortDirection::Desc,
+        }];
+        let (sql, count_sql) = clickhouse_export_preview_parts(
+            &export_path(),
+            &["id".to_string(), "name".to_string()],
+            &export_columns(),
+            &sort,
+            &filters,
+        )
+        .expect("preview parts");
+        assert_eq!(
+            sql,
+            "SELECT `id`, `name`\nFROM `analytics`.`events`\nWHERE `id` = 7 ORDER BY `name` DESC"
+        );
+        assert_eq!(
+            count_sql,
+            "SELECT count() FROM `analytics`.`events` WHERE `id` = 7"
+        );
+    }
+
+    #[test]
+    fn export_preview_rejects_unknown_and_duplicate_fields() {
+        for fields in [
+            vec!["missing".to_string()],
+            vec!["id".to_string(), "id".to_string()],
+        ] {
+            assert!(
+                clickhouse_export_preview_parts(
+                    &export_path(),
+                    &fields,
+                    &export_columns(),
+                    &[],
+                    &[],
+                )
+                .is_err(),
+                "{fields:?}"
+            );
+        }
     }
 }

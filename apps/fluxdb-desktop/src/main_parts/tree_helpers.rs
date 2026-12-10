@@ -1389,7 +1389,11 @@ fn connection_databases(connection: &ConnectionState, include_system: bool) -> V
             } else {
                 // 未设置可见库筛选时，默认隐藏系统库；include_system=true（如“显示数据库”弹框
                 // 的候选列表）则保留系统库，交由弹框内“显示系统库”开关控制展示。
-                include_system || !is_system_database(&name)
+                include_system
+                    || !connection
+                        .config
+                        .kind
+                        .is_system_database_name(&name)
             }
         })
         .collect()
@@ -1469,13 +1473,6 @@ fn configured_visible_databases(options: &BTreeMap<String, String>) -> Option<BT
             .collect::<BTreeSet<_>>();
         (!databases.is_empty()).then_some(databases)
     })
-}
-
-fn is_system_database(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "information_schema" | "mysql" | "performance_schema" | "sys" | "admin" | "local"
-    )
 }
 
 fn connection_has_loaded_children(connection: &ConnectionState, database: &str) -> bool {

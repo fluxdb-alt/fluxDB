@@ -90,8 +90,33 @@ impl Connector for ClickHouseConnector {
         clickhouse_table_ddl(self.config()?, path)
     }
 
+    fn load_cell_text(
+        &self,
+        path: &ObjectPath,
+        identity: &RowIdentity,
+        column: &str,
+    ) -> fluxdb_core::Result<String> {
+        clickhouse_load_cell_text(self.config()?, path, identity, column)
+    }
+
+    fn load_cell_binary(
+        &self,
+        path: &ObjectPath,
+        identity: &RowIdentity,
+        column: &str,
+    ) -> fluxdb_core::Result<Vec<u8>> {
+        clickhouse_load_cell_binary(self.config()?, path, identity, column)
+    }
+
     fn list_indexes(&self, path: &ObjectPath) -> fluxdb_core::Result<Vec<IndexInfo>> {
         clickhouse_list_indexes(self.config()?, path)
+    }
+
+    fn load_table_design_metadata(
+        &self,
+        path: &ObjectPath,
+    ) -> fluxdb_core::Result<TableDesignMetadata> {
+        clickhouse_table_design_metadata(self.config()?, path)
     }
 
     fn list_foreign_keys(&self, _: &ObjectPath) -> fluxdb_core::Result<Vec<ForeignKeyInfo>> {
@@ -144,6 +169,16 @@ impl Connector for ClickHouseConnector {
         clickhouse_apply_changes(self.config()?, changes)
     }
 
+    fn preview_data_export(
+        &self,
+        path: &ObjectPath,
+        fields: &[String],
+        sort: &[SortSpec],
+        filters: &[FilterSpec],
+    ) -> fluxdb_core::Result<DataExportPreview> {
+        clickhouse_preview_data_export(self.config()?, path, fields, sort, filters)
+    }
+
     fn execute(&self, request: &QueryRequest) -> fluxdb_core::Result<QueryExecutionResult> {
         clickhouse_execute_query(self.config()?, request)
     }
@@ -180,5 +215,12 @@ impl Connector for ClickHouseConnector {
     fn kill_server_session(&self, _: ConnectionId, session_id: &str) -> fluxdb_core::Result<()> {
         // HTTP 接口没有持久会话；终止「会话」等价于终止其正在执行的查询。
         clickhouse_kill_query(self.config()?, session_id)
+    }
+
+    fn run_server_maintenance(
+        &self,
+        request: &fluxdb_core::ServerMaintenanceRequest,
+    ) -> fluxdb_core::Result<String> {
+        clickhouse_server_maintenance(self.config()?, request)
     }
 }

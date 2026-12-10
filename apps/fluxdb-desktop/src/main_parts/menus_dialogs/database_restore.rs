@@ -234,6 +234,7 @@ impl NavicatMain {
                 | DatabaseKind::Sqlite
                 | DatabaseKind::Dameng
                 | DatabaseKind::Oracle
+                | DatabaseKind::ClickHouse
                 | DatabaseKind::MongoDb
         ) {
             self.show_message(

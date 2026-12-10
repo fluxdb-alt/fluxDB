@@ -140,6 +140,11 @@ fn server_status_view(
             (ServerMaintenanceAction::Analyze, tr("app.server_panel.maintenance.analyze").to_string()),
             (ServerMaintenanceAction::Optimize, tr("app.server_panel.maintenance.optimize").to_string()),
         ],
+        // ClickHouse 没有 ANALYZE/VACUUM/REINDEX，OPTIMIZE 触发 MergeTree 合并。
+        Some(DatabaseKind::ClickHouse) => vec![(
+            ServerMaintenanceAction::Optimize,
+            tr("app.server_panel.maintenance.optimize").to_string(),
+        )],
         Some(DatabaseKind::SqlServer) | Some(DatabaseKind::Oracle) => vec![
             (ServerMaintenanceAction::Analyze, tr("app.server_panel.maintenance.analyze").to_string()),
             (ServerMaintenanceAction::Reindex, tr("app.server_panel.maintenance.reindex").to_string()),

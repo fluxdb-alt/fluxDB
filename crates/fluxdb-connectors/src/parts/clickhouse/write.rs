@@ -54,7 +54,6 @@ pub(crate) fn clickhouse_apply_changes(
     changes: &DataChangeSet,
 ) -> fluxdb_core::Result<AppliedChangeOutcome> {
     validate_data_changes(changes)?;
-    reject_streamed_values(changes)?;
 
     let database = changes
         .object
@@ -62,6 +61,13 @@ pub(crate) fn clickhouse_apply_changes(
         .as_deref()
         .filter(|database| !database.is_empty())
         .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+    // `system` / `information_schema` 是只读元数据，不能通过表格编辑入口修改。
+    if DatabaseKind::ClickHouse.is_system_database_name(database) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "ClickHouse 系统库为只读，不能修改数据",
+        ));
+    }
     let client = ClickHouseClient::connect(config)?;
     let columns = clickhouse_write_columns(&client, database, &changes.object.name)?;
     let table = format!(
@@ -103,47 +109,60 @@ pub(crate) fn clickhouse_apply_changes(
         if update.cells.is_empty() {
             continue;
         }
-        let assignments = update
-            .cells
-            .iter()
-            .map(|cell| {
+        let (plain, streamed) = split_update_cells(update);
+        let mut assignments = Vec::with_capacity(update.cells.len());
+        // 流式正文先写进 Memory 临时表，mutation 再从临时表取值。
+        // ClickHouse 不支持分块追加；这样大文件只走请求体流式传输，
+        // 不会把正文拼成超长 SQL，也不需要整份内容进内存。
+        let mut temp_tables = Vec::with_capacity(streamed.len());
+        let result = (|| {
+            for cell in &plain {
                 let column = clickhouse_write_column(&columns, &cell.column)?;
-                if column.is_key() {
-                    return Err(Error::new(
-                        ErrorKind::Unsupported,
-                        format!(
-                            "字段 {} 属于 ClickHouse 主键/排序/分区/采样键，不能直接更新",
-                            column.column.name
-                        ),
-                    ));
-                }
-                if column.is_computed() {
-                    return Err(Error::new(
-                        ErrorKind::Unsupported,
-                        format!("字段 {} 是 ALIAS/MATERIALIZED 列，不能直接更新", column.column.name),
-                    ));
-                }
-                Ok(format!(
+                clickhouse_ensure_updatable(column)?;
+                assignments.push(format!(
                     "{} = {}",
                     fluxdb_core::ClickHouseDialect.quote_identifier(&column.column.name),
                     clickhouse_value_expression(cell.value.placeholder(), &column.type_name)
-                ))
-            })
-            .collect::<fluxdb_core::Result<Vec<_>>>()?;
-        clickhouse_identity_count(&client, database, &table, &update.identity, &columns)?;
-        let where_clause = clickhouse_identity_where(&update.identity, &columns)?;
-        let assignments = assignments.join(", ");
-        let sql = match update_spelling {
-            // 服务端与表都启用了轻量更新：直接 UPDATE，避免整 part 重写。
-            ClickHouseUpdateSpelling::Lightweight => {
-                format!("UPDATE {table} SET {assignments} WHERE {where_clause}")
+                ));
             }
-            ClickHouseUpdateSpelling::Mutation => format!(
-                "ALTER TABLE {table} UPDATE {assignments} WHERE {where_clause} \
-                 SETTINGS mutations_sync = 2"
-            ),
-        };
-        clickhouse_run_mutation(&client, database, &sql, done)?;
+            for (cell, stream) in &streamed {
+                let column = clickhouse_write_column(&columns, &cell.column)?;
+                clickhouse_ensure_updatable(column)?;
+                let qualified =
+                    clickhouse_stage_streamed_value(&client, database, stream)?;
+                temp_tables.push(qualified.clone());
+                assignments.push(format!(
+                    "{} = CAST((SELECT `v` FROM {qualified} LIMIT 1) AS {})",
+                    fluxdb_core::ClickHouseDialect.quote_identifier(&column.column.name),
+                    column.type_name
+                ));
+            }
+            clickhouse_identity_count(&client, database, &table, &update.identity, &columns)?;
+            let where_clause = clickhouse_identity_where(&update.identity, &columns)?;
+            let assignments = assignments.join(", ");
+            // 流式值通过子查询从临时表取值；轻量 UPDATE 不支持子查询，必须走 mutation。
+            let spelling = if streamed.is_empty() {
+                update_spelling
+            } else {
+                ClickHouseUpdateSpelling::Mutation
+            };
+            let sql = match spelling {
+                // 服务端与表都启用了轻量更新：直接 UPDATE，避免整 part 重写。
+                ClickHouseUpdateSpelling::Lightweight => {
+                    format!("UPDATE {table} SET {assignments} WHERE {where_clause}")
+                }
+                ClickHouseUpdateSpelling::Mutation => format!(
+                    "ALTER TABLE {table} UPDATE {assignments} WHERE {where_clause} \
+                     SETTINGS mutations_sync = 2"
+                ),
+            };
+            clickhouse_run_mutation(&client, database, &sql, done)
+        })();
+        // 无论 mutation 成败都清理临时表；清理失败不能覆盖真正的写入错误。
+        for qualified in temp_tables {
+            let _ = client.query_on(&format!("DROP TABLE IF EXISTS {qualified}"), false, Some(database));
+        }
+        result?;
         done += 1;
     }
 
@@ -439,6 +458,140 @@ fn clickhouse_value_expression(value: &CellValue, type_name: &str) -> String {
             clickhouse_literal(value),
             type_name
         ),
+    }
+}
+
+fn clickhouse_ensure_updatable(column: &WriteColumn) -> fluxdb_core::Result<()> {
+    if column.is_key() {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!(
+                "字段 {} 属于 ClickHouse 主键/排序/分区/采样键，不能直接更新",
+                column.column.name
+            ),
+        ));
+    }
+    if column.is_computed() {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!(
+                "字段 {} 是 ALIAS/MATERIALIZED 列，不能直接更新",
+                column.column.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 把流式正文写进一张 Memory 临时表，返回已引用的表名。
+///
+/// 正文通过 HTTP 请求体的 `RawBLOB` 格式发送，进程内存只占一个分块。
+/// 临时表只在本次 mutation 内存在；失败路径由调用方统一清理。
+fn clickhouse_stage_streamed_value(
+    client: &ClickHouseClient,
+    database: &str,
+    stream: &fluxdb_core::StreamedValue,
+) -> fluxdb_core::Result<String> {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let table = format!(
+        "_fluxdb_stream_{}_{}",
+        std::process::id(),
+        sequence
+    );
+    let qualified = format!(
+        "{}.{}",
+        fluxdb_core::ClickHouseDialect.quote_identifier(database),
+        fluxdb_core::ClickHouseDialect.quote_identifier(&table)
+    );
+    client.query_on(
+        &format!("CREATE TABLE {qualified} (`v` String) ENGINE = Memory"),
+        false,
+        Some(database),
+    )?;
+    let result = (|| {
+        if stream.is_text() {
+            clickhouse_validate_streamed_text(stream)?;
+        }
+        if stream.byte_length == 0 {
+            return client
+                .query_on(
+                    &format!("INSERT INTO {qualified} (`v`) VALUES ('')"),
+                    false,
+                    Some(database),
+                )
+                .map(|_| ());
+        }
+        let mut reader = ClickHouseStreamReader::new(stream);
+        client
+            .query_with_body(
+                &format!("INSERT INTO {qualified} (`v`) FORMAT RawBLOB"),
+                Some(database),
+                &mut reader,
+            )
+            .map(|_| ())
+    })();
+    if let Err(error) = result {
+        let _ = client.query_on(&format!("DROP TABLE IF EXISTS {qualified}"), false, Some(database));
+        return Err(error);
+    }
+    Ok(qualified)
+}
+
+/// 文本上传在写库前按分块校验 UTF-8：非法字节不能悄悄写进 String 列。
+fn clickhouse_validate_streamed_text(
+    stream: &fluxdb_core::StreamedValue,
+) -> fluxdb_core::Result<()> {
+    let mut offset = 0u64;
+    while let Some(chunk) = streamed_chunk_at(stream, offset)? {
+        if std::str::from_utf8(&chunk).is_err() {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "文件不是合法的 UTF-8 文本，无法写入文本字段",
+            ));
+        }
+        offset += chunk.len() as u64;
+    }
+    Ok(())
+}
+
+/// 把受控内容存储里的正文按块喂给 HTTP 请求体。
+struct ClickHouseStreamReader<'a> {
+    stream: &'a fluxdb_core::StreamedValue,
+    offset: u64,
+    buffer: Vec<u8>,
+    position: usize,
+}
+
+impl<'a> ClickHouseStreamReader<'a> {
+    fn new(stream: &'a fluxdb_core::StreamedValue) -> Self {
+        Self {
+            stream,
+            offset: 0,
+            buffer: Vec::new(),
+            position: 0,
+        }
+    }
+}
+
+impl std::io::Read for ClickHouseStreamReader<'_> {
+    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+        if self.position >= self.buffer.len() {
+            let Some(chunk) = streamed_chunk_at(self.stream, self.offset).map_err(|error| {
+                std::io::Error::other(format!("读取待写入内容失败：{}", error.message))
+            })?
+            else {
+                return Ok(0);
+            };
+            self.offset += chunk.len() as u64;
+            self.buffer = chunk;
+            self.position = 0;
+        }
+        let available = &self.buffer[self.position..];
+        let take = available.len().min(output.len());
+        output[..take].copy_from_slice(&available[..take]);
+        self.position += take;
+        Ok(take)
     }
 }
 
