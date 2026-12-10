@@ -3214,6 +3214,7 @@
       "length_unit": "Unit",
       "nullable": "Nullable",
       "primary_key": "Primary key",
+      "sort_key": "Sort key",
       "default": "Default",
       "comment": "Comment",
       "operations": "Actions"
@@ -3318,7 +3319,12 @@
       "avg_row_length": "Average row length",
       "max_rows": "Maximum rows",
       "min_rows": "Minimum rows",
-      "key_block_size": "Key block size"
+      "key_block_size": "Key block size",
+      "order_by": "Sort key",
+      "order_by_example": "e.g. id, created_at",
+      "partition_by": "Partition key",
+      "ttl": "TTL",
+      "settings": "SETTINGS"
     },
     "partition": {
       "dameng_read_only": "Graphical partition editing is not available for Dameng. Saving field changes leaves the existing partition definition unchanged; manage partitions in the SQL editor.",

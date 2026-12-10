@@ -69,6 +69,9 @@ fn create_table_apply_design_ddl(create: &mut CreateTableState, ddl: &str) {
         create_table_apply_mysql_table_options(create, ddl);
         create_table_apply_mysql_partition(create, ddl);
     }
+    if create.database_kind == DatabaseKind::ClickHouse {
+        create_table_apply_clickhouse_design_ddl(create, Some(ddl));
+    }
     create.checks = create_table_checks_from_ddl(ddl);
 }
 
@@ -287,6 +290,9 @@ fn create_table_design_type_parts(
         }
         DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => create_table_mysql_design_type_parts(raw_type),
         DatabaseKind::Sqlite => create_table_sqlite_design_type_parts(raw_type),
+        // ClickHouse 类型本身可带参数与包装（Decimal(10,2)、Array(Nullable(String))），
+        // 参数没有统一的长度/精度语义，整体保留由类型文本框编辑。
+        DatabaseKind::ClickHouse => (raw_type.trim().to_string(), String::new(), String::new()),
         _ => create_table_split_column_type(raw_type),
     }
 }

@@ -72,6 +72,7 @@ include!("parts/create_table_postgres.rs");
 include!("parts/create_table_postgres_design.rs");
 include!("parts/create_table_dameng.rs");
 include!("parts/create_table_oracle.rs");
+include!("parts/create_table_clickhouse.rs");
 include!("parts/controller.rs");
 include!("parts/data_editor.rs");
 include!("parts/cell_content_store.rs");

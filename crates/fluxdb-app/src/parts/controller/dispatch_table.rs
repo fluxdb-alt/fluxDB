@@ -388,6 +388,7 @@ impl AppController {
                                             | DatabaseKind::Kingbase
                                             | DatabaseKind::Dameng
                                             | DatabaseKind::SqlServer
+                                            | DatabaseKind::ClickHouse
                                     )
                             }
                             _ => false,

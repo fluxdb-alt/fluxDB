@@ -265,9 +265,8 @@ fn table_action_sql_provider(database_kind: DatabaseKind) -> &'static dyn TableA
         DatabaseKind::Postgres | DatabaseKind::Kingbase => {
             &POSTGRES_TABLE_ACTION_SQL_PROVIDER
         }
-        DatabaseKind::MongoDb | DatabaseKind::Redis | DatabaseKind::ClickHouse => {
-            &UNSUPPORTED_TABLE_ACTION_SQL_PROVIDER
-        }
+        DatabaseKind::ClickHouse => &CLICKHOUSE_TABLE_ACTION_SQL_PROVIDER,
+        DatabaseKind::MongoDb | DatabaseKind::Redis => &UNSUPPORTED_TABLE_ACTION_SQL_PROVIDER,
         DatabaseKind::Dameng => &DAMENG_TABLE_ACTION_SQL_PROVIDER,
         DatabaseKind::Oracle => &ORACLE_TABLE_ACTION_SQL_PROVIDER,
     }

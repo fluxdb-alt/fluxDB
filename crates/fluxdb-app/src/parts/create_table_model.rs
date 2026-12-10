@@ -21,6 +21,12 @@ pub struct CreateTableState {
     pub partition_method: String,
     pub partition_expression: String,
     pub partition_sql: String,
+    /// ClickHouse 排序键（ORDER BY），空串时由字段页勾选的排序键列推导。
+    pub order_by: String,
+    /// ClickHouse 表级 TTL 表达式。
+    pub ttl: String,
+    /// ClickHouse SETTINGS 子句内容（不含 SETTINGS 关键字）。
+    pub settings: String,
     pub applying: bool,
     pub apply_error: Option<UserFacingError>,
     /// 设计器的索引/外键/触发器仍在后台读取；加载完成前禁止保存。
@@ -69,6 +75,9 @@ pub struct CreateTableDesignSnapshot {
     pub partition_method: String,
     pub partition_expression: String,
     pub partition_sql: String,
+    pub order_by: String,
+    pub ttl: String,
+    pub settings: String,
     pub columns: Vec<CreateTableColumn>,
     pub indexes: Vec<CreateTableIndex>,
     pub foreign_keys: Vec<CreateTableForeignKey>,
@@ -178,6 +187,10 @@ pub enum CreateTableOptionField {
     MaxRows,
     MinRows,
     KeyBlockSize,
+    OrderBy,
+    PartitionBy,
+    Ttl,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

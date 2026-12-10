@@ -3214,6 +3214,7 @@
       "length_unit": "单位",
       "nullable": "可为空",
       "primary_key": "主键",
+      "sort_key": "排序键",
       "default": "默认值",
       "comment": "注释",
       "operations": "操作"
@@ -3318,7 +3319,12 @@
       "avg_row_length": "平均行长度",
       "max_rows": "最大行数",
       "min_rows": "最小行数",
-      "key_block_size": "键块大小"
+      "key_block_size": "键块大小",
+      "order_by": "排序键",
+      "order_by_example": "例如 id, created_at",
+      "partition_by": "分区键",
+      "ttl": "TTL",
+      "settings": "SETTINGS"
     },
     "partition": {
       "dameng_read_only": "达梦暂不支持图形化编辑分区。保存字段修改不会重建或删除已有分区定义，请在 SQL 编辑器中管理。",
