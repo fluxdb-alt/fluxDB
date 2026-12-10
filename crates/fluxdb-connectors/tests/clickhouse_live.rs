@@ -946,6 +946,186 @@ fn clickhouse_large_read_streamed_write_and_backup_restore() {
     );
 }
 
+/// 字典与依赖它的表必须按“先字典后表”恢复；对象树要把字典单独分类。
+#[test]
+#[ignore = "需要 FLUXDB_CLICKHOUSE_SMOKE=host:port:user:password:database"]
+fn clickhouse_dictionary_backup_and_restore() {
+    let config = smoke_config();
+    let suffix = std::process::id();
+    let database = format!("fluxdb_live_dict_{suffix}");
+    let target = format!("{database}_restore");
+    let output = std::env::temp_dir().join(format!("fluxdb_ch_dict_backup_{suffix}.sql"));
+    let connector = connector_for(&config).expect("connector");
+    connector
+        .create_database(&CreateDatabaseRequest {
+            connection_id: config.id,
+            name: database.clone(),
+            charset: String::new(),
+            collation: String::new(),
+            owner: String::new(),
+            template: String::new(),
+            path: None,
+        })
+        .expect("create database");
+    let _cleanup = CleanupDatabases {
+        config: config.clone(),
+        databases: vec![database.clone(), target.clone()],
+        file: Some(output.clone()),
+    };
+    // 无密码本地用户：字典 DDL 不含 password，才能验证“无凭据字典可备份”。
+    let dict_user = format!("fluxdb_dict_user_{suffix}");
+    execute_in(
+        &config,
+        "default",
+        &format!("CREATE USER IF NOT EXISTS `{dict_user}` IDENTIFIED WITH no_password"),
+    );
+    execute_in(
+        &config,
+        "default",
+        &format!("GRANT SELECT ON *.* TO `{dict_user}`"),
+    );
+    let _user_cleanup = CleanupUser {
+        config: config.clone(),
+        user: dict_user.clone(),
+    };
+
+    execute_in(
+        &config,
+        &database,
+        "CREATE TABLE `src` (id UInt64, v String) ENGINE = MergeTree ORDER BY id",
+    );
+    execute_in(&config, &database, "INSERT INTO `src` VALUES (1, 'one')");
+    execute_in(
+        &config,
+        &database,
+        &format!(
+            "CREATE DICTIONARY `dict` (id UInt64, v String) PRIMARY KEY id \
+             SOURCE(CLICKHOUSE(user '{dict_user}' table 'src')) LAYOUT(HASHED()) LIFETIME(0)"
+        ),
+    );
+    execute_in(
+        &config,
+        &database,
+        "CREATE TABLE `usage` \
+         (id UInt64, v String MATERIALIZED dictGetString('dict', 'v', toUInt64(id))) \
+         ENGINE = MergeTree ORDER BY id",
+    );
+    execute_in(&config, &database, "INSERT INTO `usage` (id) VALUES (1)");
+
+    let root = ObjectPath {
+        connection_id: config.id,
+        database: Some(database.clone()),
+        schema: None,
+        name: String::new(),
+        kind: ObjectKind::Schema,
+    };
+    let objects = connector.list_objects(Some(&root)).expect("list objects");
+    assert_eq!(
+        objects
+            .iter()
+            .find(|object| object.path.name == "dict")
+            .map(|object| object.path.kind),
+        Some(ObjectKind::Dictionary)
+    );
+
+    let provider = database_backup(DatabaseKind::ClickHouse).expect("provider");
+    let execution = provider
+        .execution(fluxdb_core::BackupMethod::Logical, false)
+        .expect("logical execution");
+    let backup = fluxdb_core::BackupRequest {
+        config: config.clone(),
+        database: database.clone(),
+        output: output.clone(),
+        execution,
+        tool: PathBuf::new(),
+        tool_version: None,
+        scope: fluxdb_core::BackupScope::Objects(vec![
+            fluxdb_core::BackupObjectRef::table("usage"),
+            fluxdb_core::BackupObjectRef::table("src"),
+            fluxdb_core::BackupObjectRef::table("dict"),
+        ]),
+        include_schema: true,
+        include_data: true,
+        include_routines: false,
+        single_transaction: false,
+        lock_tables: false,
+        include_owner: false,
+        include_acl: false,
+    };
+    let cancel = AtomicBool::new(false);
+    let manifest = provider
+        .backup(&backup, &cancel, &mut |_| {})
+        .expect("backup");
+    assert!(manifest.complete, "本机源字典应能完整备份");
+    let sql = std::fs::read_to_string(&output).expect("read backup");
+    assert!(sql.contains("CREATE DICTIONARY"), "{sql}");
+    assert!(sql.contains("DROP DICTIONARY IF EXISTS"), "{sql}");
+    let dictionary_at = sql.find("CREATE DICTIONARY").expect("dictionary ddl");
+    let table_at = sql.find("CREATE TABLE").expect("table ddl");
+    assert!(
+        dictionary_at < table_at,
+        "字典必须先于依赖它的表创建：{sql}"
+    );
+
+    let restore = fluxdb_core::RestoreRequest {
+        config: config.clone(),
+        source: output.clone(),
+        target: target.clone(),
+        create_target: true,
+        tool: PathBuf::new(),
+        manifest: Some(manifest),
+        table_decisions: Vec::new(),
+        options: fluxdb_core::RestoreOptions::default(),
+    };
+    let plan = provider
+        .inspect_restore(&restore, &cancel)
+        .expect("inspect restore");
+    provider
+        .restore(&restore, &plan, &cancel, &mut |_| {})
+        .expect("restore");
+    assert_eq!(
+        query_scalar_in(&config, &target, "SELECT toString(count()) FROM `usage`"),
+        "1"
+    );
+    assert_eq!(
+        query_scalar_in(
+            &config,
+            &target,
+            "SELECT dictGetString('dict', 'v', toUInt64(1))"
+        ),
+        "one"
+    );
+}
+
+struct CleanupUser {
+    config: ConnectionConfig,
+    user: String,
+}
+
+impl Drop for CleanupUser {
+    fn drop(&mut self) {
+        let _ = execute_in_quiet(
+            &self.config,
+            "default",
+            &format!("DROP USER IF EXISTS `{}`", self.user),
+        );
+    }
+}
+
+fn execute_in_quiet(config: &ConnectionConfig, database: &str, sql: &str) {
+    let _ = connector_for(config).and_then(|connector| {
+        connector.execute(&QueryRequest {
+            connection_id: config.id,
+            database: Some(database.to_string()),
+            schema: None,
+            session_id: None,
+            text: sql.to_string(),
+            mode: QueryMode::All,
+            options: QueryExecutionOptions::default(),
+        })
+    });
+}
+
 struct CleanupDatabases {
     config: ConnectionConfig,
     databases: Vec<String>,

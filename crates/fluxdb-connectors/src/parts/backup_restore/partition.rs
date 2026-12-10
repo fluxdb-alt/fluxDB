@@ -72,7 +72,7 @@ pub(crate) fn partition_statements(
                 });
             match k {
                 StmtKind::TableDdl => {
-                    if upper.starts_with("DROP TABLE") {
+                    if upper.starts_with("DROP TABLE") || upper.starts_with("DROP DICTIONARY") {
                         entry.has_ddl_drop = true;
                     } else {
                         entry.has_ddl_create = true;
@@ -145,6 +145,14 @@ fn classify(
             3
         };
         let (name, schema) = read_qualified_ident(raw, skip);
+        return (StmtKind::TableDdl, name, schema);
+    }
+    // ClickHouse 字典与表共用命名空间，DDL 前缀不同；归入 TableDdl
+    // 才能被逐对象决策（覆盖/追加/跳过）过滤。
+    if kind == DatabaseKind::ClickHouse
+        && (upper.starts_with("DROP DICTIONARY") || upper.starts_with("CREATE DICTIONARY"))
+    {
+        let (name, schema) = read_qualified_ident(raw, 2);
         return (StmtKind::TableDdl, name, schema);
     }
     if upper.starts_with("INSERT INTO") {
@@ -479,3 +487,21 @@ fn setval_table(sql: &str) -> Option<String> {
     Some(name.rsplit('.').next().unwrap_or(&name).to_string())
 }
 
+#[cfg(test)]
+mod clickhouse_dictionary_partition_tests {
+    use super::*;
+
+    #[test]
+    fn dictionary_statements_bucket_by_dictionary_name() {
+        for sql in [
+            "CREATE DICTIONARY `db`.`dict` (`id` UInt64) PRIMARY KEY id LAYOUT(HASHED())",
+            "DROP DICTIONARY IF EXISTS `db`.`dict`",
+        ] {
+            let upper = sql.to_ascii_uppercase();
+            let (kind, name, schema) = classify(DatabaseKind::ClickHouse, &upper, sql);
+            assert_eq!(kind, StmtKind::TableDdl, "{sql}");
+            assert_eq!(name.as_deref(), Some("dict"), "{sql}");
+            assert_eq!(schema.as_deref(), Some("db"), "{sql}");
+        }
+    }
+}

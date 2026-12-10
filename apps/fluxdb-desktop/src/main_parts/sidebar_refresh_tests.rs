@@ -268,6 +268,18 @@ mod sidebar_refresh_tests {
     }
 
     #[test]
+    fn dictionary_group_is_clickhouse_only() {
+        assert!(
+            ObjectGroup::for_kind(DatabaseKind::ClickHouse)
+                .contains(&ObjectGroup::Dictionaries)
+        );
+        assert!(
+            !ObjectGroup::for_kind(DatabaseKind::MySql)
+                .contains(&ObjectGroup::Dictionaries)
+        );
+    }
+
+    #[test]
     fn first_database_load_does_not_show_empty_table_group() {
         assert!(!has_table_group_and_row(&visible_rows(true, false)));
     }

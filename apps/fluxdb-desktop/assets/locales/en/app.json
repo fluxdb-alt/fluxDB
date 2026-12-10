@@ -580,7 +580,7 @@
     "timing": "Timing"
   },
   "routine_ddl": {
-    "title": "Routine DDL: %{name}"
+    "title": "Object DDL: %{name}"
   },
   "cell_detail": {
     "binary_hint": "Binary data, %{bytes} bytes. Use Download to save it.",
@@ -2067,6 +2067,7 @@
           "schema": "Schema",
           "table": "Table",
           "view": "View",
+          "dictionary": "Dictionary",
           "collection": "Collection",
           "redis_db": "Redis DB",
           "redis_key": "Redis Key",
@@ -2446,6 +2447,7 @@
       "queries": "Queries",
       "tables": "Tables",
       "views": "Views",
+      "dictionaries": "Dictionaries",
       "procedures": "Stored procedures",
       "functions": "Functions",
       "backup": "Backup",

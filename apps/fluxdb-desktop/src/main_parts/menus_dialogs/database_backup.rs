@@ -169,11 +169,20 @@ impl NavicatMain {
             .iter()
             .find(|connection| connection.config.id == connection_id)
             .map(|connection| {
-                let names: BTreeSet<String> =
+                let mut names: BTreeSet<String> =
                     group_objects(connection, database, None, ObjectGroup::Tables)
                         .into_iter()
                         .map(|object| object.path.name.clone())
                         .collect();
+                // ClickHouse 字典没有独立选择页签，和表放在同一清单里；
+                // 备份执行器会按真实对象类型导出 DDL、跳过数据。
+                if connection.config.kind == DatabaseKind::ClickHouse {
+                    names.extend(
+                        group_objects(connection, database, None, ObjectGroup::Dictionaries)
+                            .into_iter()
+                            .map(|object| object.path.name.clone()),
+                    );
+                }
                 names
             })
             .unwrap_or_default()

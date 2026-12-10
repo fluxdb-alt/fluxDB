@@ -351,6 +351,8 @@ fn validate_statement(sql: &str, kind: DatabaseKind) -> fluxdb_core::Result<()> 
             "CREATE WINDOW VIEW ",
             "DROP TABLE IF EXISTS ",
             "DROP VIEW IF EXISTS ",
+            "CREATE DICTIONARY ",
+            "DROP DICTIONARY IF EXISTS ",
             "INSERT INTO ",
             "TRUNCATE TABLE ",
         ];
@@ -368,6 +370,19 @@ fn validate_statement(sql: &str, kind: DatabaseKind) -> fluxdb_core::Result<()> 
             return Err(task_error(
                 "脚本包含可访问外部资源的 ClickHouse 表函数或引擎，禁止自动恢复",
             ));
+        }
+        // sqlparser 的 ClickHouse 方言不解析 CREATE/DROP DICTIONARY；
+        // 前缀白名单与外部源扫描已在上方完成，这里直接放行。
+        if upper.starts_with("CREATE DICTIONARY ") {
+            if !clickhouse_dictionary_source_is_local(&upper) {
+                return Err(task_error(
+                    "字典定义引用外部数据源，恢复时会访问外部系统；请人工检查",
+                ));
+            }
+            return Ok(());
+        }
+        if upper.starts_with("DROP DICTIONARY ") {
+            return Ok(());
         }
     }
     if upper.starts_with("ALTER TABLE ")
@@ -682,6 +697,9 @@ mod clickhouse_restore_script_tests {
             "CREATE MATERIALIZED VIEW `mv` ENGINE = MergeTree ORDER BY 名称 AS SELECT `id` FROM `src`",
             "CREATE LIVE VIEW `lv` AS SELECT `id` FROM `src`",
             "CREATE WINDOW VIEW `wv` AS SELECT `id` FROM `src`",
+            "CREATE DICTIONARY `d` (`id` UInt64, `v` String) PRIMARY KEY id SOURCE(CLICKHOUSE(table 'src')) LAYOUT(HASHED()) LIFETIME(0)",
+            "CREATE DICTIONARY `d` (`id` UInt64, `v` String) PRIMARY KEY id SOURCE(CLICKHOUSE(host 'localhost' table 'src')) LAYOUT(HASHED()) LIFETIME(0)",
+            "DROP DICTIONARY IF EXISTS `d`",
             "INSERT INTO `t` (`id`, `s`) VALUES (1, 'a')",
             "DROP TABLE IF EXISTS `t`",
             "TRUNCATE TABLE `t`",
@@ -700,6 +718,8 @@ mod clickhouse_restore_script_tests {
             "CREATE MATERIALIZED VIEW `other`.`mv` AS SELECT `id` FROM `src`",
             "CREATE MATERIALIZED VIEW `mv` AS SELECT `id` FROM `other`.`t`",
             "CREATE LIVE VIEW `lv` AS SELECT `id` FROM `other`.`t`",
+            "CREATE DICTIONARY `d` (`id` UInt64) PRIMARY KEY id SOURCE(MYSQL(host 'x' port 3306 user 'u' password 'p' db 'db' table 't')) LAYOUT(HASHED()) LIFETIME(0)",
+            "CREATE DICTIONARY `d` (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(host 'remote' table 't')) LAYOUT(HASHED()) LIFETIME(0)",
         ] {
             assert!(
                 validate_statement(sql, DatabaseKind::ClickHouse).is_err(),

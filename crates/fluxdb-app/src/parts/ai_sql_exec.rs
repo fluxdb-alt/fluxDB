@@ -256,6 +256,7 @@ impl AiSqlObjectRef {
         {
             "table" => fluxdb_core::ObjectKind::Table,
             "view" => fluxdb_core::ObjectKind::View,
+            "dictionary" => fluxdb_core::ObjectKind::Dictionary,
             other => {
                 return Err(SqlExecError::new(
                     "invalid_object_ref",
@@ -311,6 +312,7 @@ impl AiSqlObjectRef {
             "kind": match self.kind {
                 fluxdb_core::ObjectKind::Table => "table",
                 fluxdb_core::ObjectKind::View => "view",
+                fluxdb_core::ObjectKind::Dictionary => "dictionary",
                 _ => "unknown",
             },
         })

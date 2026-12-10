@@ -55,14 +55,7 @@ fn clickhouse_relations(
             let engine = row.values.get(1).and_then(clickhouse_cell_text).unwrap_or_default();
             let rows = row.values.get(2).and_then(clickhouse_cell_u64);
             let size_bytes = row.values.get(3).and_then(clickhouse_cell_u64);
-            let kind = if matches!(
-                engine.as_str(),
-                "View" | "LiveView" | "WindowView" | "MaterializedView"
-            ) {
-                ObjectKind::View
-            } else {
-                ObjectKind::Table
-            };
+            let kind = clickhouse_relation_kind(&engine);
             Some(ObjectSummary {
                 path: ObjectPath {
                     connection_id,
@@ -81,6 +74,16 @@ fn clickhouse_relations(
         .collect())
 }
 
+/// `system.tables` 里字典的引擎名是 `Dictionary`；它们与表同处一个命名空间，
+/// 但 DDL 是 `CREATE DICTIONARY`，不能按普通表读取数据或设计。
+fn clickhouse_relation_kind(engine: &str) -> ObjectKind {
+    match engine {
+        "View" | "LiveView" | "WindowView" | "MaterializedView" => ObjectKind::View,
+        "Dictionary" => ObjectKind::Dictionary,
+        _ => ObjectKind::Table,
+    }
+}
+
 #[cfg(test)]
 mod clickhouse_objects_tests {
     use super::*;
@@ -89,5 +92,12 @@ mod clickhouse_objects_tests {
     fn null_statistics_are_not_reported_as_zero() {
         assert_eq!(clickhouse_cell_u64(&CellValue::Null), None);
         assert_eq!(clickhouse_cell_u64(&CellValue::I64(12)), Some(12));
+    }
+
+    #[test]
+    fn dictionary_engine_is_its_own_object_kind() {
+        assert_eq!(clickhouse_relation_kind("Dictionary"), ObjectKind::Dictionary);
+        assert_eq!(clickhouse_relation_kind("MergeTree"), ObjectKind::Table);
+        assert_eq!(clickhouse_relation_kind("MaterializedView"), ObjectKind::View);
     }
 }

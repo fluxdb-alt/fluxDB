@@ -67,6 +67,7 @@ fn ai_reference_target(reference: &AiContextReference) -> fluxdb_core::Result<Op
             | "schema"
             | "table"
             | "view"
+            | "dictionary"
             | "procedure"
             | "function"
             | "column"
@@ -82,6 +83,7 @@ fn ai_reference_target(reference: &AiContextReference) -> fluxdb_core::Result<Op
             fluxdb_core::ObjectKind::Schema => "schema",
             fluxdb_core::ObjectKind::Table => "table",
             fluxdb_core::ObjectKind::View => "view",
+            fluxdb_core::ObjectKind::Dictionary => "dictionary",
             fluxdb_core::ObjectKind::Procedure => "procedure",
             fluxdb_core::ObjectKind::Function => "function",
             fluxdb_core::ObjectKind::Column => "column",
@@ -278,6 +280,7 @@ fn ai_object_kind_label(kind: fluxdb_core::ObjectKind) -> &'static str {
         fluxdb_core::ObjectKind::Schema => "Schema",
         fluxdb_core::ObjectKind::Table => "表",
         fluxdb_core::ObjectKind::View => "视图",
+        fluxdb_core::ObjectKind::Dictionary => "字典",
         fluxdb_core::ObjectKind::Procedure => "存储过程",
         fluxdb_core::ObjectKind::Function => "函数",
         fluxdb_core::ObjectKind::Column => "列",
@@ -317,6 +320,7 @@ impl AppController {
                     fluxdb_core::ObjectKind::Schema => "schema",
                     fluxdb_core::ObjectKind::Table => "table",
                     fluxdb_core::ObjectKind::View => "view",
+                    fluxdb_core::ObjectKind::Dictionary => "dictionary",
                     fluxdb_core::ObjectKind::Procedure => "procedure",
                     fluxdb_core::ObjectKind::Function => "function",
                     fluxdb_core::ObjectKind::RedisDb => "redis_db",

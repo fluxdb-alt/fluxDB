@@ -252,6 +252,8 @@ enum ObjectGroup {
     Queries,
     Tables,
     Views,
+    /// ClickHouse 字典；与表共用命名空间，但定义和备份语义不同。
+    Dictionaries,
     Procedures,
     Functions,
     Backup,
@@ -276,10 +278,23 @@ impl ObjectGroup {
     /// MongoDB 库下只展示「集合」一个分组。
     const MONGO: [Self; 1] = [Self::Collections];
 
+    /// ClickHouse 额外有字典分组；其它 SQL 型连接不展示空分组。
+    const CLICKHOUSE: [Self; 8] = [
+        Self::Tables,
+        Self::Dictionaries,
+        Self::Views,
+        Self::Procedures,
+        Self::Functions,
+        Self::Queries,
+        Self::Backup,
+        Self::ErDiagram,
+    ];
+
     /// 某类连接的数据库分组顺序：Mongo 与 SQL 型连接的分组语义不同。
     fn for_kind(kind: DatabaseKind) -> &'static [Self] {
         match kind {
             DatabaseKind::MongoDb => &Self::MONGO,
+            DatabaseKind::ClickHouse => &Self::CLICKHOUSE,
             _ => &Self::ALL,
         }
     }
@@ -289,6 +304,7 @@ impl ObjectGroup {
             Self::Queries => "app.connection.kind.queries",
             Self::Tables => "app.connection.kind.tables",
             Self::Views => "app.connection.kind.views",
+            Self::Dictionaries => "app.connection.kind.dictionaries",
             Self::Procedures => "app.connection.kind.procedures",
             Self::Functions => "app.connection.kind.functions",
             Self::Backup => "app.connection.kind.backup",
@@ -302,6 +318,7 @@ impl ObjectGroup {
             Self::Queries => "queries",
             Self::Tables => "tables",
             Self::Views => "views",
+            Self::Dictionaries => "dictionaries",
             Self::Procedures => "procedures",
             Self::Functions => "functions",
             Self::Backup => "backup",
@@ -315,6 +332,7 @@ impl ObjectGroup {
             Self::Queries => "queries",
             Self::Tables => "tables",
             Self::Views => "views",
+            Self::Dictionaries => "dictionaries",
             Self::Procedures => "procedures",
             Self::Functions => "functions",
             Self::Backup => "backup",

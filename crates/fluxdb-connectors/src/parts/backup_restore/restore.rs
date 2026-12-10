@@ -303,7 +303,10 @@ fn target_table_keys(
         connector.list_objects(Some(&root))?
     };
     for o in objects {
-        if o.path.kind != ObjectKind::Table && o.path.kind != ObjectKind::View {
+        if !matches!(
+            o.path.kind,
+            ObjectKind::Table | ObjectKind::View | ObjectKind::Dictionary
+        ) {
             continue;
         }
         let bare = o.path.name.clone();

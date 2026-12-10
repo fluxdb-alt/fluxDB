@@ -31,12 +31,19 @@ fn logical_backup_clickhouse(
     let mut objects: Vec<_> = objects
         .into_iter()
         .filter(|object| {
-            matches!(object.path.kind, ObjectKind::Table | ObjectKind::View)
-                && selected.contains(object.path.name.as_str())
+            matches!(
+                object.path.kind,
+                ObjectKind::Table | ObjectKind::View | ObjectKind::Dictionary
+            ) && selected.contains(object.path.name.as_str())
         })
         .collect();
-    // 视图（含物化视图）可能引用表；恢复按脚本顺序执行，先导出表避免建视图时目标表还没有。
-    objects.sort_by_key(|object| object.path.kind == ObjectKind::View);
+    // 恢复按脚本顺序执行：字典先建（表的物化列/查询可能引用它），再建表，
+    // 最后建视图（视图可能引用表）。排序值越大越晚。
+    objects.sort_by_key(|object| match object.path.kind {
+        ObjectKind::Dictionary => 0,
+        ObjectKind::Table => 1,
+        _ => 2,
+    });
     if objects.len() != resolved.keys.len() {
         let found: std::collections::BTreeSet<&str> = objects
             .iter()
@@ -58,12 +65,38 @@ fn logical_backup_clickhouse(
     let mut writer = std::io::BufWriter::new(new_output(&request.output)?);
     writeln!(writer, "-- fluxDB ClickHouse logical backup").map_err(io_error)?;
     let mut meta = manifest(request, Vec::new());
+    let mut skipped = Vec::new();
     for object in objects {
         canceled(cancel)?;
         report(progress, "对象", format!("正在导出 {}", object.path.name));
+        let is_dictionary = object.path.kind == ObjectKind::Dictionary;
+        // 字典没有可导出的行数据；纯数据备份里它只会产生一个空对象。
+        if is_dictionary && !request.include_schema {
+            report(
+                progress,
+                "对象",
+                format!("跳过字典 {}：数据备份不包含字典定义", object.path.name),
+            );
+            skipped.push(object.path.name);
+            continue;
+        }
         if request.include_schema {
             let (ddl, drop_keyword) =
                 clickhouse_backup_ddl(&client, &request.database, &object.path)?;
+            // 字典 DDL 可能带外部源凭据：23.3+ 默认脱敏为 [HIDDEN]，
+            // 开启 display_secrets 后则是明文。两种都不能写进备份文件。
+            // 外部数据源还会在恢复时发起网络访问，同样不进入自动恢复脚本。
+            if is_dictionary
+                && let Some(reason) = clickhouse_dictionary_export_blocker(&ddl)
+            {
+                report(
+                    progress,
+                    "对象",
+                    format!("跳过字典 {}：{reason}", object.path.name),
+                );
+                skipped.push(object.path.name);
+                continue;
+            }
             writeln!(
                 writer,
                 "DROP {drop_keyword} IF EXISTS {};",
@@ -89,6 +122,11 @@ fn logical_backup_clickhouse(
             name: object.path.name,
             rows,
         });
+    }
+    // 跳过的字典不属于失败，但备份内容确实不完整；用 complete=false 让历史与 UI 如实展示。
+    if !skipped.is_empty() {
+        meta.complete = false;
+        meta.failed_objects = skipped;
     }
     // HTTP 请求彼此独立，没有跨对象一致快照；明确标注，避免恢复时误称为一致备份。
     meta.consistent = Some(false);
@@ -122,6 +160,8 @@ fn clickhouse_backup_ddl(
     let upper = ddl.trim_start().to_ascii_uppercase();
     let drop_keyword = if upper.starts_with("CREATE VIEW ") {
         "VIEW"
+    } else if upper.starts_with("CREATE DICTIONARY ") {
+        "DICTIONARY"
     } else if [
         "CREATE TABLE ",
         "CREATE MATERIALIZED VIEW ",
@@ -139,6 +179,44 @@ fn clickhouse_backup_ddl(
         )));
     };
     Ok((clickhouse_unqualify_database(&ddl, database), drop_keyword))
+}
+
+/// 备份可导出的字典必须满足：源是本机 ClickHouse、且定义不含凭据。
+///
+/// 外部源（MySQL/S3/HTTP/远端 ClickHouse 等）会在恢复时发起网络访问，
+/// 既越过自动恢复的外部访问限制，也通常带凭据；直接跳过并提示。
+fn clickhouse_dictionary_export_blocker(ddl: &str) -> Option<&'static str> {
+    let upper = ddl.to_ascii_uppercase();
+    if upper.contains("[HIDDEN]")
+        || upper.contains("PASSWORD")
+        || upper.contains("SECRET_ACCESS_KEY")
+    {
+        return Some("定义含外部源凭据，备份文件不保存凭据");
+    }
+    if !clickhouse_dictionary_source_is_local(&upper) {
+        return Some("定义引用外部数据源，恢复时会访问外部系统");
+    }
+    None
+}
+
+/// 只接受 `SOURCE(CLICKHOUSE(...))` 且未显式指向远端主机（含命名集合）的定义。
+fn clickhouse_dictionary_source_is_local(ddl_upper: &str) -> bool {
+    let Some(source) = ddl_upper.find("SOURCE(CLICKHOUSE(") else {
+        return false;
+    };
+    let source = &ddl_upper[source..];
+    if source.contains("NAMED_COLLECTION") {
+        return false;
+    }
+    let Some(host) = source.find("HOST") else {
+        return true;
+    };
+    let value = source[host + "HOST".len()..]
+        .split('\'')
+        .nth(1)
+        .map(str::trim)
+        .unwrap_or_default();
+    matches!(value, "LOCALHOST" | "127.0.0.1" | "::1")
 }
 
 /// 去掉同库限定名，让 DDL 恢复到目标库而不是源库。
@@ -359,5 +437,24 @@ mod clickhouse_backup_tests {
     fn unqualifies_quoted_database() {
         let sql = "SELECT * FROM `db`.`t`";
         assert_eq!(clickhouse_unqualify_database(sql, "db"), "SELECT * FROM `t`");
+    }
+
+    #[test]
+    fn dictionary_export_rejects_credentials_and_external_sources() {
+        for ddl in [
+            "CREATE DICTIONARY `d` (...) SOURCE(CLICKHOUSE(password '[HIDDEN]'))",
+            "CREATE DICTIONARY `d` (...) SOURCE(MYSQL(user 'u' password 'p'))",
+            "CREATE DICTIONARY `d` (...) SOURCE(S3(secret_access_key 's'))",
+            "CREATE DICTIONARY `d` (...) SOURCE(CLICKHOUSE(host 'remote' table 'src'))",
+            "CREATE DICTIONARY `d` (...) SOURCE(CLICKHOUSE(named_collection 'c'))",
+        ] {
+            assert!(clickhouse_dictionary_export_blocker(ddl).is_some(), "{ddl}");
+        }
+        for ddl in [
+            "CREATE DICTIONARY `d` (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(table 'src')) LAYOUT(HASHED()) LIFETIME(0)",
+            "CREATE DICTIONARY `d` (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(host 'localhost' table 'src')) LAYOUT(HASHED()) LIFETIME(0)",
+        ] {
+            assert!(clickhouse_dictionary_export_blocker(ddl).is_none(), "{ddl}");
+        }
     }
 }

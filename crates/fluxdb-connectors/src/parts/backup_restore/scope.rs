@@ -61,6 +61,9 @@ fn enumerate_backup_objects(
     for summary in summaries {
         let kind = match summary.path.kind {
             ObjectKind::Table => BackupObjectKind::Table,
+            // 字典在 ClickHouse 与表共用命名空间；执行器按真实 ObjectKind 决定
+            // 是否导出定义、跳过数据，这里只负责把对象纳入整库范围。
+            ObjectKind::Dictionary => BackupObjectKind::Table,
             ObjectKind::View if include_views => BackupObjectKind::View,
             _ => continue,
         };
