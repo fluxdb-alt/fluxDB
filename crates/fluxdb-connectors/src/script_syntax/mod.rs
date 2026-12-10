@@ -146,7 +146,11 @@ fn dialect_for(kind: DatabaseKind) -> &'static dyn SqlParserDialect {
     match kind {
         DatabaseKind::Oracle => &ORACLE,
         DatabaseKind::Postgres | DatabaseKind::Kingbase => &POSTGRES,
-        DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => &MYSQL,
+        // ClickHouse 的反引号标识符、`#` 注释与反斜杠转义都按 MySQL 词法处理。
+        DatabaseKind::MySql
+        | DatabaseKind::TiDb
+        | DatabaseKind::MariaDb
+        | DatabaseKind::ClickHouse => &MYSQL,
         DatabaseKind::Sqlite => &SQLITE,
         DatabaseKind::SqlServer => &MSSQL,
         // 达梦的分号、引号、反斜杠语义都按 SQL 标准，Generic 比 PostgreSQL 更贴：

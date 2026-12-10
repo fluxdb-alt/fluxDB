@@ -57,6 +57,9 @@ fn query_result_editors(
 }
 
 fn editable_query_object(request: &QueryRequest, kind: DatabaseKind) -> Option<ObjectPath> {
+    if !kind.supports_table_data_edit() {
+        return None;
+    }
     let mut statements = sql_statement_ranges(&request.text)
         .into_iter()
         .scan(0, |start, (end, separator_len)| {
@@ -182,7 +185,10 @@ fn parse_sql_identifier(input: &str, kind: DatabaseKind) -> Option<(String, &str
         }
     }
     let quote = match kind {
-        DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => '`',
+        DatabaseKind::MySql
+        | DatabaseKind::TiDb
+        | DatabaseKind::MariaDb
+        | DatabaseKind::ClickHouse => '`',
         _ => '"',
     };
     if let Some(rest) = input.strip_prefix(quote) {

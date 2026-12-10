@@ -873,6 +873,7 @@ impl NavicatMain {
                 | DatabaseKind::Sqlite
                 | DatabaseKind::Postgres
                 | DatabaseKind::SqlServer
+                | DatabaseKind::ClickHouse
                 // MongoDB 的库由首个集合隐式创建，弹框多一个「首个集合」字段。
                 | DatabaseKind::MongoDb
         ) {

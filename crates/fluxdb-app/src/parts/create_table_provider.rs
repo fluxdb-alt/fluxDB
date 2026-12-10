@@ -105,7 +105,7 @@ pub fn create_table_provider(kind: DatabaseKind) -> &'static dyn CreateTableProv
         DatabaseKind::Dameng => &DAMENG_CREATE_TABLE_PROVIDER,
         DatabaseKind::SqlServer => &SQLSERVER_CREATE_TABLE_PROVIDER,
         DatabaseKind::Oracle => &ORACLE_CREATE_TABLE_PROVIDER,
-        DatabaseKind::MongoDb | DatabaseKind::Redis => {
+        DatabaseKind::MongoDb | DatabaseKind::Redis | DatabaseKind::ClickHouse => {
             &UNSUPPORTED_CREATE_TABLE_PROVIDER
         }
     }

@@ -2509,6 +2509,7 @@ dependencies = [
  "tokio-postgres-rustls",
  "tokio-util",
  "tracing",
+ "ureq",
  "webpki-roots 0.26.11",
 ]
 

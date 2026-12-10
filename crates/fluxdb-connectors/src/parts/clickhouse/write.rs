@@ -1,0 +1,571 @@
+// ClickHouse 数据写入。
+//
+// ClickHouse 没有事务，也没有唯一行标识：这里沿用 dbdelve 的安全模型——
+// 用界面上这一行的全部完整值做定位条件，先 `count()`，命中恰好 1 行才执行
+// `ALTER TABLE ... UPDATE/DELETE`，并要求 `mutations_sync = 2` 等服务端 mutation
+// 完成后再返回。任何一项失败时，之前的 mutation/插入已经生效，错误消息必须
+// 如实说明「已执行多少项」，不能让调用方误以为整体回滚。
+//
+// 只允许对 MergeTree 家族做 UPDATE/DELETE；其它引擎（Log、Distributed 等）
+// 没有 mutation 语义。主键/排序/分区/采样键列与 ALIAS/MATERIALIZED 列不可更新。
+
+pub(crate) fn clickhouse_create_database(
+    config: &ConnectionConfig,
+    request: &CreateDatabaseRequest,
+) -> fluxdb_core::Result<()> {
+    if config.id != request.connection_id {
+        return Err(Error::new(ErrorKind::Connection, "连接不匹配"));
+    }
+    let name = request.name.trim();
+    if name.is_empty() {
+        return Err(Error::new(ErrorKind::Query, "数据库名称不能为空"));
+    }
+    // ClickHouse 没有字符集/排序规则参数，请求里的这些字段直接忽略。
+    let sql = format!(
+        "CREATE DATABASE {}",
+        fluxdb_core::ClickHouseDialect.quote_identifier(name)
+    );
+    ClickHouseClient::connect(config)?.query_server(&sql, false)?;
+    Ok(())
+}
+
+pub(crate) fn clickhouse_delete_database(
+    config: &ConnectionConfig,
+    connection_id: ConnectionId,
+    database: &str,
+) -> fluxdb_core::Result<()> {
+    if config.id != connection_id {
+        return Err(Error::new(ErrorKind::Connection, "连接不匹配"));
+    }
+    let database = database.trim();
+    if database.is_empty() {
+        return Err(Error::new(ErrorKind::Query, "数据库名称不能为空"));
+    }
+    let sql = format!(
+        "DROP DATABASE {}",
+        fluxdb_core::ClickHouseDialect.quote_identifier(database)
+    );
+    ClickHouseClient::connect(config)?.query_server(&sql, false)?;
+    Ok(())
+}
+
+pub(crate) fn clickhouse_apply_changes(
+    config: &ConnectionConfig,
+    changes: &DataChangeSet,
+) -> fluxdb_core::Result<AppliedChangeOutcome> {
+    validate_data_changes(changes)?;
+    reject_streamed_values(changes)?;
+
+    let database = changes
+        .object
+        .database
+        .as_deref()
+        .filter(|database| !database.is_empty())
+        .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+    let client = ClickHouseClient::connect(config)?;
+    let columns = clickhouse_write_columns(&client, database, &changes.object.name)?;
+    let table = format!(
+        "{}.{}",
+        fluxdb_core::ClickHouseDialect.quote_identifier(database),
+        fluxdb_core::ClickHouseDialect.quote_identifier(&changes.object.name)
+    );
+
+    let needs_mutation = !changes.updates.is_empty() || !changes.deletes.is_empty();
+    let mut update_spelling = ClickHouseUpdateSpelling::Mutation;
+    if needs_mutation {
+        let (engine, engine_full) =
+            clickhouse_table_engine(&client, database, &changes.object.name)?;
+        if !engine.ends_with("MergeTree") {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "ClickHouse 表引擎 {engine} 不支持行更新/删除；仅 MergeTree 家族支持"
+                ),
+            ));
+        }
+        if !changes.updates.is_empty() {
+            update_spelling = clickhouse_update_spelling(&client, &engine, &engine_full)?;
+        }
+    }
+
+    let mut done = 0usize;
+    for identity in &changes.deletes {
+        clickhouse_identity_count(&client, database, &table, identity, &columns)?;
+        let sql = format!(
+            "ALTER TABLE {table} DELETE WHERE {} SETTINGS mutations_sync = 2",
+            clickhouse_identity_where(identity, &columns)?
+        );
+        clickhouse_run_mutation(&client, database, &sql, done)?;
+        done += 1;
+    }
+
+    for update in &changes.updates {
+        if update.cells.is_empty() {
+            continue;
+        }
+        let assignments = update
+            .cells
+            .iter()
+            .map(|cell| {
+                let column = clickhouse_write_column(&columns, &cell.column)?;
+                if column.is_key() {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        format!(
+                            "字段 {} 属于 ClickHouse 主键/排序/分区/采样键，不能直接更新",
+                            column.column.name
+                        ),
+                    ));
+                }
+                if column.is_computed() {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        format!("字段 {} 是 ALIAS/MATERIALIZED 列，不能直接更新", column.column.name),
+                    ));
+                }
+                Ok(format!(
+                    "{} = {}",
+                    fluxdb_core::ClickHouseDialect.quote_identifier(&column.column.name),
+                    clickhouse_value_expression(cell.value.placeholder(), &column.type_name)
+                ))
+            })
+            .collect::<fluxdb_core::Result<Vec<_>>>()?;
+        clickhouse_identity_count(&client, database, &table, &update.identity, &columns)?;
+        let where_clause = clickhouse_identity_where(&update.identity, &columns)?;
+        let assignments = assignments.join(", ");
+        let sql = match update_spelling {
+            // 服务端与表都启用了轻量更新：直接 UPDATE，避免整 part 重写。
+            ClickHouseUpdateSpelling::Lightweight => {
+                format!("UPDATE {table} SET {assignments} WHERE {where_clause}")
+            }
+            ClickHouseUpdateSpelling::Mutation => format!(
+                "ALTER TABLE {table} UPDATE {assignments} WHERE {where_clause} \
+                 SETTINGS mutations_sync = 2"
+            ),
+        };
+        clickhouse_run_mutation(&client, database, &sql, done)?;
+        done += 1;
+    }
+
+    if !changes.inserts.is_empty() {
+        clickhouse_apply_inserts(&client, database, &table, &columns, changes, done)?;
+    }
+
+    Ok(AppliedChangeOutcome::default())
+}
+
+fn clickhouse_apply_inserts(
+    client: &ClickHouseClient,
+    database: &str,
+    table: &str,
+    columns: &[write_column::Column],
+    changes: &DataChangeSet,
+    done: usize,
+) -> fluxdb_core::Result<()> {
+    for (index, row) in changes.inserts.iter().enumerate() {
+        if row.values.len() != columns.len() {
+            return Err(Error::new(
+                ErrorKind::Query,
+                "新增行字段数量和当前表结构不一致",
+            ));
+        }
+        // 按完整列序取行值：ALIAS/MATERIALIZED 列由服务端生成，必须跳过；
+        // NULL 视为「未填写」，交给列默认值，与其它连接器的新增行语义一致。
+        let values = columns
+            .iter()
+            .zip(&row.values)
+            .filter(|(column, value)| {
+                !column.is_computed() && !matches!(value, CellValue::Null)
+            })
+            .collect::<Vec<_>>();
+        if values.is_empty() {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "ClickHouse 新增行至少需要填写一个字段",
+            ));
+        }
+        let column_list = values
+            .iter()
+            .map(|(column, _)| {
+                fluxdb_core::ClickHouseDialect.quote_identifier(&column.column.name)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let value_list = values
+            .iter()
+            .map(|(column, value)| clickhouse_value_expression(value, &column.type_name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!("INSERT INTO {table} ({column_list}) VALUES ({value_list})");
+        client
+            .query_on(&sql, false, Some(database))
+            .map_err(|error| partial_write_error(error, done + index))?;
+    }
+    Ok(())
+}
+
+/// 列元数据：除展示用的 `Column` 外，保留 mutation 不能碰的计算列/键列信息。
+mod write_column {
+    pub(super) struct Column {
+        pub column: fluxdb_core::Column,
+        pub type_name: String,
+        pub default_kind: String,
+        pub in_primary_key: bool,
+        pub in_sorting_key: bool,
+        pub in_partition_key: bool,
+        pub in_sampling_key: bool,
+    }
+
+    impl Column {
+        pub(super) fn is_key(&self) -> bool {
+            self.in_primary_key
+                || self.in_sorting_key
+                || self.in_partition_key
+                || self.in_sampling_key
+        }
+
+        pub(super) fn is_computed(&self) -> bool {
+            matches!(self.default_kind.as_str(), "ALIAS" | "MATERIALIZED" | "EPHEMERAL")
+        }
+    }
+}
+use write_column::Column as WriteColumn;
+
+fn clickhouse_write_columns(
+    client: &ClickHouseClient,
+    database: &str,
+    table: &str,
+) -> fluxdb_core::Result<Vec<WriteColumn>> {
+    let sql = format!(
+        "SELECT name, type, is_in_primary_key, is_in_sorting_key, \
+         is_in_partition_key, is_in_sampling_key, default_kind \
+         FROM system.columns \
+         WHERE database = {} AND table = {} \
+         ORDER BY position",
+        clickhouse_sql_string(database),
+        clickhouse_sql_string(table)
+    );
+    let page = clickhouse_query_page(client, &sql)?;
+    let columns = page
+        .rows
+        .into_iter()
+        .filter_map(|row| {
+            let name = row.values.first().and_then(clickhouse_cell_text)?;
+            let type_name = row.values.get(1).and_then(clickhouse_cell_text)?;
+            let flag = |index: usize| {
+                row.values
+                    .get(index)
+                    .and_then(clickhouse_cell_u64)
+                    .is_some_and(|value| value != 0)
+            };
+            Some(WriteColumn {
+                column: Column {
+                    name,
+                    nullable: clickhouse_type_is_nullable(&type_name),
+                    type_name: Some(type_name.clone()),
+                    primary_key: false,
+                    comment: None,
+                },
+                type_name,
+                default_kind: row
+                    .values
+                    .get(6)
+                    .and_then(clickhouse_cell_text)
+                    .unwrap_or_default(),
+                in_primary_key: flag(2),
+                in_sorting_key: flag(3),
+                in_partition_key: flag(4),
+                in_sampling_key: flag(5),
+            })
+        })
+        .collect::<Vec<_>>();
+    if columns.is_empty() {
+        return Err(Error::new(
+            ErrorKind::Query,
+            format!("表 {database}.{table} 不存在或没有可写列"),
+        ));
+    }
+    Ok(columns)
+}
+
+fn clickhouse_write_column<'a>(
+    columns: &'a [WriteColumn],
+    name: &str,
+) -> fluxdb_core::Result<&'a WriteColumn> {
+    columns
+        .iter()
+        .find(|column| column.column.name == name)
+        .ok_or_else(|| Error::new(ErrorKind::Query, format!("字段不存在或已变更：{name}")))
+}
+
+fn clickhouse_table_engine(
+    client: &ClickHouseClient,
+    database: &str,
+    table: &str,
+) -> fluxdb_core::Result<(String, String)> {
+    let sql = format!(
+        "SELECT engine, engine_full FROM system.tables \
+         WHERE database = {} AND name = {}",
+        clickhouse_sql_string(database),
+        clickhouse_sql_string(table)
+    );
+    let page = clickhouse_query_page(client, &sql)?;
+    let row = page
+        .rows
+        .first()
+        .ok_or_else(|| Error::new(ErrorKind::Query, "ClickHouse 未返回表引擎"))?;
+    let engine = row
+        .values
+        .first()
+        .and_then(clickhouse_cell_text)
+        .ok_or_else(|| Error::new(ErrorKind::Query, "ClickHouse 未返回表引擎"))?;
+    let engine_full = row
+        .values
+        .get(1)
+        .and_then(clickhouse_cell_text)
+        .unwrap_or_default();
+    Ok((engine, engine_full))
+}
+
+/// 更新语句形态：轻量 `UPDATE` 或异步 mutation。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClickHouseUpdateSpelling {
+    Lightweight,
+    Mutation,
+}
+
+/// 判断能否使用轻量更新（ClickHouse 25.x）。
+///
+/// 三个条件缺一不可：服务端开启 `enable_lightweight_update`；表引擎属于
+/// 支持轻量更新的 MergeTree 家族；表启用了 block number/offset 两个隐藏列。
+/// 任一不满足都回落到 `ALTER TABLE ... UPDATE`，不尝试后失败再猜。
+fn clickhouse_update_spelling(
+    client: &ClickHouseClient,
+    engine: &str,
+    engine_full: &str,
+) -> fluxdb_core::Result<ClickHouseUpdateSpelling> {
+    if !clickhouse_lightweight_update_engine(engine) {
+        return Ok(ClickHouseUpdateSpelling::Mutation);
+    }
+    let server_enabled = clickhouse_query_page(
+        client,
+        "SELECT value FROM system.settings WHERE name = 'enable_lightweight_update'",
+    )?
+    .rows
+    .first()
+    .and_then(|row| row.values.first())
+    .and_then(clickhouse_cell_text)
+    .is_some_and(|value| clickhouse_setting_is_on(&value));
+    let table_ready = clickhouse_engine_setting_is_on(engine_full, "enable_block_number_column")
+        && clickhouse_engine_setting_is_on(engine_full, "enable_block_offset_column");
+    Ok(if server_enabled && table_ready {
+        ClickHouseUpdateSpelling::Lightweight
+    } else {
+        ClickHouseUpdateSpelling::Mutation
+    })
+}
+
+/// Summing/Aggregating/Graphite/Coalescing 的合并语义与逐行更新冲突，
+/// 与 dbdelve 一致排除。
+fn clickhouse_lightweight_update_engine(engine: &str) -> bool {
+    engine.ends_with("MergeTree")
+        && !matches!(
+            engine,
+            "SummingMergeTree" | "AggregatingMergeTree" | "GraphiteMergeTree" | "CoalescingMergeTree"
+        )
+}
+
+/// 从 `system.tables.engine_full` 的 SETTINGS 子句里读取表级设置。
+fn clickhouse_engine_setting_is_on(engine_full: &str, name: &str) -> bool {
+    let Some(start) = engine_full.find(name) else {
+        return false;
+    };
+    let tail = &engine_full[start + name.len()..];
+    let Some(value) = tail.split_once('=').map(|(_, value)| value) else {
+        return false;
+    };
+    let value = value
+        .split([',', '\n'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    clickhouse_setting_is_on(value)
+}
+
+fn clickhouse_setting_is_on(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
+/// 全值定位条件。所有列都按原类型 `CAST`，避免数值/日期/枚举列用字符串比较时
+/// 被隐式转换或按 `toString` 丢精度。
+fn clickhouse_identity_where(
+    identity: &RowIdentity,
+    columns: &[WriteColumn],
+) -> fluxdb_core::Result<String> {
+    if identity.values.is_empty() {
+        return Err(Error::new(ErrorKind::Query, "缺少行身份条件，已取消提交"));
+    }
+    let mut conditions = Vec::with_capacity(identity.values.len());
+    for (name, value) in &identity.values {
+        let column = clickhouse_write_column(columns, name)?;
+        if value.is_truncated() || matches!(value, CellValue::BinarySummary(_)) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "行身份包含未完整加载的大字段，无法安全定位行；请刷新后重试",
+            ));
+        }
+        let quoted = fluxdb_core::ClickHouseDialect.quote_identifier(&column.column.name);
+        conditions.push(match value {
+            CellValue::Null => format!("isNull({quoted})"),
+            _ => format!(
+                "{quoted} = {}",
+                clickhouse_value_expression(value, &column.type_name)
+            ),
+        });
+    }
+    Ok(conditions.join(" AND "))
+}
+
+fn clickhouse_value_expression(value: &CellValue, type_name: &str) -> String {
+    match value {
+        CellValue::Null => "NULL".to_string(),
+        // 显式 CAST 到列类型：TSV 里 Decimal/DateTime/Enum/Array 等都以文本回读，
+        // 直接写字符串字面量可能被当成 String 或触发隐式转换。
+        _ => format!(
+            "CAST({} AS {})",
+            clickhouse_literal(value),
+            type_name
+        ),
+    }
+}
+
+/// 先确认全值条件命中唯一一行。0 行=行已变化，>1 行=存在完全相同的重复行；
+/// 两种情况都无法安全定位，直接取消。
+fn clickhouse_identity_count(
+    client: &ClickHouseClient,
+    database: &str,
+    table: &str,
+    identity: &RowIdentity,
+    columns: &[WriteColumn],
+) -> fluxdb_core::Result<()> {
+    let sql = format!(
+        "SELECT count() FROM {table} WHERE {}",
+        clickhouse_identity_where(identity, columns)?
+    );
+    let reply = client.query_on(&sql, true, Some(database))?;
+    let page = parse_tsv_page(&reply.body)?.ok_or_else(|| {
+        Error::new(ErrorKind::Query, "ClickHouse 未返回行数，已取消提交")
+    })?;
+    let count = page
+        .rows
+        .first()
+        .and_then(|row| row.values.first())
+        .and_then(clickhouse_cell_u64)
+        .unwrap_or(0);
+    if count == 1 {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::Query,
+            format!(
+                "行身份命中 {count} 行（需要恰好 1 行），已取消提交；请刷新后重试"
+            ),
+        ))
+    }
+}
+
+fn clickhouse_run_mutation(
+    client: &ClickHouseClient,
+    database: &str,
+    sql: &str,
+    done: usize,
+) -> fluxdb_core::Result<()> {
+    client
+        .query_on(sql, false, Some(database))
+        .map(|_| ())
+        .map_err(|error| partial_write_error(error, done))
+}
+
+/// ClickHouse 无事务：失败前已执行的项已经生效，必须写进错误消息。
+fn partial_write_error(error: Error, done: usize) -> Error {
+    if done == 0 {
+        return error;
+    }
+    Error::new(
+        error.kind,
+        format!(
+            "ClickHouse 没有事务；失败前已成功提交 {done} 项更改且已生效。后续失败原因：{}",
+            error.message
+        ),
+    )
+}
+
+#[cfg(test)]
+mod clickhouse_write_tests {
+    use super::*;
+
+    fn columns() -> Vec<WriteColumn> {
+        vec![WriteColumn {
+            column: Column {
+                name: "id".to_string(),
+                type_name: Some("UInt64".to_string()),
+                nullable: false,
+                primary_key: false,
+                comment: None,
+            },
+            type_name: "UInt64".to_string(),
+            default_kind: String::new(),
+            in_primary_key: false,
+            in_sorting_key: false,
+            in_partition_key: false,
+            in_sampling_key: false,
+        }]
+    }
+
+    #[test]
+    fn identity_casts_value_to_column_type() {
+        let identity = RowIdentity {
+            values: [("id".to_string(), CellValue::Text("18446744073709551615".into()))]
+                .into_iter()
+                .collect(),
+        };
+        assert_eq!(
+            clickhouse_identity_where(&identity, &columns()).expect("condition"),
+            "`id` = CAST('18446744073709551615' AS UInt64)"
+        );
+    }
+
+    #[test]
+    fn lightweight_update_needs_both_hidden_columns() {
+        let engine_full = "MergeTree ORDER BY id SETTINGS enable_block_number_column = 1, \
+                           enable_block_offset_column = true";
+        assert!(clickhouse_engine_setting_is_on(
+            engine_full,
+            "enable_block_number_column"
+        ));
+        assert!(clickhouse_engine_setting_is_on(
+            engine_full,
+            "enable_block_offset_column"
+        ));
+        assert!(!clickhouse_engine_setting_is_on(
+            "MergeTree ORDER BY id SETTINGS enable_block_number_column = 0",
+            "enable_block_number_column"
+        ));
+        assert!(clickhouse_lightweight_update_engine("ReplicatedMergeTree"));
+        assert!(!clickhouse_lightweight_update_engine("SummingMergeTree"));
+    }
+
+    #[test]
+    fn identity_null_uses_is_null() {
+        let identity = RowIdentity {
+            values: [("id".to_string(), CellValue::Null)].into_iter().collect(),
+        };
+        assert_eq!(
+            clickhouse_identity_where(&identity, &columns()).expect("condition"),
+            "isNull(`id`)"
+        );
+    }
+}

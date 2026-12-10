@@ -27,6 +27,8 @@ pub fn table_data_import(kind: DatabaseKind) -> fluxdb_core::Result<Box<dyn Tabl
         DatabaseKind::Dameng => Ok(Box::new(DamengTableImport)),
         DatabaseKind::SqlServer => Ok(Box::new(SqlServerTableImport)),
         DatabaseKind::Oracle => Ok(Box::new(OracleTableImport)),
+        // ClickHouse 没有绑定参数与事务；导入用逐批字面量 INSERT，失败时如实报告已写行数。
+        DatabaseKind::ClickHouse => Ok(Box::new(ClickHouseTableImport)),
         DatabaseKind::Redis | DatabaseKind::MongoDb => Err(Error::new(
             ErrorKind::Unsupported,
             "当前连接类型没有可导入的表数据",
@@ -42,6 +44,7 @@ struct SqliteTableImport;
 struct DamengTableImport;
 struct SqlServerTableImport;
 struct OracleTableImport;
+struct ClickHouseTableImport;
 
 impl TableDataImport for MySqlTableImport {
     fn kind(&self) -> DatabaseKind {
@@ -197,6 +200,28 @@ impl TableDataImport for OracleTableImport {
     }
 }
 
+impl TableDataImport for ClickHouseTableImport {
+    fn kind(&self) -> DatabaseKind {
+        DatabaseKind::ClickHouse
+    }
+
+    fn import(
+        &self,
+        request: &TableImportRequest,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(TableImportProgress),
+    ) -> fluxdb_core::Result<TableImportReport> {
+        import_relational(DatabaseKind::ClickHouse, request, cancel, progress)
+    }
+
+    fn preview(
+        &self,
+        request: &TableImportPreviewRequest,
+    ) -> fluxdb_core::Result<TableImportPreview> {
+        preview_relational(DatabaseKind::ClickHouse, request)
+    }
+}
+
 include!("table_import/sqlserver.rs");
 
 #[derive(Debug)]
@@ -326,18 +351,33 @@ fn import_relational(
                 total_rows,
             ),
         });
-        let (sql, parameters) = build_import_batch_sql(
-            kind,
-            &table,
-            &column_list,
-            overriding,
-            &selected,
-            &target_columns,
-            chunk,
-            InsertConflictMode::Error,
-        )?;
-        let result = connector.execute_parameterized(&ParameterizedQueryRequest {
-            request: QueryRequest {
+        // ClickHouse HTTP 接口没有绑定参数；按列类型把值渲染成字面量，
+        // 并保留原有的分批次/取消/进度语义。
+        let (sql, parameters) = if kind == DatabaseKind::ClickHouse {
+            (
+                build_clickhouse_import_sql(
+                    &table,
+                    &column_list,
+                    &selected,
+                    &target_columns,
+                    chunk,
+                )?,
+                Vec::new(),
+            )
+        } else {
+            build_import_batch_sql(
+                kind,
+                &table,
+                &column_list,
+                overriding,
+                &selected,
+                &target_columns,
+                chunk,
+                InsertConflictMode::Error,
+            )?
+        };
+        let result = if kind == DatabaseKind::ClickHouse {
+            connector.execute(&QueryRequest {
                 connection_id: request.config.id,
                 database: request.object.database.clone(),
                 schema: request.object.schema.clone(),
@@ -345,10 +385,31 @@ fn import_relational(
                 text: sql,
                 mode: QueryMode::All,
                 options: QueryExecutionOptions::default(),
-            },
-            parameters,
-        })?;
+            })?
+        } else {
+            connector.execute_parameterized(&ParameterizedQueryRequest {
+                request: QueryRequest {
+                    connection_id: request.config.id,
+                    database: request.object.database.clone(),
+                    schema: request.object.schema.clone(),
+                    session_id: None,
+                    text: sql,
+                    mode: QueryMode::All,
+                    options: QueryExecutionOptions::default(),
+                },
+                parameters,
+            })?
+        };
         if let Some(summary) = result.summaries.iter().find(|summary| !summary.success) {
+            if kind == DatabaseKind::ClickHouse && imported_rows > 0 {
+                return Err(Error::new(
+                    ErrorKind::Query,
+                    format!(
+                        "ClickHouse 没有事务；失败前已导入 {imported_rows} 行且已生效。后续失败原因：{}",
+                        summary.message
+                    ),
+                ));
+            }
             return Err(Error::new(ErrorKind::Query, summary.message.clone()));
         }
         imported_rows += chunk.len() as u64;
@@ -424,6 +485,31 @@ fn preview_cell_text(value: &CellValue) -> String {
         CellValue::Bytes(value) => format!("<{} 字节>", value.len()),
         CellValue::BinarySummary(_) => "<二进制>".to_string(),
     }
+}
+
+/// ClickHouse 批量 INSERT：HTTP 接口没有绑定参数，按目标列类型渲染字面量。
+fn build_clickhouse_import_sql(
+    table: &str,
+    column_list: &str,
+    selected: &[(usize, usize)],
+    target_columns: &[fluxdb_core::CompletionColumn],
+    rows: &[Vec<CellValue>],
+) -> fluxdb_core::Result<String> {
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells = Vec::with_capacity(selected.len());
+        for (import_index, target_index) in selected {
+            let value = row.get(*import_index).cloned().unwrap_or(CellValue::Null);
+            let column = &target_columns[*target_index];
+            let type_name = column.type_name.as_deref().unwrap_or("String");
+            cells.push(clickhouse_value_expression(&value, type_name));
+        }
+        values.push(format!("({})", cells.join(", ")));
+    }
+    Ok(format!(
+        "INSERT INTO {table} ({column_list}) VALUES {}",
+        values.join(", ")
+    ))
 }
 
 /// 构造单批 INSERT；批大小由 `TableImportOptions::rows_per_batch` 控制，避免参数过多。
@@ -994,6 +1080,13 @@ fn ddl_import_column_flags(
         {
             // `GENERATED ALWAYS` 拒绝显式值（ORA-32795）；`BY DEFAULT` 允许，照常写入。
             excluded.insert(name.to_ascii_uppercase());
+        } else if kind == DatabaseKind::ClickHouse
+            && [" MATERIALIZED ", " ALIAS ", " EPHEMERAL "]
+                .iter()
+                .any(|keyword| upper.contains(keyword))
+        {
+            // ClickHouse 的计算列由服务端生成，显式写入会被拒绝。
+            excluded.insert(name.to_ascii_uppercase());
         } else if (kind == DatabaseKind::Dameng && upper.contains("IDENTITY"))
             || (upper.contains("GENERATED")
                 && !upper.contains("IDENTITY")
@@ -1156,6 +1249,18 @@ fn import_qualified_table(
                 fluxdb_core::OracleDialect.quote_identifier(&request.object.name)
             ))
         }
+        DatabaseKind::ClickHouse => {
+            let database = request
+                .object
+                .database
+                .as_deref()
+                .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+            Ok(format!(
+                "{}.{}",
+                fluxdb_core::ClickHouseDialect.quote_identifier(database),
+                fluxdb_core::ClickHouseDialect.quote_identifier(&request.object.name)
+            ))
+        }
         DatabaseKind::Redis | DatabaseKind::MongoDb => Err(Error::new(
             ErrorKind::Unsupported,
             "当前连接类型没有可导入的表数据",
@@ -1175,6 +1280,8 @@ fn import_quote_identifier(kind: DatabaseKind, identifier: &str) -> String {
         DatabaseKind::Dameng => fluxdb_core::DamengDialect.quote_identifier(identifier),
         DatabaseKind::SqlServer => fluxdb_core::SqlServerDialect.quote_identifier(identifier),
         DatabaseKind::Oracle => fluxdb_core::OracleDialect.quote_identifier(identifier),
+        // 导入在 ClickHouse 上不可用；保留反引号引用以匹配其标识符规则。
+        DatabaseKind::ClickHouse => fluxdb_core::ClickHouseDialect.quote_identifier(identifier),
         DatabaseKind::Redis | DatabaseKind::MongoDb => identifier.to_string(),
     }
 }

@@ -1602,6 +1602,7 @@ fn database_kind_name(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "DM8",
         DatabaseKind::SqlServer => "SQL Server",
         DatabaseKind::Oracle => "Oracle",
+        DatabaseKind::ClickHouse => "ClickHouse",
     }
 }
 

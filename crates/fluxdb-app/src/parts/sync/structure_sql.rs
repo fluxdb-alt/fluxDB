@@ -203,6 +203,7 @@ fn kind_label(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "达梦",
         DatabaseKind::MongoDb => "MongoDB",
         DatabaseKind::Redis => "Redis",
+        DatabaseKind::ClickHouse => "ClickHouse",
     }
 }
 

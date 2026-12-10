@@ -95,6 +95,7 @@ impl NavicatMain {
         };
         let changes = self.data_changes_for_tab(tab_id);
         let column_choices = self.column_choices_for_tab(tab_id);
+        let cells_editable = self.data_tab_supports_edit(tab_id);
         // 这里只在首次创建 table_state 时做 Redis 展示过滤，render 命中已有状态时不再重复算。
         let mut delegate = DataPageTableDelegate::from_page_with_rule(
             cx.entity().downgrade(),
@@ -114,7 +115,7 @@ impl NavicatMain {
             self.data_cell_editing.clone(),
             self.temporal_part_input.clone(),
             self.temporal_part_editing,
-            true,
+            cells_editable,
             self.redis_data_table_width(tab_id, window),
             self.data_table_sort_handler(cx),
         );
@@ -1083,6 +1084,27 @@ fn data_table_rows_or_sorts_changed(
     // 同一份显示页（缓存共享）只比排序；不同页才逐行比较。
     left_sorts != right_sorts
         || (!Arc::ptr_eq(left_page, right_page) && left_page.rows != right_page.rows)
+}
+
+impl NavicatMain {
+    /// 数据页标签对应连接是否允许表格编辑；找不到连接时保持可编辑，避免误伤历史路径。
+    fn data_tab_supports_edit(&self, tab_id: TabId) -> bool {
+        let state = self.controller.state();
+        let connection_id = state.tabs.iter().find(|tab| tab.id == tab_id).and_then(|tab| {
+            match &tab.kind {
+                TabKind::DataEditor(editor) => Some(editor.object.connection_id),
+                _ => None,
+            }
+        });
+        connection_id
+            .and_then(|connection_id| {
+                state
+                    .connections
+                    .iter()
+                    .find(|connection| connection.config.id == connection_id)
+            })
+            .is_none_or(|connection| connection.config.kind.supports_table_data_edit())
+    }
 }
 
 fn query_result_cells_editable(has_result_editor: bool, sort_rules: &[DataSortRule]) -> bool {

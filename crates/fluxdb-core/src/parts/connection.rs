@@ -16,6 +16,11 @@ pub enum DatabaseKind {
     Dameng,
     SqlServer,
     Oracle,
+    /// ClickHouse：走 HTTP 接口（8123 / TLS 8443），没有 schema 维度和事务。
+    ///
+    /// SQL 表面接近 MySQL（反引号标识符、`LIMIT/OFFSET`），但不是 MySQL 协议族；
+    /// 更新/删除是异步 mutation，行编辑与结构变更必须按能力单独判定。
+    ClickHouse,
 }
 
 impl DatabaseKind {
@@ -55,6 +60,14 @@ impl DatabaseKind {
         )
     }
 
+    /// 是否支持表格数据编辑（`Connector::apply_changes`）。
+    ///
+    /// ClickHouse 以全值定位 + 唯一行数校验支持表格编辑，但没有事务；
+    /// MongoDB/Redis 走各自的文档/键编辑器，不使用表格编辑入口。
+    pub fn supports_table_data_edit(self) -> bool {
+        !matches!(self, DatabaseKind::MongoDb | DatabaseKind::Redis)
+    }
+
     /// 是否支持连接级「服务器状态」面板。
     ///
     /// 这些数据库都实现了会话/锁等待/状态的只读读取与终止入口；
@@ -70,6 +83,7 @@ impl DatabaseKind {
                 | DatabaseKind::SqlServer
                 | DatabaseKind::Oracle
                 | DatabaseKind::Dameng
+                | DatabaseKind::ClickHouse
         )
     }
 

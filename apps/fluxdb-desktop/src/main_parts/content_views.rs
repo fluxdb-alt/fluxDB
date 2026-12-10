@@ -1110,6 +1110,7 @@ fn data_editor_content(
             change_count,
             change_sql_preview_open,
             selected_source_row,
+            this.data_tab_supports_edit(tab_id),
             editor.submitting,
             this.auto_commit_data_tabs.contains(&tab_id),
             colors,

@@ -901,6 +901,13 @@ impl NewConnectionForm {
                 form.username = "system".to_string();
                 form.oracle_service_name = "FREEPDB1".to_string();
             }
+            DatabaseKind::ClickHouse => {
+                form.name = format!("ClickHouse Local {index}");
+                form.host = "127.0.0.1".to_string();
+                form.port = "8123".to_string();
+                form.username = "default".to_string();
+                form.database = "default".to_string();
+            }
         }
         form
     }

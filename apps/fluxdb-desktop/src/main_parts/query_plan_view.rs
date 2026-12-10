@@ -89,7 +89,8 @@ fn query_plan_toolbar(
                 fluxdb_app::QueryPlanSource::SqliteQueryPlan => {
                     "EXPLAIN QUERY PLAN".to_string()
                 }
-                fluxdb_app::QueryPlanSource::TabularExplain => "EXPLAIN".to_string(),
+                fluxdb_app::QueryPlanSource::TabularExplain
+                | fluxdb_app::QueryPlanSource::ClickHouseExplain => "EXPLAIN".to_string(),
             },
             colors.muted,
             colors,

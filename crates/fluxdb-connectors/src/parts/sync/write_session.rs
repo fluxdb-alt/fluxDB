@@ -117,7 +117,7 @@ impl TableWriteSession {
                 })?;
                 TableWriteSessionInner::Dameng(client)
             }
-            DatabaseKind::Redis | DatabaseKind::MongoDb => {
+            DatabaseKind::Redis | DatabaseKind::MongoDb | DatabaseKind::ClickHouse => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
                     "当前连接类型不支持表级事务",

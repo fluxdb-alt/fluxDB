@@ -860,6 +860,20 @@ impl FileStorage {
                 connection.options.insert("url_params".into(), value);
             }
         }
+        // ClickHouse 没有结构化档案，SSH 凭据直接回填扁平 options。
+        if connection.kind == fluxdb_core::DatabaseKind::ClickHouse {
+            use connection_secrets::{SSH_PASSPHRASE, SSH_PASSWORD};
+            for (option, kind) in [
+                ("ssh_password", SSH_PASSWORD),
+                ("ssh_passphrase", SSH_PASSPHRASE),
+            ] {
+                if !connection.options.contains_key(option) {
+                    if let Some(secret) = self.best_effort_secret_read(id, kind) {
+                        connection.options.insert(option.into(), secret);
+                    }
+                }
+            }
+        }
         if !connection.options.contains_key(PLAINTEXT_PASSWORD_OPTION) {
             if let Some(secret) = self.best_effort_secret_read(id, DATABASE_PASSWORD) {
                 connection
@@ -896,6 +910,18 @@ impl FileStorage {
         }
         if let Some(password) = connection.options.get(PLAINTEXT_PASSWORD_OPTION) {
             batch.push((DATABASE_PASSWORD.into(), password.clone()));
+        }
+        // ClickHouse 的 SSH 凭据同样先暂存到加密凭据表，再由 strip_plaintext_secrets 从 options 剥离。
+        if connection.kind == fluxdb_core::DatabaseKind::ClickHouse {
+            use connection_secrets::{SSH_PASSPHRASE, SSH_PASSWORD};
+            for (option, kind) in [
+                ("ssh_password", SSH_PASSWORD),
+                ("ssh_passphrase", SSH_PASSPHRASE),
+            ] {
+                if let Some(value) = connection.options.get(option) {
+                    batch.push((kind.into(), value.clone()));
+                }
+            }
         }
         for (kind, slot) in profile_secret_slots_combined(connection) {
             if let Some(value) = slot.inline.as_deref() {

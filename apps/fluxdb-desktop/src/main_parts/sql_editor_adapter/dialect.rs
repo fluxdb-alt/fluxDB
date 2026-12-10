@@ -127,7 +127,10 @@ impl SqlDialect {
             DatabaseKind::Dameng => SqlDialect::Dameng,
             DatabaseKind::Oracle => SqlDialect::Oracle,
             DatabaseKind::SqlServer => SqlDialect::SqlServer,
-            DatabaseKind::MongoDb | DatabaseKind::Redis => SqlDialect::Mysql,
+            // ClickHouse 与 MySQL 一样用反引号标识符；非 SQL 类型仅作兜底。
+            DatabaseKind::ClickHouse | DatabaseKind::MongoDb | DatabaseKind::Redis => {
+                SqlDialect::Mysql
+            }
         }
     }
 
@@ -188,7 +191,10 @@ fn completion_keyword_defs(
 /// 达梦常用函数与伪列；MongoDB/Redis 没有 SQL 条件，返回空表。
 pub fn data_filter_keywords(kind: DatabaseKind) -> Vec<KeywordDef> {
     match kind {
-        DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => MYSQL_KEYWORDS.to_vec(),
+        DatabaseKind::MySql
+        | DatabaseKind::TiDb
+        | DatabaseKind::MariaDb
+        | DatabaseKind::ClickHouse => MYSQL_KEYWORDS.to_vec(),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => POSTGRES_KEYWORDS.to_vec(),
         DatabaseKind::Sqlite => SQLITE_KEYWORDS.to_vec(),
         DatabaseKind::SqlServer => SQLSERVER_KEYWORDS.to_vec(),
@@ -225,6 +231,7 @@ pub fn data_filter_dialect_name(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "Dameng",
         DatabaseKind::SqlServer => "SQL Server",
         DatabaseKind::Oracle => "Oracle",
+        DatabaseKind::ClickHouse => "ClickHouse",
         DatabaseKind::MongoDb => "MongoDB",
         DatabaseKind::Redis => "Redis",
     }
