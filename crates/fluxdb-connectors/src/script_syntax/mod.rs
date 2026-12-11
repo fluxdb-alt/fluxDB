@@ -192,10 +192,13 @@ fn split_tokens(
     let mut statements = Vec::new();
     let mut start = 0usize;
     let mut state = StatementState::default();
+    // 词法器的 (行, 列) 换算游标：token 按源码顺序到达，逐字符推进即可，
+    // 避免在超长单行上为每个 token 都从行首重数（旧实现是 O(n²)）。
+    let mut offsets = OffsetCursor::new(sql, &lines);
 
     for (index, token) in tokens.iter().enumerate() {
-        let token_start = byte_offset(sql, &lines, token.span.start);
-        let token_end = byte_offset(sql, &lines, token.span.end);
+        let token_start = offsets.offset(token.span.start);
+        let token_end = offsets.offset(token.span.end);
         let prev = neighbour_word(tokens, index, false);
         let next = neighbour_word(tokens, index, true);
 
@@ -206,13 +209,13 @@ fn split_tokens(
             _ => None,
         };
         if let Some(candidate) = separator_candidate
-            && is_batch_separator(syntax, sql, token_start, token_end, candidate)
+            && is_batch_separator(syntax, sql, &lines, token_start, token_end, candidate)
         {
             // 批分隔符优先于一切：包体的初始化段可能让深度收不回 0，
             // 独占一行的 `/`（或 `GO`）是作者给出的明确收尾信号。
             push_statement(sql, start, token_start, &mut statements);
             // 分隔符独占一行：切到该行行尾，换行本身不属于下一条语句。
-            let (_, line_end) = line_bounds(sql, token_start);
+            let (_, line_end) = line_bounds(sql, &lines, token_start);
             start = sql[line_end..]
                 .strip_prefix('\n')
                 .map_or(line_end, |_| line_end + 1);
@@ -380,6 +383,7 @@ fn neighbour_word(tokens: &[TokenWithSpan], index: usize, forward: bool) -> Opti
 fn is_batch_separator(
     syntax: &dyn ScriptSyntax,
     sql: &str,
+    lines: &[usize],
     start: usize,
     end: usize,
     word: &str,
@@ -390,7 +394,7 @@ fn is_batch_separator(
     if !word.eq_ignore_ascii_case(separator) {
         return false;
     }
-    let (line_start, line_end) = line_bounds(sql, start);
+    let (line_start, line_end) = line_bounds(sql, lines, start);
     end <= line_end
         && sql[line_start..line_end]
             .trim()
@@ -407,26 +411,64 @@ fn line_starts(sql: &str) -> Vec<usize> {
     starts
 }
 
-fn line_bounds(sql: &str, byte: usize) -> (usize, usize) {
-    let start = sql[..byte].rfind('\n').map_or(0, |index| index + 1);
-    let end = sql[byte..]
-        .find('\n')
-        .map_or(sql.len(), |index| byte + index);
+/// 行号 → 该行 `[start, end)` 字节区间。`lines` 为各行起始偏移，二分定位；
+/// 不能在超长单行上对每个 token 都线性查找换行。
+fn line_bounds(sql: &str, lines: &[usize], byte: usize) -> (usize, usize) {
+    let next = lines.partition_point(|&start| start <= byte);
+    let start = lines[next - 1];
+    let end = lines
+        .get(next)
+        .map_or(sql.len(), |&next_start| next_start - 1);
     (start, end)
 }
 
 /// 词法器给的是「第几行第几列」，列按字符计；切片要的是字节偏移。
-fn byte_offset(sql: &str, lines: &[usize], location: Location) -> usize {
-    let line = (location.line as usize).saturating_sub(1);
-    let Some(&line_start) = lines.get(line) else {
-        return sql.len();
-    };
-    let line_end = lines.get(line + 1).copied().unwrap_or(sql.len());
-    let column = (location.column as usize).saturating_sub(1);
-    sql[line_start..line_end]
-        .char_indices()
-        .nth(column)
-        .map_or(line_end, |(offset, _)| line_start + offset)
+///
+/// token 严格按源码顺序到达，行号与列号只增不减，因此只保留一个前进游标：
+/// 整趟遍历每个字符最多访问一次，超长单行也不会退化成平方级。
+struct OffsetCursor<'a> {
+    sql: &'a str,
+    lines: &'a [usize],
+    line: usize,
+    byte: usize,
+    column: usize,
+}
+
+impl<'a> OffsetCursor<'a> {
+    fn new(sql: &'a str, lines: &'a [usize]) -> Self {
+        Self {
+            sql,
+            lines,
+            line: 0,
+            byte: 0,
+            column: 0,
+        }
+    }
+
+    fn offset(&mut self, location: Location) -> usize {
+        let line = (location.line as usize).saturating_sub(1);
+        if line != self.line {
+            let Some(&line_start) = self.lines.get(line) else {
+                return self.sql.len();
+            };
+            self.line = line;
+            self.byte = line_start;
+            self.column = 0;
+        }
+        let line_end = self
+            .lines
+            .get(self.line + 1)
+            .map_or(self.sql.len(), |&next_start| next_start - 1);
+        let column = (location.column as usize).saturating_sub(1);
+        while self.column < column && self.byte < line_end {
+            let Some(ch) = self.sql[self.byte..line_end].chars().next() else {
+                break;
+            };
+            self.byte += ch.len_utf8();
+            self.column += 1;
+        }
+        self.byte
+    }
 }
 
 fn push_statement(
@@ -693,6 +735,21 @@ mod tests {
                 "select 2 from dual"
             ]
         );
+    }
+
+    /// 超长单行上的字节偏移必须精确且线性：旧实现每个 token 都从行首重数，
+    /// 4MB 单行会让渲染线程卡死。
+    #[test]
+    fn long_single_line_offsets_stay_exact() {
+        let padding = ",1".repeat(10_000);
+        let sql = format!("select 1{padding} from dual; select 2 from dual");
+        let ranges = statement_ranges(&sql, DatabaseKind::Oracle).expect("词法器不应失败");
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(
+            &sql[ranges[0].clone()],
+            format!("select 1{padding} from dual")
+        );
+        assert_eq!(&sql[ranges[1].clone()], "select 2 from dual");
     }
 
     #[test]

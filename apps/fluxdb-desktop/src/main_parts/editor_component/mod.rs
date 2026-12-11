@@ -80,6 +80,9 @@ static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
 const SCROLL_EASE_K: f32 = 50.0;
 /// 滚动停止判定阈值（px）：距目标小于该值视为静止，结束动画时钟。
 const SCROLL_STOP_DISTANCE: f32 = 0.5;
+/// 不换行排版单行的字节上限。超过后强制软换行：不换行时 `text_system`
+/// 会一次排版整行（含测宽与 shaping），1MB 单行可耗数十秒，打开大 SQL 卡死首帧。
+const MAX_UNWRAPPED_LINE_BYTES: usize = 4096;
 
 struct ContentWidthCache {
     buffer_version: u64,
@@ -588,6 +591,9 @@ pub(crate) struct Editor {
     pub(crate) mouse_gutter_select: bool,
     pub(crate) ime_marked_range: Option<CoreRange>,
     pub(crate) soft_wrap: bool,
+    /// 文档含超长单行时强制软换行（不改写用户的换行设置）。
+    /// 仅在整篇载入/替换或粘贴时扫描置位，不随每帧/每次按键全文扫描。
+    force_wrap_long_lines: bool,
     /// 当前 viewport 对应的软换行宽度（UTF-16 列）。
     pub(crate) wrap_width_utf16: usize,
     pub(crate) font_size: f32,
@@ -826,6 +832,12 @@ impl SnippetSession {
     }
 }
 
+/// 文档是否含超长单行（按换行切分，避免把整篇文档当成一行）。
+fn has_very_long_line(text: &str) -> bool {
+    text.split('\n')
+        .any(|line| line.len() > MAX_UNWRAPPED_LINE_BYTES)
+}
+
 impl Editor {
     pub(crate) fn new(
         text: impl Into<String>,
@@ -878,6 +890,7 @@ impl Editor {
             mouse_gutter_select: false,
             ime_marked_range: None,
             soft_wrap,
+            force_wrap_long_lines: has_very_long_line(&text),
             wrap_width_utf16: 120,
             font_size: if config.font_size > 0. {
                 config.font_size
@@ -1065,9 +1078,13 @@ impl Editor {
     }
 
     /// 编辑器内缓冲区的总字节长度。
-    #[allow(dead_code)] // 接入层公开 API，宿主暂未调用，保留备用。
     pub(crate) fn buffer_len(&self) -> usize {
         self.buffer.len()
+    }
+
+    /// 缓冲区版本号：每次文本变化递增，供宿主缓存按文本派生的结果。
+    pub(crate) fn buffer_version(&self) -> u64 {
+        self.buffer.version()
     }
 
     /// 编辑器内缓冲区的行数。
@@ -1091,6 +1108,7 @@ impl Editor {
         self.line_width_hint.borrow_mut().take();
         self.fold_candidates_cache.borrow_mut().take();
         self.buffer = EditorBuffer::new_from(text);
+        self.force_wrap_long_lines = has_very_long_line(text);
         // 整篇替换文档：折叠锚点指向已失效内容，统一清空，避免解析到错误行（DM-106）。
         self.folds = FoldSet::new();
         self.selection = Selection::point(0);
@@ -1208,9 +1226,18 @@ impl Editor {
         self._signature_task = None;
     }
 
+    /// 实际排版模式：用户开启软换行，或文档含超长单行时强制按编辑宽度换行。
+    fn effective_soft_wrap(&self) -> SoftWrap {
+        if self.soft_wrap || self.force_wrap_long_lines {
+            SoftWrap::EditorWidth
+        } else {
+            SoftWrap::None
+        }
+    }
+
     pub(crate) fn rebuild_display(&mut self) {
         let started = Instant::now();
-        let soft = if self.soft_wrap { SoftWrap::EditorWidth } else { SoftWrap::None };
+        let soft = self.effective_soft_wrap();
         // 折叠取稳定状态 `self.folds` 解析出的行区间，绝不构造 start == end 的
         // 退化折叠（见整改设计 5.4）。
         let folds = self.active_folds();
@@ -1274,7 +1301,7 @@ impl Editor {
     }
 
     fn rebuild_display_after_change(&mut self, change: &TextChange) {
-        let soft = if self.soft_wrap { SoftWrap::EditorWidth } else { SoftWrap::None };
+        let soft = self.effective_soft_wrap();
         // 先按本次编辑重定位稳定折叠（DM-106）：折叠绑定内容，编辑在前不漂移。
         self.folds.relocate(change.old_range, change.new_text.len());
         let folds = self.active_folds();
@@ -1368,7 +1395,7 @@ impl Editor {
 
     /// 根据当前滚动容器宽度更新软换行列数。
     pub(crate) fn update_wrap_width(&mut self, window: &Window) {
-        if !self.soft_wrap {
+        if matches!(self.effective_soft_wrap(), SoftWrap::None) {
             return;
         }
         let viewport_width = f32::from(self.scroll_handle.bounds().size.width);
@@ -1683,6 +1710,10 @@ impl Editor {
             merge,
         );
         self.update_line_width_hint(old_range.start, new_text);
+        // 一次粘贴就可能带进超长单行（整段 INSERT）；置位后由重建路径切到软换行。
+        if !self.force_wrap_long_lines && has_very_long_line(new_text) {
+            self.force_wrap_long_lines = true;
+        }
         let buffer_edit_us = buffer_edit_started.elapsed().as_micros() as u64;
         self.selection = Selection::new(edit.anchor, edit.cursor);
         // 取本 edit 的增量变更广播给宿主；buffer 层保证至少返回一条。
@@ -3545,7 +3576,9 @@ impl Editor {
     }
 
     pub(crate) fn content_width(&self, window: &Window) -> gpui::Pixels {
-        if self.soft_wrap {
+        // 软换行（含超长单行强制换行）下宽度跟随视口，不能测最长行：
+        // 对 MB 级单行 shape_line 测宽本身就会卡住首帧。
+        if !matches!(self.effective_soft_wrap(), SoftWrap::None) {
             return self.scroll_handle.bounds().size.width.max(gpui::px(1.));
         }
         let buffer_version = self.buffer.version();
@@ -3772,3 +3805,17 @@ mod multibyte_completion_tests {
     }
 }
 
+
+#[cfg(test)]
+mod oversized_line_wrap_tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_trigger_forced_wrap_without_matching_normal_text() {
+        let long_line = "x".repeat(MAX_UNWRAPPED_LINE_BYTES + 1);
+        assert!(has_very_long_line(&long_line));
+        // 总量超过阈值但每行都不长：不能误判为超长单行。
+        let many_short_lines = "x\n".repeat(MAX_UNWRAPPED_LINE_BYTES);
+        assert!(!has_very_long_line(&many_short_lines));
+    }
+}

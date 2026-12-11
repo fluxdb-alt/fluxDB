@@ -3008,7 +3008,9 @@
       "array_format": "Invalid array format; enter something like [1, \"Alice\"]",
       "json_array": "Enter a JSON array",
       "submit": "Submit failed",
-      "file_picker": "File selection failed"
+      "file_picker": "File selection failed",
+      "only_sql_files": "Only .sql files can be opened",
+      "no_connection_sql_file": "Create and connect to a database before opening an SQL file."
     },
     "delete": {
       "title": "Delete saved query",
@@ -3022,7 +3024,8 @@
       "renamed": "Query renamed",
       "deleted": "Query deleted",
       "sql_copied": "SQL copied",
-      "opened_new_tab": "SQL opened in a new tab; not executed yet"
+      "opened_new_tab": "SQL opened in a new tab; not executed yet",
+      "sql_association_tip": "You can also double-click a .sql file in your file manager. If it does not open FluxDB, set FluxDB as the default app for .sql files in system settings."
     },
     "result_fallback": "Query result %{index}",
     "parameter_label": "Parameter %{index}",

@@ -1,3 +1,15 @@
+/// 激活应用与主窗口（托盘、文件关联/第二实例转发共用）。
+fn activate_main_window(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx
+        .window_stack()
+        .and_then(|windows| windows.into_iter().next())
+        .or_else(|| cx.windows().into_iter().next())
+    {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
 fn platform_titlebar_options() -> TitlebarOptions {
     TitlebarOptions {
         title: Some(tr("app.window_title")),
