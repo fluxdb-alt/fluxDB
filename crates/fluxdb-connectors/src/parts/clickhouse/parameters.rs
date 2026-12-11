@@ -30,19 +30,17 @@ pub(crate) fn clickhouse_execute_parameterized(
     let client = ClickHouseClient::connect(config)?;
     let session_id = request.session_id.map(|session| session.to_string());
     let query_id = clickhouse_query_id(session_id.as_deref(), 0);
-    let mut summaries = Vec::with_capacity(1);
-    let page = clickhouse_execute_statement(
+    let (summary, page) = clickhouse_execute_statement(
         &client,
         &sql,
         request,
         session_id.as_deref(),
         &query_id,
         &values,
-        &mut summaries,
-        &mut |_| {},
-    )?;
+    );
+    let page = page?;
     Ok(QueryExecutionResult {
-        summaries,
+        summaries: vec![summary],
         results: page.into_iter().collect(),
         rollback_snapshots: Vec::new(),
     })

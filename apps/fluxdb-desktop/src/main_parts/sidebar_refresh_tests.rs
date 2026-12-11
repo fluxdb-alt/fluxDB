@@ -268,6 +268,16 @@ mod sidebar_refresh_tests {
     }
 
     #[test]
+    fn clickhouse_hides_routine_groups() {
+        let groups = ObjectGroup::for_kind(DatabaseKind::ClickHouse);
+        assert!(!groups.contains(&ObjectGroup::Procedures));
+        assert!(!groups.contains(&ObjectGroup::Functions));
+        let mysql = ObjectGroup::for_kind(DatabaseKind::MySql);
+        assert!(mysql.contains(&ObjectGroup::Procedures));
+        assert!(mysql.contains(&ObjectGroup::Functions));
+    }
+
+    #[test]
     fn dictionary_group_is_clickhouse_only() {
         assert!(
             ObjectGroup::for_kind(DatabaseKind::ClickHouse)

@@ -532,6 +532,12 @@ fn localize_backend_error_text(text: &str) -> String {
         "脚本包含可访问外部资源的 ClickHouse 表函数或引擎，禁止自动恢复" => {
             "app.backend_error.app_msg_clickhouse_restore_external_access"
         }
+        "ClickHouse 不支持跨连接数据传输" => {
+            "app.backend_error.app_msg_clickhouse_data_sync_unsupported"
+        }
+        "ClickHouse 不支持结构对比与同步" => {
+            "app.backend_error.app_msg_clickhouse_structure_sync_unsupported"
+        }
         "PostgreSQL 不支持 NOT ENFORCED 检查约束" => "app.backend_error.app_msg_pg_not_enforced_unsupported",
         "触发器名称不能为空" => "app.backend_error.app_msg_trigger_name_required",
         "触发器定义不能为空" => "app.backend_error.app_msg_trigger_definition_required",

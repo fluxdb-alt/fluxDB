@@ -6,11 +6,10 @@
 use fluxdb_connectors::{connector_for, database_backup, table_data_import};
 use fluxdb_core::{
     CellContentMeta, CellContentStore, CellUpdate, ConnectionConfig, ConnectionId,
-    CreateDatabaseRequest, DataChangeSet, DatabaseKind, Endpoint, LargeValueKind, ObjectKind,
-    ObjectPath, ParameterizedQueryRequest, QueryExecutionOptions, QueryMode, QueryRequest, Row,
-    RowIdentity, RowUpdate, ServerMaintenanceAction, ServerMaintenanceRequest, SqlParameter,
-    StagedContent, StreamedValue, TableImportFormat, TableImportMode, TableImportOptions,
-    TableImportRequest,
+    CreateDatabaseRequest, DataChangeSet, DatabaseKind, Endpoint, ErrorKind, LargeValueKind,
+    ObjectKind, ObjectPath, ParameterizedQueryRequest, QueryExecutionOptions, QueryMode,
+    QueryRequest, Row, RowIdentity, RowUpdate, SqlParameter, StagedContent, StreamedValue,
+    TableImportFormat, TableImportMode, TableImportOptions, TableImportRequest,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -178,7 +177,7 @@ impl Drop for Cleanup {
 
 #[test]
 #[ignore = "需要 FLUXDB_CLICKHOUSE_SMOKE=host:port:user:password:database"]
-fn clickhouse_crud_import_index_and_server_panel() {
+fn clickhouse_crud_import_and_index() {
     let config = smoke_config();
     let database = database_of(&config).expect("database");
     let suffix = std::process::id();
@@ -427,51 +426,6 @@ fn clickhouse_crud_import_index_and_server_panel() {
         .expect("load truncated import");
     assert_eq!(page.rows.len(), 2);
 
-    // 服务器面板：版本/会话读取与 KILL QUERY。
-    let activity = connector
-        .server_activity(config.id)
-        .expect("server activity");
-    assert!(!activity.version.is_empty());
-
-    let slow = Arc::new(AtomicBool::new(false));
-    let slow_config = config.clone();
-    let slow_done = slow.clone();
-    let handle = std::thread::spawn(move || {
-        let connector = connector_for(&slow_config).expect("slow connector");
-        let _ = connector.execute(&QueryRequest {
-            connection_id: slow_config.id,
-            database: database_of(&slow_config),
-            schema: None,
-            session_id: None,
-            text: "SELECT sleep(3)".to_string(),
-            mode: QueryMode::All,
-            options: QueryExecutionOptions::default(),
-        });
-        slow_done.store(true, Ordering::SeqCst);
-    });
-
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut killed = false;
-    while Instant::now() < deadline && !slow.load(Ordering::SeqCst) {
-        let activity = connector
-            .server_activity(config.id)
-            .expect("server activity while running");
-        if let Some(session) = activity
-            .sessions
-            .iter()
-            .find(|session| session.sql.contains("sleep(3)"))
-        {
-            connector
-                .cancel_server_query(config.id, &session.id)
-                .expect("kill query");
-            killed = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    handle.join().expect("slow query thread");
-    assert!(killed, "未在 system.processes 中找到慢查询");
-
     // 新建/删除数据库。
     connector
         .create_database(&CreateDatabaseRequest {
@@ -484,33 +438,193 @@ fn clickhouse_crud_import_index_and_server_panel() {
             path: None,
         })
         .expect("create database");
-    // 维护入口：OPTIMIZE 覆盖 MergeTree 表；其余动作用不支持明确拒绝。
-    execute_in(
-        &config,
-        &created_database,
-        "CREATE TABLE `maint` (id UInt64) ENGINE = MergeTree ORDER BY id",
-    );
-    connector
-        .run_server_maintenance(&ServerMaintenanceRequest {
-            connection_id: config.id,
-            database: created_database.clone(),
-            action: ServerMaintenanceAction::Optimize,
-        })
-        .expect("optimize tables");
-    assert!(
-        connector
-            .run_server_maintenance(&ServerMaintenanceRequest {
-                connection_id: config.id,
-                database: created_database.clone(),
-                action: ServerMaintenanceAction::Vacuum,
-            })
-            .is_err(),
-        "ClickHouse 没有 VACUUM"
-    );
     connector
         .delete_database(config.id, &created_database)
         .expect("delete database");
     cleanup.database = None;
+}
+
+/// 长查询取消：HTTP 响应读取是阻塞的，必须通过服务端 KILL 让读取尽快返回，
+/// 不能等 `sleep` 自然结束或 HTTP 超时。
+#[test]
+#[ignore = "需要 FLUXDB_CLICKHOUSE_SMOKE=host:port:user:password:database"]
+fn clickhouse_map_column_matches_rows_but_is_not_updatable() {
+    let config = smoke_config();
+    let database = database_of(&config).expect("database");
+    let table = format!("fluxdb_live_map_{}", std::process::id());
+    let _cleanup = Cleanup {
+        config: config.clone(),
+        tables: vec![table.clone()],
+        database: None,
+        file: None,
+    };
+    let connector = connector_for(&config).expect("connector");
+    run_sql(
+        &config,
+        &format!(
+            "CREATE TABLE `{database}`.`{table}` (\
+             id UInt64, attrs Map(String, String), name String\
+             ) ENGINE = MergeTree ORDER BY id"
+        ),
+    );
+
+    // Map 文本由 INSERT 直接解析；旧实现生成的 `CAST(... AS Map(...))` 会报 Code 53。
+    connector
+        .apply_changes(&DataChangeSet {
+            object: path_for(&config, &table),
+            inserts: vec![Row {
+                values: vec![
+                    fluxdb_core::CellValue::I64(1),
+                    fluxdb_core::CellValue::Text("{'k':'v'}".into()),
+                    fluxdb_core::CellValue::Text("alpha".into()),
+                ],
+            }],
+            updates: Vec::new(),
+            deletes: Vec::new(),
+            insert_intents: None,
+        })
+        .expect("insert row with map");
+
+    let page = connector
+        .load_data(&path_for(&config, &table), 0, 100, &[], &[])
+        .expect("load map row");
+    assert_eq!(
+        page.rows[0].values[1],
+        fluxdb_core::CellValue::Text("{'k':'v'}".into())
+    );
+    let identity = RowIdentity {
+        values: page
+            .columns
+            .iter()
+            .zip(&page.rows[0].values)
+            .map(|(column, value)| (column.name.clone(), value.clone()))
+            .collect(),
+    };
+
+    // 行身份含 Map 列：定位必须用 toString 精确匹配，不能再 CAST。
+    connector
+        .apply_changes(&DataChangeSet {
+            object: path_for(&config, &table),
+            inserts: Vec::new(),
+            updates: vec![RowUpdate {
+                identity: identity.clone(),
+                cells: vec![CellUpdate::new(
+                    "name",
+                    fluxdb_core::CellValue::Text("beta".into()),
+                )],
+            }],
+            deletes: Vec::new(),
+            insert_intents: None,
+        })
+        .expect("update beside map column");
+
+    // 身份取更新后的整行，后续拒绝与删除都基于当前值。
+    let page = connector
+        .load_data(&path_for(&config, &table), 0, 100, &[], &[])
+        .expect("reload after update");
+    let identity = RowIdentity {
+        values: page
+            .columns
+            .iter()
+            .zip(&page.rows[0].values)
+            .map(|(column, value)| (column.name.clone(), value.clone()))
+            .collect(),
+    };
+
+    // Map 列本身不能从文本赋值，必须在发送前拒绝。
+    let error = connector
+        .apply_changes(&DataChangeSet {
+            object: path_for(&config, &table),
+            inserts: Vec::new(),
+            updates: vec![RowUpdate {
+                identity: identity.clone(),
+                cells: vec![CellUpdate::new(
+                    "attrs",
+                    fluxdb_core::CellValue::Text("{'k':'w'}".into()),
+                )],
+            }],
+            deletes: Vec::new(),
+            insert_intents: None,
+        })
+        .expect_err("map column must not be updatable");
+    assert!(
+        error.message.contains("不支持从文本更新"),
+        "{}",
+        error.message
+    );
+
+    // 用含 Map 的完整行身份删除，证明定位条件可安全落库。
+    connector
+        .apply_changes(&DataChangeSet {
+            object: path_for(&config, &table),
+            inserts: Vec::new(),
+            updates: Vec::new(),
+            deletes: vec![identity],
+            insert_intents: None,
+        })
+        .expect("delete row with map");
+    let page = connector
+        .load_data(&path_for(&config, &table), 0, 100, &[], &[])
+        .expect("reload after delete");
+    assert!(page.rows.is_empty());
+}
+
+#[test]
+#[ignore = "需要 FLUXDB_CLICKHOUSE_SMOKE=host:port:user:password:database"]
+fn clickhouse_stops_long_query_without_waiting_for_timeout() {
+    let config = smoke_config();
+    let database = database_of(&config).expect("database");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    let worker_config = config.clone();
+    // 用唯一别名把本次查询与其它并行用例区分开；sleep 上限默认 3 秒。
+    let marker = format!("fluxdb_cancel_{}", std::process::id());
+    let sql = format!("SELECT sleep(3) AS {marker}");
+    let started = Instant::now();
+    let handle = std::thread::spawn(move || {
+        let connector = connector_for(&worker_config).expect("connector");
+        connector.execute_with_progress(
+            &QueryRequest {
+                connection_id: worker_config.id,
+                database: Some(database),
+                schema: None,
+                session_id: None,
+                text: sql,
+                mode: QueryMode::All,
+                options: QueryExecutionOptions::default(),
+            },
+            &mut |_| {},
+            &|| worker_cancel.load(Ordering::Relaxed),
+        )
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut running = false;
+    while Instant::now() < deadline {
+        let count = query_scalar(
+            &config,
+            &format!("SELECT count() FROM system.processes WHERE query LIKE '%{marker}%'"),
+        );
+        if count != "0" {
+            running = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(running, "未在 system.processes 中看到长查询");
+    cancel.store(true, Ordering::SeqCst);
+
+    let error = handle
+        .join()
+        .expect("query thread")
+        .expect_err("long query must be cancelled");
+    assert_eq!(error.kind, ErrorKind::Cancelled, "{error:?}");
+    // 查询自然结束需要 3 秒；取消应在 KILL 后明显更早返回。
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "取消后仍在等待：{:?}",
+        started.elapsed()
+    );
 }
 
 /// 内存内容存储：让连接器按块读到暂存正文，验证重点在 HTTP 写入与 mutation。

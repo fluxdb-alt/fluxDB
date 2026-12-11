@@ -278,13 +278,11 @@ impl ObjectGroup {
     /// MongoDB 库下只展示「集合」一个分组。
     const MONGO: [Self; 1] = [Self::Collections];
 
-    /// ClickHouse 额外有字典分组；其它 SQL 型连接不展示空分组。
-    const CLICKHOUSE: [Self; 8] = [
+    /// ClickHouse 额外有字典分组；它没有存储过程，也不浏览 UDF，故不展示这两个分组。
+    const CLICKHOUSE: [Self; 6] = [
         Self::Tables,
         Self::Dictionaries,
         Self::Views,
-        Self::Procedures,
-        Self::Functions,
         Self::Queries,
         Self::Backup,
         Self::ErDiagram,

@@ -97,6 +97,20 @@ fn logical_backup_clickhouse(
                 skipped.push(object.path.name);
                 continue;
             }
+            // 普通表/视图也可能用外部引擎或表函数（S3、MySQL、remote 等）。
+            // 这些定义在恢复时会被拒绝或发起外部访问，导出端提前跳过并如实标记。
+            if !is_dictionary && clickhouse_contains_external_access(&ddl) {
+                report(
+                    progress,
+                    "对象",
+                    format!(
+                        "跳过对象 {}：定义引用外部数据源，恢复时会访问外部系统",
+                        object.path.name
+                    ),
+                );
+                skipped.push(object.path.name);
+                continue;
+            }
             writeln!(
                 writer,
                 "DROP {drop_keyword} IF EXISTS {};",

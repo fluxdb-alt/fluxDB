@@ -594,6 +594,8 @@ fn clickhouse_cell_text(value: &CellValue) -> Option<String> {
 fn clickhouse_cell_u64(value: &CellValue) -> Option<u64> {
     match value {
         CellValue::I64(value) => u64::try_from(*value).ok(),
+        // `system.processes.elapsed` 等指标是 Float64；只接受有限非负值。
+        CellValue::F64(value) if value.is_finite() && *value >= 0.0 => Some(*value as u64),
         CellValue::Text(value) => value.parse().ok(),
         _ => None,
     }

@@ -92,6 +92,9 @@ mod clickhouse_objects_tests {
     fn null_statistics_are_not_reported_as_zero() {
         assert_eq!(clickhouse_cell_u64(&CellValue::Null), None);
         assert_eq!(clickhouse_cell_u64(&CellValue::I64(12)), Some(12));
+        assert_eq!(clickhouse_cell_u64(&CellValue::F64(3.9)), Some(3));
+        assert_eq!(clickhouse_cell_u64(&CellValue::F64(-1.0)), None);
+        assert_eq!(clickhouse_cell_u64(&CellValue::F64(f64::NAN)), None);
     }
 
     #[test]

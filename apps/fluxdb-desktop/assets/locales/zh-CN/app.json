@@ -518,6 +518,7 @@
       "dialect": "%{dialect} 关键字"
     },
     "no_pending_sql_comment": "-- 暂无待提交 SQL",
+    "clickhouse_guard_comment": "-- ClickHouse 执行前会先校验命中行数必须为 1；此预览不含该校验和 SETTINGS mutations_sync = 2，请勿直接执行复制的 SQL。",
     "filter_value": "筛选值",
     "input_value": "输入值"
   },
@@ -4169,7 +4170,7 @@
       "redis_source": "内置 Redis 连接器",
       "redis_detail": "支持键浏览、键值编辑、TTL、命令执行和发布订阅",
       "clickhouse_source": "内置 ClickHouse 连接器",
-      "clickhouse_detail": "支持连接测试、对象浏览、数据查看与编辑、SQL 执行、表设计、结构同步、备份恢复和服务器状态"
+      "clickhouse_detail": "支持连接测试、对象浏览、数据查看与编辑、SQL 执行、表设计和备份恢复"
     },
     "about": {
       "group": {
@@ -5621,6 +5622,8 @@
     "app_msg_clickhouse_restore_statement_unsupported": "ClickHouse 恢复只接受建表/建视图、删表、插入和清空语句；请人工检查",
     "app_msg_clickhouse_restore_insert_select_unsupported": "ClickHouse 恢复只接受带 VALUES 的插入语句，禁止 INSERT ... SELECT",
     "app_msg_clickhouse_restore_external_access": "脚本包含可访问外部资源的 ClickHouse 表函数或引擎，禁止自动恢复",
+    "app_msg_clickhouse_data_sync_unsupported": "ClickHouse 不支持跨连接数据传输",
+    "app_msg_clickhouse_structure_sync_unsupported": "ClickHouse 不支持结构对比与同步",
     "app_msg_check_expression_required": "检查表达式不能为空",
     "app_msg_not_enforced_unsupported": "当前连接类型不支持不强制实施检查",
     "app_msg_trigger_name_duplicate": "触发器名称不能重复",

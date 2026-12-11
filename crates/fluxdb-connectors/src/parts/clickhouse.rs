@@ -6,6 +6,5 @@ include!("clickhouse/query.rs");
 include!("clickhouse/parameters.rs");
 include!("clickhouse/objects.rs");
 include!("clickhouse/data.rs");
-include!("clickhouse/activity.rs");
 include!("clickhouse/write.rs");
 include!("clickhouse/connector.rs");

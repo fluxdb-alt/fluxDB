@@ -101,7 +101,6 @@ impl DatabaseKind {
                 | DatabaseKind::SqlServer
                 | DatabaseKind::Oracle
                 | DatabaseKind::Dameng
-                | DatabaseKind::ClickHouse
         )
     }
 

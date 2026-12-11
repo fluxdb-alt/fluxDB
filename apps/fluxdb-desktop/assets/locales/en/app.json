@@ -518,6 +518,7 @@
       "dialect": "%{dialect} keyword"
     },
     "no_pending_sql_comment": "-- No pending SQL",
+    "clickhouse_guard_comment": "-- ClickHouse verifies that exactly one row matches before running; this preview omits that check and SETTINGS mutations_sync = 2, so do not run the copied SQL directly.",
     "filter_value": "Filter value",
     "input_value": "Input value"
   },
@@ -4169,7 +4170,7 @@
       "redis_source": "Built-in Redis connector",
       "redis_detail": "Supports key browsing, key editing, TTL, command execution, and Pub/Sub",
       "clickhouse_source": "Built-in ClickHouse connector",
-      "clickhouse_detail": "Supports connection tests, object browsing, data viewing and editing, SQL execution, table design, structure sync, backup/restore, and server status"
+      "clickhouse_detail": "Supports connection tests, object browsing, data viewing and editing, SQL execution, table design, and backup/restore"
     },
     "about": {
       "group": {
@@ -5621,6 +5622,8 @@
     "app_msg_clickhouse_restore_statement_unsupported": "ClickHouse restore only accepts CREATE TABLE/VIEW, DROP TABLE/VIEW, INSERT, and TRUNCATE statements; please review the script manually",
     "app_msg_clickhouse_restore_insert_select_unsupported": "ClickHouse restore only accepts INSERT with VALUES; INSERT ... SELECT is not allowed",
     "app_msg_clickhouse_restore_external_access": "The script contains ClickHouse table functions or engines that can access external resources; automatic restore is blocked",
+    "app_msg_clickhouse_data_sync_unsupported": "ClickHouse does not support cross-connection data transfer",
+    "app_msg_clickhouse_structure_sync_unsupported": "ClickHouse does not support structure comparison or synchronization",
     "app_msg_check_expression_required": "Check expression cannot be empty",
     "app_msg_not_enforced_unsupported": "This connection type does not support non-enforced checks",
     "app_msg_trigger_name_duplicate": "Duplicate trigger name",

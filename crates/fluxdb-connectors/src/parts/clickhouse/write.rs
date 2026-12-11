@@ -210,9 +210,11 @@ fn clickhouse_apply_inserts(
             })
             .collect::<Vec<_>>()
             .join(", ");
+        // INSERT 由服务端按列类型解析文本；Map/Array/Tuple 用 CAST 反而会失败，
+        // 直接写字面量与 ClickHouse 自身语法一致。
         let value_list = values
             .iter()
-            .map(|(column, value)| clickhouse_value_expression(value, &column.type_name))
+            .map(|(_, value)| clickhouse_literal(value))
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!("INSERT INTO {table} ({column_list}) VALUES ({value_list})");
@@ -418,8 +420,9 @@ fn clickhouse_setting_is_on(value: &str) -> bool {
     )
 }
 
-/// 全值定位条件。所有列都按原类型 `CAST`，避免数值/日期/枚举列用字符串比较时
-/// 被隐式转换或按 `toString` 丢精度。
+/// 全值定位条件。逐列按类型选择比较方式：标量直接比较，文本无法精确往返的
+/// 类型（DateTime/Decimal/浮点/复合类型）用 `toString`，未知类型拒绝定位。
+/// 不能统一 `CAST`：`CAST('...' AS Map(...))` 在 ClickHouse 直接报 Code 53。
 fn clickhouse_identity_where(
     identity: &RowIdentity,
     columns: &[WriteColumn],
@@ -439,13 +442,67 @@ fn clickhouse_identity_where(
         let quoted = fluxdb_core::ClickHouseDialect.quote_identifier(&column.column.name);
         conditions.push(match value {
             CellValue::Null => format!("isNull({quoted})"),
-            _ => format!(
-                "{quoted} = {}",
-                clickhouse_value_expression(value, &column.type_name)
-            ),
+            _ => {
+                let literal = clickhouse_literal(value);
+                match clickhouse_spelling(&column.type_name) {
+                    ClickHouseSpelling::Equal => format!("{quoted} = {literal}"),
+                    ClickHouseSpelling::Text => format!("toString({quoted}) = {literal}"),
+                    ClickHouseSpelling::Unmatchable => {
+                        return Err(Error::new(
+                            ErrorKind::Unsupported,
+                            format!(
+                                "字段 {} 的类型 {} 无法按文本精确匹配，不能安全定位行",
+                                column.column.name, column.type_name
+                            ),
+                        ));
+                    }
+                }
+            }
         });
     }
     Ok(conditions.join(" AND "))
+}
+
+/// 定位条件里展示文本与列值的比较方式。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClickHouseSpelling {
+    /// 字面量能精确转成列类型：`col = literal`，主键索引仍可用。
+    Equal,
+    /// 字面量无法精确往返，或文本可能对应多个值：`toString(col) = literal`。
+    Text,
+    /// 未知类型，fail closed，不定位也不写入。
+    Unmatchable,
+}
+
+/// 去掉 `Nullable(...)` / `LowCardinality(...)` 包装，返回基础类型（可能仍带参数）。
+fn clickhouse_base_type(type_name: &str) -> &str {
+    let mut current = type_name.trim();
+    loop {
+        let inner = current
+            .strip_prefix("Nullable(")
+            .or_else(|| current.strip_prefix("LowCardinality("))
+            .and_then(|rest| rest.strip_suffix(')'));
+        match inner {
+            Some(inner) => current = inner.trim(),
+            None => return current,
+        }
+    }
+}
+
+fn clickhouse_spelling(type_name: &str) -> ClickHouseSpelling {
+    let base = clickhouse_base_type(type_name);
+    match base.split('(').next().unwrap_or(base) {
+        "String" | "FixedString" | "Enum8" | "Enum16" | "Bool" | "UUID" | "IPv4" | "IPv6"
+        | "Date" | "Date32" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "UInt128" | "UInt256"
+        | "Int8" | "Int16" | "Int32" | "Int64" | "Int128" | "Int256" => ClickHouseSpelling::Equal,
+        // DateTime 有时区/重复小时，浮点与 Decimal 的文本不一定精确往返；
+        // Array/Tuple/Map 等复合类型的文本只保证能解析，不保证与原值逐位相同。
+        "DateTime" | "DateTime64" | "Float32" | "Float64" | "BFloat16" | "Decimal" | "Decimal32"
+        | "Decimal64" | "Decimal128" | "Decimal256" | "Time" | "Time64" | "Array" | "Tuple"
+        | "Map" | "Nested" | "Point" | "Ring" | "LineString" | "MultiLineString" | "Polygon"
+        | "MultiPolygon" => ClickHouseSpelling::Text,
+        _ => ClickHouseSpelling::Unmatchable,
+    }
 }
 
 fn clickhouse_value_expression(value: &CellValue, type_name: &str) -> String {
@@ -462,6 +519,19 @@ fn clickhouse_value_expression(value: &CellValue, type_name: &str) -> String {
 }
 
 fn clickhouse_ensure_updatable(column: &WriteColumn) -> fluxdb_core::Result<()> {
+    // Map/AggregateFunction 不能从字符串 CAST 或赋值，必须从源头拒绝，
+    // 否则服务端报 `Code: 53 Unsupported types to CAST AS Map`。
+    let base = clickhouse_base_type(&column.type_name);
+    let kind = base.split('(').next().unwrap_or(base);
+    if matches!(kind, "Map" | "AggregateFunction") {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!(
+                "字段 {} 是 {kind} 类型，ClickHouse 不支持从文本更新",
+                column.column.name
+            ),
+        ));
+    }
     if column.is_key() {
         return Err(Error::new(
             ErrorKind::Unsupported,
@@ -660,26 +730,30 @@ fn partial_write_error(error: Error, done: usize) -> Error {
 mod clickhouse_write_tests {
     use super::*;
 
-    fn columns() -> Vec<WriteColumn> {
-        vec![WriteColumn {
+    fn column(name: &str, type_name: &str) -> WriteColumn {
+        WriteColumn {
             column: Column {
-                name: "id".to_string(),
-                type_name: Some("UInt64".to_string()),
+                name: name.to_string(),
+                type_name: Some(type_name.to_string()),
                 nullable: false,
                 primary_key: false,
                 comment: None,
             },
-            type_name: "UInt64".to_string(),
+            type_name: type_name.to_string(),
             default_kind: String::new(),
             in_primary_key: false,
             in_sorting_key: false,
             in_partition_key: false,
             in_sampling_key: false,
-        }]
+        }
+    }
+
+    fn columns() -> Vec<WriteColumn> {
+        vec![column("id", "UInt64")]
     }
 
     #[test]
-    fn identity_casts_value_to_column_type() {
+    fn identity_compares_scalar_by_literal() {
         let identity = RowIdentity {
             values: [("id".to_string(), CellValue::Text("18446744073709551615".into()))]
                 .into_iter()
@@ -687,7 +761,62 @@ mod clickhouse_write_tests {
         };
         assert_eq!(
             clickhouse_identity_where(&identity, &columns()).expect("condition"),
-            "`id` = CAST('18446744073709551615' AS UInt64)"
+            "`id` = '18446744073709551615'"
+        );
+    }
+
+    #[test]
+    fn identity_compares_composite_by_text() {
+        let identity = RowIdentity {
+            values: [("m".to_string(), CellValue::Text("{'a':1}".into()))]
+                .into_iter()
+                .collect(),
+        };
+        assert_eq!(
+            clickhouse_identity_where(&identity, &[column("m", "Map(String, UInt8)")])
+                .expect("condition"),
+            "toString(`m`) = '{''a'':1}'"
+        );
+    }
+
+    #[test]
+    fn identity_refuses_unknown_type() {
+        let identity = RowIdentity {
+            values: [("v".to_string(), CellValue::Text("x".into()))]
+                .into_iter()
+                .collect(),
+        };
+        let error =
+            clickhouse_identity_where(&identity, &[column("v", "SomethingNew")]).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn map_and_aggregate_columns_are_not_updatable() {
+        for type_name in [
+            "Map(String, UInt8)",
+            "Nullable(Map(String, UInt8))",
+            "AggregateFunction(sum, UInt64)",
+        ] {
+            let error = clickhouse_ensure_updatable(&column("v", type_name)).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Unsupported, "{type_name}");
+        }
+        assert!(clickhouse_ensure_updatable(&column("v", "Array(UInt8)")).is_ok());
+    }
+
+    #[test]
+    fn spelling_peels_nullable_and_low_cardinality() {
+        assert_eq!(
+            clickhouse_spelling("Nullable(UInt64)"),
+            ClickHouseSpelling::Equal
+        );
+        assert_eq!(
+            clickhouse_spelling("LowCardinality(Nullable(DateTime))"),
+            ClickHouseSpelling::Text
+        );
+        assert_eq!(
+            clickhouse_spelling("Array(Tuple(UInt8, String))"),
+            ClickHouseSpelling::Text
         );
     }
 

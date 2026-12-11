@@ -154,14 +154,6 @@ pub(crate) fn ensure_changes_supported(
                     | (StructureObject::Index, StructureChangeAction::Drop)
                     | (StructureObject::Index, StructureChangeAction::Alter)
             ),
-            // ClickHouse 的索引体现在排序/分区键等表级属性上，暂不支持自动修改；
-            // 列可由 ALTER 增删改，生成列（MATERIALIZED/ALIAS）除外。
-            DatabaseKind::ClickHouse => {
-                matches!(
-                    change.object,
-                    StructureObject::Table | StructureObject::Column
-                )
-            }
             _ => matches!(change.object, StructureObject::Table),
         };
         if !supported {
@@ -185,20 +177,6 @@ pub(crate) fn ensure_changes_supported(
                     kind_label(kind),
                     change.name
                 ),
-            ));
-        }
-        // ClickHouse 的 MATERIALIZED/ALIAS/EPHEMERAL 列需要专用语法与表达式，
-        // 按普通列改写会改变语义，整批拒绝。
-        if kind == DatabaseKind::ClickHouse
-            && let StructureChangeDetail::Column { before, after } = &change.detail
-            && before
-                .iter()
-                .chain(after.iter())
-                .any(|column| column.generated.is_some())
-        {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                format!("ClickHouse 暂不支持自动修改生成列 {}", change.name),
             ));
         }
     }
@@ -241,7 +219,6 @@ pub(crate) fn change_sql(
         }
         DatabaseKind::Postgres | DatabaseKind::Kingbase => postgres_change_sql(path, change),
         DatabaseKind::Sqlite => sqlite_change_sql(path, change),
-        DatabaseKind::ClickHouse => clickhouse_change_sql(path, change),
         _ => Err(Error::new(
             ErrorKind::Unsupported,
             format!("{} 暂不支持自动生成结构变更语句", kind_label(kind)),
@@ -344,63 +321,6 @@ fn mysql_change_sql(
             Ok(statements)
         }
     }
-}
-
-fn clickhouse_change_sql(
-    path: &ObjectPath,
-    change: &StructureChange,
-) -> fluxdb_core::Result<Vec<String>> {
-    let dialect = fluxdb_core::sql_dialect(DatabaseKind::ClickHouse);
-    let table = dialect.qualified_object_name(path);
-    let join = |clause: &str| vec![format!("ALTER TABLE {table} {clause}")];
-    match &change.detail {
-        StructureChangeDetail::Table => Err(table_change_handled_elsewhere()),
-        StructureChangeDetail::Column { before, after } => match (before, after) {
-            (None, Some(after)) => Ok(join(&format!(
-                "ADD COLUMN {}",
-                clickhouse_column_definition(dialect, after)
-            ))),
-            (Some(_), Some(after)) => Ok(join(&format!(
-                "MODIFY COLUMN {}",
-                clickhouse_column_definition(dialect, after)
-            ))),
-            (Some(before), None) => Ok(join(&format!(
-                "DROP COLUMN {}",
-                dialect.quote_identifier(&before.name)
-            ))),
-            (None, None) => Ok(Vec::new()),
-        },
-        _ => Err(Error::new(
-            ErrorKind::Unsupported,
-            format!("ClickHouse 暂不支持自动修改 {}", change.name),
-        )),
-    }
-}
-
-/// ClickHouse 的可空性写在类型里（`Nullable(String)`），不需要 `NOT NULL`；
-/// 生成列已在 `ensure_changes_supported` 拒绝，这里只处理普通列。
-fn clickhouse_column_definition(
-    dialect: &dyn fluxdb_core::SqlDialect,
-    column: &ColumnDef,
-) -> String {
-    let mut sql = format!(
-        "{} {}",
-        dialect.quote_identifier(&column.name),
-        column.type_text
-    );
-    if let Some(default) = column
-        .default_expr
-        .as_deref()
-        .map(str::trim)
-        .filter(|default| !default.is_empty())
-    {
-        sql.push_str(" DEFAULT ");
-        sql.push_str(default);
-    }
-    if let Some(comment) = &column.comment {
-        sql.push_str(&format!(" COMMENT {}", mysql_string_literal(comment)));
-    }
-    sql
 }
 
 fn postgres_change_sql(
@@ -984,84 +904,6 @@ mod tests {
                 "ALTER TABLE `app`.`orders` ADD COLUMN `status` varchar(20) NOT NULL DEFAULT 'new'"
                     .to_string()
             ]
-        );
-    }
-
-    #[test]
-    fn clickhouse_column_changes_use_alter_column_syntax() {
-        let mut added = column("score", "Nullable(Float64)", true);
-        added.default_expr = Some("0".into());
-        added.comment = Some("it's".into());
-        let create = StructureChange {
-            object: StructureObject::Column,
-            action: StructureChangeAction::Create,
-            name: "score".into(),
-            detail: StructureChangeDetail::Column {
-                before: None,
-                after: Some(added.clone()),
-            },
-        };
-        assert_eq!(
-            change_sql(DatabaseKind::ClickHouse, &path(None), &create).unwrap(),
-            vec![
-                "ALTER TABLE `app`.`orders` ADD COLUMN `score` Nullable(Float64) \
-                 DEFAULT 0 COMMENT 'it\\'s'"
-                    .to_string()
-            ]
-        );
-
-        let modify = StructureChange {
-            object: StructureObject::Column,
-            action: StructureChangeAction::Alter,
-            name: "score".into(),
-            detail: StructureChangeDetail::Column {
-                before: Some(column("score", "Float64", false)),
-                after: Some(added),
-            },
-        };
-        assert_eq!(
-            change_sql(DatabaseKind::ClickHouse, &path(None), &modify).unwrap(),
-            vec![
-                "ALTER TABLE `app`.`orders` MODIFY COLUMN `score` Nullable(Float64) \
-                 DEFAULT 0 COMMENT 'it\\'s'"
-                    .to_string()
-            ]
-        );
-
-        let drop = StructureChange {
-            object: StructureObject::Column,
-            action: StructureChangeAction::Drop,
-            name: "score".into(),
-            detail: StructureChangeDetail::Column {
-                before: Some(column("score", "Float64", false)),
-                after: None,
-            },
-        };
-        assert_eq!(
-            change_sql(DatabaseKind::ClickHouse, &path(None), &drop).unwrap(),
-            vec!["ALTER TABLE `app`.`orders` DROP COLUMN `score`".to_string()]
-        );
-    }
-
-    #[test]
-    fn clickhouse_rejects_generated_column_changes() {
-        let mut generated = column("total", "UInt64", false);
-        generated.generated = Some(fluxdb_core::GeneratedColumn {
-            expression: "price * qty".into(),
-            stored: Some(true),
-        });
-        let change = StructureChange {
-            object: StructureObject::Column,
-            action: StructureChangeAction::Create,
-            name: "total".into(),
-            detail: StructureChangeDetail::Column {
-                before: None,
-                after: Some(generated),
-            },
-        };
-        assert!(
-            ensure_changes_supported(DatabaseKind::ClickHouse, std::slice::from_ref(&change))
-                .is_err()
         );
     }
 

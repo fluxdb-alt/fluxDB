@@ -204,23 +204,4 @@ impl Connector for ClickHouseConnector {
         clickhouse_execute_parameterized(self.config()?, &request.request, &request.parameters)
     }
 
-    fn server_activity(&self, _: ConnectionId) -> fluxdb_core::Result<ServerActivity> {
-        clickhouse_server_activity(self.config()?)
-    }
-
-    fn cancel_server_query(&self, _: ConnectionId, session_id: &str) -> fluxdb_core::Result<()> {
-        clickhouse_kill_query(self.config()?, session_id)
-    }
-
-    fn kill_server_session(&self, _: ConnectionId, session_id: &str) -> fluxdb_core::Result<()> {
-        // HTTP 接口没有持久会话；终止「会话」等价于终止其正在执行的查询。
-        clickhouse_kill_query(self.config()?, session_id)
-    }
-
-    fn run_server_maintenance(
-        &self,
-        request: &fluxdb_core::ServerMaintenanceRequest,
-    ) -> fluxdb_core::Result<String> {
-        clickhouse_server_maintenance(self.config()?, request)
-    }
 }
