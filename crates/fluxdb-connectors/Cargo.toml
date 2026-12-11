@@ -32,6 +32,9 @@ dm-pure = { path = "../dm-pure" }
 oracledb = "26.0.0-beta.5"
 csv = "1.4"
 serde_json = "1"
+# ClickHouse 走 HTTP 接口；ureq 为同步阻塞客户端，与连接器的同步契约一致。
+# rustls 已由既有依赖引入，不新增 TLS 版本线。
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 # 仅用于 MongoDB 游标的 `DeserializeOwned` 约束（驱动游标要求）。
 serde = { version = "1", default-features = false }
 # Oracle/达梦 LOB 摘要只能在客户端流式计算（服务端哈希不接受 LOB）。

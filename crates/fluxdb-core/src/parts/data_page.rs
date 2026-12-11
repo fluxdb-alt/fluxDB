@@ -256,7 +256,7 @@ pub fn is_binary_type_name(type_name: &str) -> bool {
 pub fn is_text_type_name(type_name: &str) -> bool {
     matches!(
         normalized_type_base(type_name).as_str(),
-        "char"
+        "string" | "fixedstring" | "char"
             | "character"
             | "bpchar"
             | "nchar"
@@ -293,6 +293,7 @@ pub fn is_large_text_type_name(type_name: &str) -> bool {
         || matches!(
             base.as_str(),
             "text" | "ntext" | "mediumtext" | "longtext" | "clob" | "nclob" | "long" | "citext"
+                | "string"
         )
 }
 
@@ -346,7 +347,7 @@ pub fn upload_replace_kind(type_name: Option<&str>, value: &CellValue) -> Option
 /// 带长度的字符类型按 **4 字节/字符** 估算：宁可让数据库拒绝，也不要误拒
 /// 合法的多字节内容。`TEXT`/`CLOB` 一类没有声明长度，返回 `None`（仅受全局上限约束）。
 pub fn text_type_max_bytes(type_name: &str) -> Option<u64> {
-    let normalized = type_name.trim().to_ascii_lowercase();
+    let normalized = unwrap_type_wrappers(type_name).to_ascii_lowercase();
     match normalized_type_base(&normalized).as_str() {
         "tinytext" => Some(255),
         "text" | "ntext" => Some(65_535),
@@ -354,14 +355,40 @@ pub fn text_type_max_bytes(type_name: &str) -> Option<u64> {
         "longtext" | "long" => Some(4_294_967_295),
         "char" | "character" | "bpchar" | "nchar" | "varchar" | "varchar2" | "nvarchar"
         | "character varying" => binary_type_length_arg(&normalized).map(|len| len.saturating_mul(4)),
+        // FixedString(N) 的长度就是字节数，不是字符数。
+        "fixedstring" => binary_type_length_arg(&normalized),
         _ => None,
     }
 }
 
+/// 剥掉 ClickHouse 的 `Nullable(T)` / `LowCardinality(T)` 外包装，返回内部类型原文。
+///
+/// 长度参数也必须从剥完包装的类型上取：`Nullable(FixedString(16))` 的第一个 `(`
+/// 属于 `Nullable`，直接解析会得到 `None`。
+fn unwrap_type_wrappers(type_name: &str) -> &str {
+    let mut core = type_name.trim();
+    loop {
+        let lower = core.to_ascii_lowercase();
+        let wrapper = if lower.starts_with("nullable(") {
+            "nullable(".len()
+        } else if lower.starts_with("lowcardinality(") {
+            "lowcardinality(".len()
+        } else {
+            break;
+        };
+        if !core.ends_with(')') {
+            break;
+        }
+        core = core[wrapper..core.len() - 1].trim();
+    }
+    core
+}
+
 /// 类型名归一化：去掉 `(n)` 与多余空白，统一小写。
 fn normalized_type_base(type_name: &str) -> String {
-    type_name
-        .trim()
+    // ClickHouse 常用 Nullable(T) / LowCardinality(T) 包裹真实类型；
+    // 不剥掉外包装会把 String 列识别成 `nullable`，上传替换入口随之消失。
+    unwrap_type_wrappers(type_name)
         .split('(')
         .next()
         .unwrap_or("")
@@ -372,7 +399,7 @@ fn normalized_type_base(type_name: &str) -> String {
 }
 
 pub fn binary_type_max_bytes(type_name: &str) -> Option<u64> {
-    let normalized = type_name.trim().to_ascii_lowercase();
+    let normalized = unwrap_type_wrappers(type_name).to_ascii_lowercase();
     match normalized_type_base(&normalized).as_str() {
         "binary" | "varbinary" | "raw" => binary_type_length_arg(&normalized),
         "tinyblob" => Some(255),
@@ -445,6 +472,16 @@ mod type_name_tests {
             upload_replace_kind(None, &CellValue::Bytes(vec![1])),
             Some(LargeValueKind::Binary)
         );
+    }
+
+    #[test]
+    fn clickhouse_wrapped_string_is_text() {
+        for type_name in ["String", "Nullable(String)", "LowCardinality(String)", "FixedString(16)"] {
+            assert!(is_text_type_name(type_name), "{type_name}");
+        }
+        assert!(is_large_text_type_name("Nullable(LowCardinality(String))"));
+        // FixedString 的长度是字节数，不是字符数。
+        assert_eq!(text_type_max_bytes("Nullable(FixedString(16))"), Some(16));
     }
 
     #[test]

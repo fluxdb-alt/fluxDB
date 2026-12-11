@@ -499,7 +499,8 @@ pub fn database_user_admin_provider(kind: DatabaseKind) -> Option<DatabaseUserAd
         | DatabaseKind::Kingbase
         | DatabaseKind::Dameng
         | DatabaseKind::SqlServer
-        | DatabaseKind::Oracle => None,
+        | DatabaseKind::Oracle
+        | DatabaseKind::ClickHouse => None,
     }
 }
 

@@ -5,9 +5,9 @@ use fluxdb_core::{
     CompletionRoutine, CompletionRoutineKind, CompletionTable, CompletionTrigger, ConnectionConfig,
     ConnectionId, ConnectionOverview, Connector, CreateDatabaseRequest, DataChangeSet,
     DataExportPreview, DataPage, DatabaseKind, Endpoint, Error, ErrorKind, FilterOp, FilterSpec,
-    ForeignKeyInfo, ForeignKeyMeta, IndexColumnItem, IndexInfo, IndexMeta, MongoCollectionInfo,
-    MongoCollectionKind, MongoDatabaseStat, MongoDocument, MongoDocumentsPage, MongoFindRequest,
-    MongoImportField, MongoImportFormat, MongoImportOptions, MongoImportPreview,
+    ForeignKeyInfo, ForeignKeyMeta, GeneratedColumn, IndexColumnItem, IndexInfo, IndexMeta,
+    MongoCollectionInfo, MongoCollectionKind, MongoDatabaseStat, MongoDocument, MongoDocumentsPage,
+    MongoFindRequest, MongoImportField, MongoImportFormat, MongoImportOptions, MongoImportPreview,
     MongoImportPreviewRequest, MongoImportProgress, MongoImportReport, MongoImportRequest,
     MongoIndexField, MongoIndexInfo, MongoOperation, MongoServerActivity, MongoServerInfo,
     MongoTopology, ObjectKind, ObjectPath, ObjectSummary, Pagination, QueryExecutionResult,
@@ -15,8 +15,8 @@ use fluxdb_core::{
     RedisHashFieldTtl, RedisServerActivity, RedisServerVersion, RedisSlowLogEntry, Row,
     RowIdentity, RowUpdate, ServerActivity, ServerLockWait, ServerMaintenanceAction,
     ServerMaintenanceRequest, ServerMetric, ServerSession, ServerStatus, SortDirection, SortSpec,
-    SqlDialect as _, TableStructure, TriggerInfo, TriggerMeta, UniqueKeyMeta, WriteValue,
-    completion_fuzzy_like_pattern, is_binary_type_name, matches_completion_fuzzy,
+    SqlDialect as _, TableDesignMetadata, TableStructure, TriggerInfo, TriggerMeta, UniqueKeyMeta,
+    WriteValue, completion_fuzzy_like_pattern, is_binary_type_name, matches_completion_fuzzy,
     sqlite_attached_databases,
 };
 // MongoDB 驱动类型（crate-root include 作用域共用，避免每文件重复 use）。
@@ -57,6 +57,7 @@ include!("parts/redis.rs");
 include!("parts/mongo.rs");
 include!("parts/sqlite.rs");
 include!("parts/sqlite_bounded_update.rs");
+include!("parts/clickhouse.rs");
 include!("parts/factory.rs");
 include!("parts/shared_cells.rs");
 include!("parts/shared_write.rs");

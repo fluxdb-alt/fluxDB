@@ -23,9 +23,11 @@ pub mod sqlserver;
 /// 按数据库类型选择筛选方言。MongoDB/Redis 没有 SQL WHERE 语义，明确返回 `None`。
 pub fn filter_dialect(kind: DatabaseKind) -> Option<&'static dyn FilterDialect> {
     match kind {
-        DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
-            Some(&mysql::MYSQL_SYNTAX)
-        }
+        // ClickHouse 的标识符、LIKE/ESCAPE 与布尔字面量写法与 MySQL 方言一致。
+        DatabaseKind::MySql
+        | DatabaseKind::TiDb
+        | DatabaseKind::MariaDb
+        | DatabaseKind::ClickHouse => Some(&mysql::MYSQL_SYNTAX),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => Some(&postgres::POSTGRES_SYNTAX),
         DatabaseKind::Sqlite => Some(&sqlite::SQLITE_SYNTAX),
         DatabaseKind::SqlServer => Some(&sqlserver::SQLSERVER_SYNTAX),
@@ -38,6 +40,7 @@ pub fn filter_dialect(kind: DatabaseKind) -> Option<&'static dyn FilterDialect> 
 }
 
 #[derive(Clone, Copy, Debug)]
+
 pub enum FilterSyntax {
     Postgres,
     MySql,
@@ -106,9 +109,10 @@ pub fn compile_filter_tree(
 
 fn filter_syntax(kind: DatabaseKind) -> Option<FilterSyntax> {
     match kind {
-        DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
-            Some(FilterSyntax::MySql)
-        }
+        DatabaseKind::MySql
+        | DatabaseKind::TiDb
+        | DatabaseKind::MariaDb
+        | DatabaseKind::ClickHouse => Some(FilterSyntax::MySql),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => Some(FilterSyntax::Postgres),
         DatabaseKind::Sqlite => Some(FilterSyntax::Sqlite),
         DatabaseKind::SqlServer => Some(FilterSyntax::SqlServer),

@@ -36,6 +36,9 @@ fn connection_context_menu(
     // 改为「显示连接信息」；性能指标并入连接级「服务器」面板。
     let is_mongo = connection
         .is_some_and(|connection| connection.config.kind == DatabaseKind::MongoDb);
+    // ClickHouse 不提供服务器面板、结构同步、跨连接传输与同步记录入口。
+    let is_clickhouse = connection
+        .is_some_and(|connection| connection.config.kind == DatabaseKind::ClickHouse);
 
     let mut menu_view = div()
         .absolute()
@@ -111,7 +114,7 @@ fn connection_context_menu(
                 cx,
             ))
         })
-        .when(!is_redis && !is_mongo, |this| {
+        .when(!is_redis && !is_mongo && !is_clickhouse, |this| {
             this.child(connection_menu_item(
                 tr("app.connection_menu.server_panel").to_string(),
                 "activity",
@@ -161,7 +164,7 @@ fn connection_context_menu(
                 cx,
             ))
         })
-        .when(!is_redis && !is_mongo, |this| {
+        .when(!is_redis && !is_mongo && !is_clickhouse, |this| {
             this.child(connection_menu_item(
                 tr("app.connection_menu.compare_structure").to_string(),
                 "schema",

@@ -603,6 +603,7 @@ fn query_scope_context_group(
         kind.is_mysql_family()
             || kind.is_postgres_family()
             || kind == DatabaseKind::SqlServer
+            || kind == DatabaseKind::ClickHouse
     });
     let can_switch_schema =
         kind.is_some_and(|kind| kind.is_postgres_family() || kind == DatabaseKind::Oracle);

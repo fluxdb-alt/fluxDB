@@ -1157,6 +1157,7 @@ fn sql_preview_dialect(
         DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
             Some(|name| MySqlDialect.quote_identifier(name))
         }
+        DatabaseKind::ClickHouse => Some(|name| ClickHouseDialect.quote_identifier(name)),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => {
             Some(|name| PostgresDialect.quote_identifier(name))
         }
@@ -1180,6 +1181,12 @@ fn sql_preview_table(kind: DatabaseKind, object: &ObjectPath) -> Result<String> 
                 .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
             Ok(format!("{}.{}", quote(database), table))
         }
+        DatabaseKind::ClickHouse => match object.database.as_deref() {
+            Some(database) if !database.is_empty() => {
+                Ok(format!("{}.{}", quote(database), table))
+            }
+            _ => Ok(table),
+        },
         DatabaseKind::Sqlite => Ok(table),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => Ok(format!(
             "{}.{}",

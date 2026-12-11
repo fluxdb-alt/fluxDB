@@ -735,7 +735,9 @@ impl NavicatMain {
             .unwrap_or_else(|| {
                 databases
                     .iter()
-                    .filter(|database| !is_system_database(database))
+                    .filter(|database| {
+                        !connection.config.kind.is_system_database_name(database)
+                    })
                     .cloned()
                     .collect::<BTreeSet<_>>()
             });
@@ -806,7 +808,8 @@ impl NavicatMain {
             self.display_database_selection = all_connection_database_names(connection)
                 .into_iter()
                 .filter(|database| {
-                    self.display_database_show_system || !is_system_database(database)
+                    self.display_database_show_system
+                        || !connection.config.kind.is_system_database_name(database)
                 })
                 .collect();
             cx.notify();
@@ -873,6 +876,7 @@ impl NavicatMain {
                 | DatabaseKind::Sqlite
                 | DatabaseKind::Postgres
                 | DatabaseKind::SqlServer
+                | DatabaseKind::ClickHouse
                 // MongoDB 的库由首个集合隐式创建，弹框多一个「首个集合」字段。
                 | DatabaseKind::MongoDb
         ) {

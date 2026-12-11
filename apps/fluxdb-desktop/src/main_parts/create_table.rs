@@ -376,6 +376,26 @@ impl NavicatMain {
                     cx,
                 );
             }
+            CreateTableInputKey::TableEngineInput(tab_id) => {
+                self.set_create_table_option_input(tab_id, CreateTableOptionField::Engine, value, cx);
+            }
+            CreateTableInputKey::TableOrderBy(tab_id) => {
+                self.set_create_table_option_input(tab_id, CreateTableOptionField::OrderBy, value, cx);
+            }
+            CreateTableInputKey::TablePartitionBy(tab_id) => {
+                self.set_create_table_option_input(
+                    tab_id,
+                    CreateTableOptionField::PartitionBy,
+                    value,
+                    cx,
+                );
+            }
+            CreateTableInputKey::TableTtl(tab_id) => {
+                self.set_create_table_option_input(tab_id, CreateTableOptionField::Ttl, value, cx);
+            }
+            CreateTableInputKey::TableSettings(tab_id) => {
+                self.set_create_table_option_input(tab_id, CreateTableOptionField::Settings, value, cx);
+            }
             CreateTableInputKey::TablePartitionExpression(tab_id) => {
                 self.dispatch(
                     AppCommand::SetCreateTablePartitionField {
@@ -1210,6 +1230,7 @@ fn create_table_header_actions(
         )
         .child(
             Button::new("create-table-save")
+                .debug_selector(|| "create-table-save".into())
                 .label(if create.applying {
                     tr("app.create_table.saving_short")
                 } else {
@@ -1292,6 +1313,18 @@ fn create_table_tab_bar(
         (CreateTableTab::Partitions, tr("app.create_table.tab.partitions")),
         (CreateTableTab::SqlPreview, tr("app.create_table.tab.sql_preview")),
     ] {
+        // ClickHouse 没有普通索引/外键/触发器；分区与排序键统一放在 Options 页。
+        if create.database_kind == DatabaseKind::ClickHouse
+            && matches!(
+                tab,
+                CreateTableTab::Indexes
+                    | CreateTableTab::ForeignKeys
+                    | CreateTableTab::Triggers
+                    | CreateTableTab::Partitions
+            )
+        {
+            continue;
+        }
         tabs = tabs.child(create_table_tab_button(tab_id, tab, label, active_tab == tab, colors, cx));
     }
     if create.is_design() {
@@ -1535,6 +1568,7 @@ fn create_table_fields(
             cx.entity().downgrade(),
             tab_id,
             create.database_kind,
+            create.type_allows_nullable(&column.data_type),
             row,
             row_count,
             create.selected_column_id == Some(column.id),
@@ -1630,7 +1664,11 @@ fn create_table_field_header_row(database_kind: DatabaseKind, colors: UiColors) 
             colors,
         ))
         .child(create_table_field_header_cell(
-            tr("app.create_table.field.primary_key"),
+            if database_kind == DatabaseKind::ClickHouse {
+                tr("app.create_table.field.sort_key")
+            } else {
+                tr("app.create_table.field.primary_key")
+            },
             68.,
             colors,
         ))
@@ -1677,6 +1715,7 @@ fn create_table_field_row(
     view: WeakEntity<NavicatMain>,
     tab_id: TabId,
     database_kind: DatabaseKind,
+    nullable_enabled: bool,
     row: CreateTableFieldsTableRow,
     row_count: usize,
     selected: bool,
@@ -1754,6 +1793,7 @@ fn create_table_field_row(
             row.column.nullable,
             CreateTableColumnFlag::Nullable,
             86.,
+            nullable_enabled,
             colors,
         ))
         .child(create_table_flag_cell(
@@ -1764,6 +1804,7 @@ fn create_table_field_row(
             row.column.primary_key,
             CreateTableColumnFlag::PrimaryKey,
             68.,
+            true,
             colors,
         ))
         .child(create_table_default_cell(
@@ -3747,10 +3788,14 @@ fn create_table_flag_cell(
     checked: bool,
     flag: CreateTableColumnFlag,
     width: f32,
+    enabled: bool,
     colors: UiColors,
 ) -> Div {
     let label = label.into();
-    div()
+    let cell = div()
+        .debug_selector(move || {
+            format!("{}-{column_id}-enabled:{enabled}", create_table_flag_id(flag))
+        })
         .w(px(width))
         .flex_shrink_0()
         .h_full()
@@ -3760,25 +3805,28 @@ fn create_table_flag_cell(
         .flex()
         .items_center()
         .gap_2()
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            move |_, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.dispatch(
-                        AppCommand::ToggleCreateTableColumnFlag {
-                            tab_id,
-                            column_id,
-                            flag,
-                        },
-                        cx,
-                    );
-                });
-                cx.stop_propagation();
-            },
-        )
         .child(Checkbox::new(create_table_checkbox_id(tab_id, column_id, flag)).checked(checked))
-        .child(label)
+        .child(label);
+    if !enabled {
+        // 类型不支持该属性时置灰，避免点击后无反馈。
+        return cell.opacity(0.4);
+    }
+    cell.cursor_pointer().on_mouse_down(
+        MouseButton::Left,
+        move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.dispatch(
+                    AppCommand::ToggleCreateTableColumnFlag {
+                        tab_id,
+                        column_id,
+                        flag,
+                    },
+                    cx,
+                );
+            });
+            cx.stop_propagation();
+        },
+    )
 }
 
 fn create_table_column_options(

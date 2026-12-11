@@ -1153,8 +1153,11 @@ fn data_change_sql_preview(
             .collect::<Vec<_>>()
             .join(", ");
         let where_clause = row_identity_sql(&update.identity, db_kind);
-        statements.push(format!(
-            "UPDATE {table} SET {assignments} WHERE {where_clause};"
+        statements.push(row_update_statement(
+            db_kind,
+            &table,
+            &assignments,
+            &where_clause,
         ));
     }
 
@@ -1185,16 +1188,23 @@ fn data_change_sql_preview(
     }
 
     for identity in &changes.deletes {
-        statements.push(format!(
-            "DELETE FROM {table} WHERE {};",
-            row_identity_sql(identity, db_kind)
+        statements.push(row_delete_statement(
+            db_kind,
+            &table,
+            &row_identity_sql(identity, db_kind),
         ));
     }
 
     if statements.is_empty() {
-        tr("app.filter.no_pending_sql_comment").to_string()
+        return tr("app.filter.no_pending_sql_comment").to_string();
+    }
+    let sql = statements.join("\n");
+    // 预览/复制不是实际提交的语句：执行前还会校验命中恰好 1 行，并补
+    // `SETTINGS mutations_sync = 2`。注释随 SQL 一起复制，避免裸执行命中重复行。
+    if db_kind == DatabaseKind::ClickHouse {
+        format!("{}\n{sql}", tr("app.filter.clickhouse_guard_comment"))
     } else {
-        statements.join("\n")
+        sql
     }
 }
 
@@ -1345,12 +1355,34 @@ fn row_update_sql(object: &ObjectPath, fields: &[RowFieldSnapshot], db_kind: Dat
     } else {
         identity.as_str()
     };
-    format!(
-        "UPDATE {} SET {} WHERE {};",
-        sql_qualified_object_name(object, db_kind),
-        assignments,
-        where_clause
+    row_update_statement(
+        db_kind,
+        &sql_qualified_object_name(object, db_kind),
+        &assignments,
+        &where_clause,
     )
+}
+
+/// ClickHouse 的行更新/删除走 `ALTER TABLE` mutation；其余方言沿用 UPDATE/DELETE。
+fn row_update_statement(
+    db_kind: DatabaseKind,
+    table: &str,
+    assignments: &str,
+    where_clause: &str,
+) -> String {
+    if db_kind == DatabaseKind::ClickHouse {
+        format!("ALTER TABLE {table} UPDATE {assignments} WHERE {where_clause};")
+    } else {
+        format!("UPDATE {table} SET {assignments} WHERE {where_clause};")
+    }
+}
+
+fn row_delete_statement(db_kind: DatabaseKind, table: &str, where_clause: &str) -> String {
+    if db_kind == DatabaseKind::ClickHouse {
+        format!("ALTER TABLE {table} DELETE WHERE {where_clause};")
+    } else {
+        format!("DELETE FROM {table} WHERE {where_clause};")
+    }
 }
 
 fn row_identity_sql(identity: &RowIdentity, db_kind: DatabaseKind) -> String {
@@ -1441,6 +1473,77 @@ mod sql_parser_tests {
         assert_eq!(
             trim_suffix_case_insensitive("名字 IS NULL", " IS NULL"),
             Some("名字")
+        );
+    }
+
+    fn single_update_preview(db_kind: DatabaseKind) -> String {
+        let page = DataPage {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            offset: 0,
+            limit: 0,
+            has_more: false,
+            incomplete: None,
+        };
+        let changes = DataChangeSet {
+            object: ObjectPath {
+                connection_id: ConnectionId(0),
+                database: Some("demo_ch".into()),
+                schema: None,
+                name: "countries".into(),
+                kind: ObjectKind::Table,
+            },
+            inserts: Vec::new(),
+            updates: vec![fluxdb_core::RowUpdate {
+                identity: RowIdentity {
+                    values: [("region".to_string(), CellValue::Text("Asia".into()))]
+                        .into_iter()
+                        .collect(),
+                },
+                cells: vec![CellUpdate::new("region", CellValue::Text("Asia1".into()))],
+            }],
+            deletes: Vec::new(),
+            insert_intents: None,
+        };
+        data_change_sql_preview(&page, &changes, db_kind)
+    }
+
+    #[test]
+    fn clickhouse_preview_warns_before_the_mutation_sql() {
+        let preview = single_update_preview(DatabaseKind::ClickHouse);
+        let sql = "ALTER TABLE `demo_ch`.`countries` UPDATE `region` = 'Asia1' \
+                   WHERE `region` = 'Asia';";
+        assert!(preview.ends_with(sql), "{preview}");
+        // 第一行是随 SQL 一起复制的提示注释，避免裸执行命中重复行。
+        assert_eq!(preview.lines().count(), 2, "{preview}");
+    }
+
+    #[test]
+    fn other_dialects_preview_only_sql() {
+        let preview = single_update_preview(DatabaseKind::MySql);
+        assert_eq!(
+            preview,
+            "UPDATE `demo_ch`.`countries` SET `region` = 'Asia1' WHERE `region` = 'Asia';"
+        );
+    }
+
+    #[test]
+    fn clickhouse_row_sql_uses_alter_table_mutations() {
+        assert_eq!(
+            row_update_statement(DatabaseKind::ClickHouse, "`db`.`t`", "`a` = 1", "`id` = 2"),
+            "ALTER TABLE `db`.`t` UPDATE `a` = 1 WHERE `id` = 2;"
+        );
+        assert_eq!(
+            row_delete_statement(DatabaseKind::ClickHouse, "`db`.`t`", "`id` = 2"),
+            "ALTER TABLE `db`.`t` DELETE WHERE `id` = 2;"
+        );
+        assert_eq!(
+            row_update_statement(DatabaseKind::MySql, "`db`.`t`", "`a` = 1", "`id` = 2"),
+            "UPDATE `db`.`t` SET `a` = 1 WHERE `id` = 2;"
+        );
+        assert_eq!(
+            row_delete_statement(DatabaseKind::MySql, "`db`.`t`", "`id` = 2"),
+            "DELETE FROM `db`.`t` WHERE `id` = 2;"
         );
     }
 }

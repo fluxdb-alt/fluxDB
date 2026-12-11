@@ -6,7 +6,7 @@ fn query_result_editor(
     let kind = controller.connection_config(request.connection_id)?.kind;
     let object = editable_query_object(request, kind)?;
     let mut page = page.clone();
-    apply_query_result_column_metadata(controller, &object, &mut page)?;
+    apply_query_result_column_metadata(controller, kind, &object, &mut page)?;
     let limit = page.limit;
 
     Some(DataEditorState {
@@ -57,6 +57,9 @@ fn query_result_editors(
 }
 
 fn editable_query_object(request: &QueryRequest, kind: DatabaseKind) -> Option<ObjectPath> {
+    if !kind.supports_table_data_edit() {
+        return None;
+    }
     let mut statements = sql_statement_ranges(&request.text)
         .into_iter()
         .scan(0, |start, (end, separator_len)| {
@@ -182,7 +185,10 @@ fn parse_sql_identifier(input: &str, kind: DatabaseKind) -> Option<(String, &str
         }
     }
     let quote = match kind {
-        DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => '`',
+        DatabaseKind::MySql
+        | DatabaseKind::TiDb
+        | DatabaseKind::MariaDb
+        | DatabaseKind::ClickHouse => '`',
         _ => '"',
     };
     if let Some(rest) = input.strip_prefix(quote) {
@@ -223,9 +229,18 @@ fn parse_sql_identifier(input: &str, kind: DatabaseKind) -> Option<(String, &str
 
 fn apply_query_result_column_metadata(
     controller: &AppController,
+    kind: DatabaseKind,
     object: &ObjectPath,
     page: &mut DataPage,
 ) -> Option<()> {
+    // 系统库是只读元数据，查询结果不允许走数据编辑。
+    if object
+        .database
+        .as_deref()
+        .is_some_and(|database| kind.is_system_database_name(database))
+    {
+        return None;
+    }
     let mut columns = loaded_completion_columns_in_schema(
         controller.state(),
         object.connection_id,
@@ -247,30 +262,17 @@ fn apply_query_result_column_metadata(
         return None;
     }
 
-    let mut matched = Vec::with_capacity(page.columns.len());
-    for column in &page.columns {
-        let meta = columns
-            .iter()
-            .find(|meta| meta.name.eq_ignore_ascii_case(&column.name))?;
-        matched.push(meta.clone());
-    }
-
-    if !columns.iter().any(|column| column.primary_key) {
-        return None;
-    }
-    let result_has_all_primary_keys =
-        columns
-            .iter()
-            .filter(|column| column.primary_key)
-            .all(|primary| {
-                page.columns
-                    .iter()
-                    .any(|column| column.name.eq_ignore_ascii_case(&primary.name))
-            });
-    if !result_has_all_primary_keys {
-        return None;
-    }
-
+    let table_columns = columns
+        .iter()
+        .map(|meta| fluxdb_core::Column {
+            name: meta.name.clone(),
+            type_name: meta.type_name.clone(),
+            nullable: meta.nullable,
+            primary_key: meta.primary_key,
+            comment: meta.comment.clone(),
+        })
+        .collect::<Vec<_>>();
+    let matched = match_query_result_columns(kind, &page.columns, &table_columns)?;
     for (column, meta) in page.columns.iter_mut().zip(matched) {
         column.type_name = meta.type_name;
         column.nullable = meta.nullable;
@@ -278,4 +280,101 @@ fn apply_query_result_column_metadata(
         column.comment = meta.comment;
     }
     Some(())
+}
+
+/// 结果列 → 真实表列的匹配与可编辑性判定。
+///
+/// ClickHouse 列名大小写敏感，且没有主键：结果列必须是真实列且不能重名，
+/// 否则整行定位会覆盖同名列或把表达式当成表列。其他方言仍按主键规则。
+fn match_query_result_columns(
+    kind: DatabaseKind,
+    result_columns: &[fluxdb_core::Column],
+    columns: &[fluxdb_core::Column],
+) -> Option<Vec<fluxdb_core::Column>> {
+    let clickhouse = kind == DatabaseKind::ClickHouse;
+    if result_columns.is_empty() {
+        return None;
+    }
+    let mut matched = Vec::with_capacity(result_columns.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for column in result_columns {
+        let meta = columns.iter().find(|meta| {
+            if clickhouse {
+                meta.name == column.name
+            } else {
+                meta.name.eq_ignore_ascii_case(&column.name)
+            }
+        })?;
+        if clickhouse && !seen.insert(meta.name.clone()) {
+            return None;
+        }
+        matched.push(meta.clone());
+    }
+
+    if !clickhouse {
+        if !columns.iter().any(|column| column.primary_key) {
+            return None;
+        }
+        let result_has_all_primary_keys =
+            columns
+                .iter()
+                .filter(|column| column.primary_key)
+                .all(|primary| {
+                    result_columns
+                        .iter()
+                        .any(|column| column.name.eq_ignore_ascii_case(&primary.name))
+                });
+        if !result_has_all_primary_keys {
+            return None;
+        }
+    }
+    Some(matched)
+}
+
+#[cfg(test)]
+mod query_result_edit_tests {
+    use super::*;
+
+    fn column(name: &str, primary_key: bool) -> fluxdb_core::Column {
+        fluxdb_core::Column {
+            name: name.to_string(),
+            type_name: Some("String".to_string()),
+            nullable: false,
+            primary_key,
+            comment: None,
+        }
+    }
+
+    #[test]
+    fn clickhouse_accepts_subset_without_primary_key() {
+        let table = vec![column("id", false), column("name", false)];
+        let result = vec![column("name", false)];
+        assert!(match_query_result_columns(DatabaseKind::ClickHouse, &result, &table).is_some());
+    }
+
+    #[test]
+    fn clickhouse_rejects_unknown_case_mismatch_and_duplicates() {
+        let table = vec![column("id", false), column("name", false)];
+        for result in [
+            vec![column("unknown", false)],
+            vec![column("ID", false)],
+            vec![column("id", false), column("id", false)],
+        ] {
+            assert!(
+                match_query_result_columns(DatabaseKind::ClickHouse, &result, &table).is_none(),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_dialects_still_require_primary_keys() {
+        let table = vec![column("id", true), column("name", false)];
+        let result = vec![column("id", true), column("name", false)];
+        assert!(match_query_result_columns(DatabaseKind::MySql, &result, &table).is_some());
+        assert!(
+            match_query_result_columns(DatabaseKind::MySql, &result[1..], &table).is_none(),
+            "结果缺少主键列时必须禁用编辑"
+        );
+    }
 }

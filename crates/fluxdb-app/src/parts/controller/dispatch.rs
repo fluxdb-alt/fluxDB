@@ -2516,9 +2516,14 @@ impl AppController {
         if let Some(message) = create.validation_error() {
             return Err(Error::new(ErrorKind::Query, message));
         }
-        // 达梦不支持 `BEGIN; … COMMIT;` 这种 SQL 事务包装；设计表按批次直接执行，
+        // 达梦/ClickHouse 不支持 `BEGIN; … COMMIT;` 这种 SQL 事务包装；设计表按批次直接执行，
         // 保存前仍做外部 DDL 一致性检查，避免用旧快照覆盖别人的改动。
-        if create.database_kind == DatabaseKind::Dameng && create.is_design() {
+        if create.is_design()
+            && matches!(
+                create.database_kind,
+                DatabaseKind::Dameng | DatabaseKind::ClickHouse
+            )
+        {
             self.ensure_design_not_stale(&create)?;
             let sql = create
                 .sql_preview()

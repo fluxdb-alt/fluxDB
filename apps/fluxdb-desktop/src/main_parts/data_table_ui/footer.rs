@@ -7,6 +7,7 @@ fn data_editor_footer(
     change_count: Option<usize>,
     change_sql_preview_open: bool,
     selected_source_row: Option<usize>,
+    editable: bool,
     submitting: bool,
     auto_commit: bool,
     colors: UiColors,
@@ -24,7 +25,8 @@ fn data_editor_footer(
     let last_offset = data_page_offset_for_supported_page(DATA_EDITOR_MAX_PAGE, page_size);
     let has_changes = change_count.is_some_and(|count| count > 0);
     // 提交在后台进行时禁用写操作：避免用户在同一批数据上继续改动或重复提交。
-    let can_edit = !submitting;
+    // 连接不支持表格编辑（如 ClickHouse）时整体禁用。
+    let can_edit = editable && !submitting;
 
     div()
         .relative()

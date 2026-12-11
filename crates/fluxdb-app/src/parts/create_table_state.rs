@@ -7,6 +7,7 @@ impl CreateTableState {
         let provider = create_table_provider(database_kind);
         let (engine, charset) = match database_kind {
             DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => ("InnoDB", "utf8mb4"),
+            DatabaseKind::ClickHouse => ("MergeTree", ""),
             _ => ("", ""),
         };
         Self {
@@ -30,6 +31,9 @@ impl CreateTableState {
             partition_method: "RANGE".to_string(),
             partition_expression: String::new(),
             partition_sql: String::new(),
+            order_by: String::new(),
+            ttl: String::new(),
+            settings: String::new(),
             applying: false,
             apply_error: None,
             details_loading: false,
@@ -81,6 +85,11 @@ impl CreateTableState {
         create.indexes = create_table_indexes_from_info(indexes);
         create.foreign_keys = create_table_foreign_keys_from_info(&object, foreign_keys);
         create.triggers = create_table_triggers_from_info(triggers);
+        // ClickHouse 的索引元数据是排序键/分区键/跳数索引的展示投影，不是可编辑索引；
+        // 设计器改由 ORDER BY/PARTITION BY 字段表达，避免生成无效的 ALTER INDEX。
+        if database_kind == DatabaseKind::ClickHouse {
+            create.indexes.clear();
+        }
         let original_ddl = ddl.clone();
         if let Some(ref ddl) = ddl {
             create_table_apply_design_ddl(&mut create, ddl);
@@ -134,6 +143,9 @@ impl CreateTableState {
         self.foreign_keys =
             create_table_foreign_keys_from_info(object, metadata.foreign_keys);
         self.triggers = create_table_triggers_from_info(metadata.triggers);
+        if self.database_kind == DatabaseKind::ClickHouse {
+            self.indexes.clear();
+        }
         *original_ddl = Some(metadata.ddl);
         // 详情是打开时的数据库事实，应重建完整基线；用户当前编辑保留在 create 上，
         // 由后续 diff 检测，而不是被详情覆盖。
@@ -211,7 +223,15 @@ impl CreateTableState {
             return;
         };
         let old_name = self.columns[index].name.trim().to_string();
+        let previous_order_by = (self.database_kind == DatabaseKind::ClickHouse)
+            .then(|| create_table_clickhouse_order_by(&self.columns));
         self.columns.remove(index);
+        if let Some(previous) = previous_order_by
+            && !self.order_by.trim().is_empty()
+            && self.order_by.trim() == previous.trim()
+        {
+            self.order_by = create_table_clickhouse_order_by(&self.columns);
+        }
         if !old_name.is_empty() {
             for index in &mut self.indexes {
                 index
@@ -280,6 +300,11 @@ impl CreateTableState {
 
     pub fn set_option_field(&mut self, field: CreateTableOptionField, value: String) {
         match field {
+            // ClickHouse 引擎可带参数（如 ReplicatedMergeTree(path, replica)），保留原文；
+            // MySQL 家族的引擎仍是受控枚举。
+            CreateTableOptionField::Engine if self.database_kind == DatabaseKind::ClickHouse => {
+                self.engine = value.trim().to_string()
+            }
             CreateTableOptionField::Engine => {
                 self.engine = create_table_normalized_table_engine(&value).to_string()
             }
@@ -297,6 +322,10 @@ impl CreateTableState {
             CreateTableOptionField::KeyBlockSize => {
                 self.key_block_size = create_table_digits_or_zero(&value)
             }
+            CreateTableOptionField::OrderBy => self.order_by = value,
+            CreateTableOptionField::PartitionBy => self.partition_expression = value,
+            CreateTableOptionField::Ttl => self.ttl = value,
+            CreateTableOptionField::Settings => self.settings = value,
         }
     }
 
@@ -336,6 +365,9 @@ impl CreateTableState {
         value: String,
     ) {
         let provider = create_table_provider(self.database_kind);
+        let clickhouse = self.database_kind == DatabaseKind::ClickHouse;
+        let previous_order_by =
+            clickhouse.then(|| create_table_clickhouse_order_by(&self.columns));
         let Some(column) = self.columns.iter_mut().find(|column| column.id == column_id) else {
             return;
         };
@@ -365,9 +397,17 @@ impl CreateTableState {
             }
             CreateTableColumnField::DataType => {
                 column.set_data_type(provider, value);
+                if clickhouse && !clickhouse_type_can_be_nullable(&column.data_type) {
+                    // 复合类型没有 Nullable 变体；默认新列可空，切换类型后必须同步取消，
+                    // 否则界面会留下无法点击取消的可空勾选并卡住保存。
+                    column.nullable = false;
+                }
             }
             CreateTableColumnField::CustomType => {
                 column.set_data_type(provider, value);
+                if clickhouse && !clickhouse_type_can_be_nullable(&column.data_type) {
+                    column.nullable = false;
+                }
             }
             CreateTableColumnField::Length => {
                 let capabilities = provider.type_capabilities(&column.data_type);
@@ -416,6 +456,14 @@ impl CreateTableState {
                     column.key_length.clear();
                 }
             }
+        }
+        // 勾选排序键后 ORDER BY 文本由当前列名推导；改名必须同步，
+        // 否则保存会带着已不存在的旧列名。显式填写的表达式保持不动。
+        if let (Some(previous), CreateTableColumnField::Name) = (previous_order_by, field)
+            && !self.order_by.trim().is_empty()
+            && self.order_by.trim() == previous.trim()
+        {
+            self.order_by = create_table_clickhouse_order_by(&self.columns);
         }
     }
 
@@ -939,6 +987,38 @@ impl CreateTableState {
 
     pub fn toggle_column_flag(&mut self, column_id: u64, flag: CreateTableColumnFlag) {
         let provider = create_table_provider(self.database_kind);
+        // ClickHouse 没有主键列属性：字段页的勾选表示排序键列，并在 ORDER BY
+        // 仍由这些勾选推导时同步文本，避免勾选后 DDL 不变化。
+        if self.database_kind == DatabaseKind::ClickHouse
+            && flag == CreateTableColumnFlag::PrimaryKey
+        {
+            let previous = create_table_clickhouse_order_by(&self.columns);
+            let Some(column) = self.columns.iter_mut().find(|column| column.id == column_id)
+            else {
+                return;
+            };
+            column.primary_key = !column.primary_key;
+            let next = create_table_clickhouse_order_by(&self.columns);
+            if self.order_by.trim().is_empty() || self.order_by.trim() == previous {
+                self.order_by = next;
+            }
+            return;
+        }
+        // Nullable 只能包裹标量类型；Array/Map/Tuple 等复合类型由界面直接拒绝，
+        // 而不是生成服务端必然报错的 DDL。
+        if self.database_kind == DatabaseKind::ClickHouse
+            && flag == CreateTableColumnFlag::Nullable
+        {
+            let Some(column) = self.columns.iter_mut().find(|column| column.id == column_id)
+            else {
+                return;
+            };
+            if !column.nullable && !clickhouse_type_can_be_nullable(&column.data_type) {
+                return;
+            }
+            column.nullable = !column.nullable;
+            return;
+        }
         let Some(column) = self.columns.iter_mut().find(|column| column.id == column_id) else {
             return;
         };
@@ -1023,6 +1103,12 @@ impl CreateTableState {
             .collect()
     }
 
+    /// 当前方言下该类型是否允许被标记为可空（ClickHouse 复合类型不允许）。
+    pub fn type_allows_nullable(&self, data_type: &str) -> bool {
+        self.database_kind != DatabaseKind::ClickHouse
+            || clickhouse_type_can_be_nullable(data_type)
+    }
+
     pub fn type_capabilities(&self, data_type: &str) -> CreateTableTypeCapabilities {
         create_table_provider(self.database_kind).type_capabilities(data_type)
     }
@@ -1073,6 +1159,9 @@ impl CreateTableState {
             partition_method: self.partition_method.clone(),
             partition_expression: self.partition_expression.clone(),
             partition_sql: self.partition_sql.clone(),
+            order_by: self.order_by.clone(),
+            ttl: self.ttl.clone(),
+            settings: self.settings.clone(),
             columns: self.columns.clone(),
             indexes: self.indexes.clone(),
             foreign_keys: self.foreign_keys.clone(),

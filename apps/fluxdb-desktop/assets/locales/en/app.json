@@ -518,6 +518,7 @@
       "dialect": "%{dialect} keyword"
     },
     "no_pending_sql_comment": "-- No pending SQL",
+    "clickhouse_guard_comment": "-- ClickHouse verifies that exactly one row matches before running; this preview omits that check and SETTINGS mutations_sync = 2, so do not run the copied SQL directly.",
     "filter_value": "Filter value",
     "input_value": "Input value"
   },
@@ -580,7 +581,7 @@
     "timing": "Timing"
   },
   "routine_ddl": {
-    "title": "Routine DDL: %{name}"
+    "title": "Object DDL: %{name}"
   },
   "cell_detail": {
     "binary_hint": "Binary data, %{bytes} bytes. Use Download to save it.",
@@ -2067,6 +2068,7 @@
           "schema": "Schema",
           "table": "Table",
           "view": "View",
+          "dictionary": "Dictionary",
           "collection": "Collection",
           "redis_db": "Redis DB",
           "redis_key": "Redis Key",
@@ -2446,6 +2448,7 @@
       "queries": "Queries",
       "tables": "Tables",
       "views": "Views",
+      "dictionaries": "Dictionaries",
       "procedures": "Stored procedures",
       "functions": "Functions",
       "backup": "Backup",
@@ -3214,6 +3217,7 @@
       "length_unit": "Unit",
       "nullable": "Nullable",
       "primary_key": "Primary key",
+      "sort_key": "Sort key",
       "default": "Default",
       "comment": "Comment",
       "operations": "Actions"
@@ -3318,7 +3322,12 @@
       "avg_row_length": "Average row length",
       "max_rows": "Maximum rows",
       "min_rows": "Minimum rows",
-      "key_block_size": "Key block size"
+      "key_block_size": "Key block size",
+      "order_by": "Sort key",
+      "order_by_example": "e.g. id, created_at",
+      "partition_by": "Partition key",
+      "ttl": "TTL",
+      "settings": "SETTINGS"
     },
     "partition": {
       "dameng_read_only": "Graphical partition editing is not available for Dameng. Saving field changes leaves the existing partition definition unchanged; manage partitions in the SQL editor.",
@@ -4159,7 +4168,9 @@
       "mongo_source": "Built-in MongoDB connector",
       "mongo_detail": "Supports connection string import, collection and document browsing, document editing, query building, aggregation, and import/export",
       "redis_source": "Built-in Redis connector",
-      "redis_detail": "Supports key browsing, key editing, TTL, command execution, and Pub/Sub"
+      "redis_detail": "Supports key browsing, key editing, TTL, command execution, and Pub/Sub",
+      "clickhouse_source": "Built-in ClickHouse connector",
+      "clickhouse_detail": "Supports connection tests, object browsing, data viewing and editing, SQL execution, table design, and backup/restore"
     },
     "about": {
       "group": {
@@ -5586,6 +5597,33 @@
     "app_msg_string_default_quoted_required": "String default values must be quoted",
     "app_msg_primary_key_column_required": "Primary key column name cannot be empty",
     "app_msg_check_name_duplicate": "Duplicate check constraint name",
+    "app_msg_check_name_duplicate_dynamic": "Duplicate check constraint name: %{value}",
+    "app_msg_clickhouse_engine_required": "Please enter a table engine",
+    "app_msg_clickhouse_composite_nullable_unsupported": "Array/Map/Tuple composite types cannot be Nullable",
+    "app_msg_clickhouse_order_by_required": "MergeTree engine requires a sort key (ORDER BY)",
+    "app_msg_clickhouse_merge_tree_only": "Only MergeTree-family engines support sort keys, partition keys, and TTL",
+    "app_msg_clickhouse_check_name_required": "ClickHouse check constraints require a name",
+    "app_msg_clickhouse_not_enforced_unsupported": "ClickHouse does not support NOT ENFORCED check constraints",
+    "app_msg_clickhouse_engine_immutable": "ClickHouse cannot change the table engine in place; rebuild the table",
+    "app_msg_clickhouse_order_by_immutable": "ClickHouse cannot change the sort key in place; rebuild the table",
+    "app_msg_clickhouse_partition_immutable": "ClickHouse cannot change the partition key in place; rebuild the table",
+    "app_msg_clickhouse_settings_immutable": "ClickHouse cannot change SETTINGS in place; rebuild the table",
+    "app_msg_clickhouse_generated_column_immutable": "ClickHouse cannot edit MATERIALIZED/ALIAS computed columns in the designer yet",
+    "app_msg_clickhouse_rename_single_segment": "Renaming accepts a single table name segment (without database)",
+    "app_msg_clickhouse_system_database_read_only": "ClickHouse system databases are read-only; data cannot be modified",
+    "app_msg_clickhouse_key_column_immutable_dynamic": "Column %{value} is a ClickHouse primary/sorting/partition/sampling key and cannot be updated directly",
+    "app_msg_clickhouse_computed_column_immutable_dynamic": "Column %{value} is an ALIAS/MATERIALIZED column and cannot be updated directly",
+    "app_msg_clickhouse_identity_count_dynamic": "The row identity matched %{value} rows (exactly 1 required); the commit was cancelled. Refresh and try again",
+    "app_msg_clickhouse_engine_mutation_unsupported_dynamic": "ClickHouse engine %{value} does not support row updates/deletes; only the MergeTree family does",
+    "app_msg_clickhouse_backup_object_missing_dynamic": "Selected object does not exist in the database: %{value}",
+    "app_msg_clickhouse_backup_ddl_missing": "ClickHouse did not return a CREATE statement",
+    "app_msg_clickhouse_backup_object_unsupported_dynamic": "Backing up this ClickHouse object type is not supported: %{value}",
+    "app_msg_clickhouse_restore_statement_failed_dynamic": "Statement %{first} failed: %{second}; previously executed statements will not be rolled back",
+    "app_msg_clickhouse_restore_statement_unsupported": "ClickHouse restore only accepts CREATE TABLE/VIEW, DROP TABLE/VIEW, INSERT, and TRUNCATE statements; please review the script manually",
+    "app_msg_clickhouse_restore_insert_select_unsupported": "ClickHouse restore only accepts INSERT with VALUES; INSERT ... SELECT is not allowed",
+    "app_msg_clickhouse_restore_external_access": "The script contains ClickHouse table functions or engines that can access external resources; automatic restore is blocked",
+    "app_msg_clickhouse_data_sync_unsupported": "ClickHouse does not support cross-connection data transfer",
+    "app_msg_clickhouse_structure_sync_unsupported": "ClickHouse does not support structure comparison or synchronization",
     "app_msg_check_expression_required": "Check expression cannot be empty",
     "app_msg_not_enforced_unsupported": "This connection type does not support non-enforced checks",
     "app_msg_trigger_name_duplicate": "Duplicate trigger name",

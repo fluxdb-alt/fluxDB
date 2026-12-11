@@ -595,6 +595,7 @@ fn kind_rail(
                 DatabaseKind::SqlServer,
                 DatabaseKind::Oracle,
                 DatabaseKind::Dameng,
+                DatabaseKind::ClickHouse,
                 DatabaseKind::Sqlite,
             ],
         ),
@@ -774,6 +775,7 @@ fn database_kind_label(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Kingbase => "人大金仓 KingbaseES",
         DatabaseKind::SqlServer => "SQL Server",
         DatabaseKind::Oracle => "Oracle",
+        DatabaseKind::ClickHouse => "ClickHouse",
         DatabaseKind::Dameng => "达梦 DM8",
         DatabaseKind::Sqlite => "SQLite",
         DatabaseKind::MongoDb => "MongoDB",
@@ -1096,6 +1098,7 @@ fn database_kind_element_suffix(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "dameng",
         DatabaseKind::SqlServer => "sqlserver",
         DatabaseKind::Oracle => "oracle",
+        DatabaseKind::ClickHouse => "clickhouse",
     }
 }
 
@@ -1112,6 +1115,7 @@ fn database_kind_icon_path(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "db/dm.svg",
         DatabaseKind::SqlServer => "db/sqlserver.svg",
         DatabaseKind::Oracle => "db/oracle.svg",
+        DatabaseKind::ClickHouse => "db/clickhouse.svg",
     }
 }
 
@@ -1142,7 +1146,8 @@ fn new_connection_tab_content(
                 // SRV 已移到连接信息；MongoDB 高级页只剩通用只读开关。
                 DatabaseKind::MongoDb => div(),
                 DatabaseKind::Dameng => dameng_advanced_form(inputs, colors, window, cx),
-                DatabaseKind::Sqlite => tab_empty_hint(colors),
+                // ClickHouse 当前只有通用只读开关；查询超时等参数后续按需加入。
+                DatabaseKind::ClickHouse | DatabaseKind::Sqlite => tab_empty_hint(colors),
             };
             // 只读开关对所有连接类型通用，放在各库专属高级项之前。
             div()
@@ -1193,6 +1198,8 @@ fn network_security_form(
         DatabaseKind::SqlServer => Some(sqlserver_encryption_form(inputs, colors, window, cx)),
         // Oracle 的证书校验由 Wallet（含 TCPS 凭据）承担，没有独立开关。
         DatabaseKind::Oracle => Some(oracle_wallet_form(inputs, colors, window, cx)),
+        // ClickHouse 走 HTTP/HTTPS；与 Redis 一样支持自定义 CA 与双向 TLS。
+        DatabaseKind::ClickHouse => Some(tls_form(kind, form, inputs, colors, window, cx)),
         _ => None,
     };
     let ssh = if supports_ssh_tunnel(kind) {
@@ -1226,6 +1233,7 @@ fn supports_ssh_tunnel(kind: DatabaseKind) -> bool {
             | DatabaseKind::SqlServer
             | DatabaseKind::Oracle
             | DatabaseKind::Dameng
+            | DatabaseKind::ClickHouse
     )
 }
 
@@ -1304,6 +1312,9 @@ fn tls_parameters_block(
             form.pg_tls_ssl_mode.trim().to_ascii_lowercase().as_str(),
             "verify-ca" | "verify-full"
         )
+    } else if kind == DatabaseKind::ClickHouse {
+        // ClickHouse 的 require 模式不加载 CA；只有开启校验才会读取。
+        form.tls_verify
     } else {
         // Redis 启用 TLS 后始终加载 CA。
         true
@@ -1351,15 +1362,18 @@ fn tls_parameters_block(
             ),
         ))
         // 加密私钥（PKCS#8）需要口令；明文私钥留空即可。
-        .child(field_row_light(
-            tr("app.connection.tls.client_key_passphrase"),
-            ConnectionField::TlsClientKeyPassphrase,
-            inputs,
-            true,
-            colors,
-            window,
-            cx,
-        ))
+        // ClickHouse 的 HTTP 客户端不支持加密私钥，不渲染避免误填。
+        .when(kind != DatabaseKind::ClickHouse, |this| {
+            this.child(field_row_light(
+                tr("app.connection.tls.client_key_passphrase"),
+                ConnectionField::TlsClientKeyPassphrase,
+                inputs,
+                true,
+                colors,
+                window,
+                cx,
+            ))
+        })
         // 驱动不支持独立 SNI（主机名固定取连接地址），不渲染避免误填。
         .when(sni_supported, |this| {
             this.child(field_row_light(
@@ -2911,6 +2925,43 @@ fn connection_form(
                     cx,
                 ));
             footer_hint = Some(tr("app.connection.redis.auto_detect_hint"));
+        }
+        DatabaseKind::ClickHouse => {
+            fields = fields
+                .child(host_port_row_light(
+                    tr("app.connection.field.host_port"),
+                    inputs,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.field.database"),
+                    ConnectionField::Database,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.field.username"),
+                    ConnectionField::Username,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.field.password"),
+                    ConnectionField::Password,
+                    inputs,
+                    true,
+                    colors,
+                    window,
+                    cx,
+                ));
         }
         DatabaseKind::Sqlite => {
             fields = fields.child(sqlite_file_row_light(inputs, colors, window, cx));

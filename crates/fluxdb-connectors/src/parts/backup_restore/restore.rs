@@ -120,14 +120,21 @@ fn inspect_restore(
         }
         // 实际执行前再次检查，不依赖 UI 的旧对象树快照。
         inspect_target(request)?;
-        if request.tool.as_os_str().is_empty() {
-            return Err(task_error("未找到数据库恢复客户端"));
-        }
-        let mut version_cmd = Command::new(&request.tool);
-        version_cmd.arg("--version");
-        let version = fluxdb_core::no_console(version_cmd).output().map_err(io_error)?;
-        if !version.status.success() {
-            return Err(task_error("恢复客户端版本检查失败"));
+        if kind == DatabaseKind::ClickHouse {
+            // ClickHouse 走 HTTP 逐语句执行，不需要本地客户端工具。
+            warnings.push(
+                "ClickHouse 无事务；失败或取消前已执行的语句会保留，任务不会自动回滚。".into(),
+            );
+        } else {
+            if request.tool.as_os_str().is_empty() {
+                return Err(task_error("未找到数据库恢复客户端"));
+            }
+            let mut version_cmd = Command::new(&request.tool);
+            version_cmd.arg("--version");
+            let version = fluxdb_core::no_console(version_cmd).output().map_err(io_error)?;
+            if !version.status.success() {
+                return Err(task_error("恢复客户端版本检查失败"));
+            }
         }
         warnings.push("只执行受支持的静态 SQL 转储；不支持任意脚本、存储过程或动态 SQL。源版本兼容性需要用户确认。".into());
     }
@@ -234,10 +241,13 @@ fn inspect_target(request: &RestoreRequest) -> fluxdb_core::Result<()> {
             return Ok(());
         }
         // 计数检查覆盖表、视图、序列、例程；不以 UI 当前 schema 的列表判断整库为空。
-        let sql = if request.config.kind == DatabaseKind::Postgres {
-            "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema') + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema')"
-        } else {
-            "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_schema=DATABASE()) + (SELECT count(*) FROM information_schema.routines WHERE routine_schema=DATABASE()) + (SELECT count(*) FROM information_schema.events WHERE event_schema=DATABASE())"
+        let sql = match request.config.kind {
+            DatabaseKind::Postgres => "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema') + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema')".to_string(),
+            DatabaseKind::ClickHouse => format!(
+                "SELECT count() FROM system.tables WHERE database = {} AND NOT is_temporary",
+                clickhouse_sql_string(&request.target)
+            ),
+            _ => "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_schema=DATABASE()) + (SELECT count(*) FROM information_schema.routines WHERE routine_schema=DATABASE()) + (SELECT count(*) FROM information_schema.events WHERE event_schema=DATABASE())".to_string(),
         };
         let result = connector.execute(&fluxdb_core::QueryRequest {
             connection_id: request.config.id,
@@ -293,7 +303,10 @@ fn target_table_keys(
         connector.list_objects(Some(&root))?
     };
     for o in objects {
-        if o.path.kind != ObjectKind::Table && o.path.kind != ObjectKind::View {
+        if !matches!(
+            o.path.kind,
+            ObjectKind::Table | ObjectKind::View | ObjectKind::Dictionary
+        ) {
             continue;
         }
         let bare = o.path.name.clone();
@@ -616,68 +629,7 @@ fn restore_database(
             objects,
         });
     }
-    let (host, port, user, password, tunnel) = native_connection(&request.config)?;
-    let mut command = Command::new(&request.tool);
-    if kind == DatabaseKind::Postgres {
-        let config = resolved(&request.config);
-        let profile = config.postgres_profile.clone().unwrap_or_else(|| {
-            fluxdb_core::PostgresConnectionProfile::from_options(&config.options)
-        });
-        let tls_paths = pg_native_tls_paths(&profile.tls);
-        let invocation = pg_psql_invocation(
-            &host,
-            port,
-            &user,
-            &request.target,
-            "-",
-            Some(&password),
-            true,
-            profile.tls.ssl_mode,
-            &tls_paths,
-        );
-        command
-            .args(invocation.args)
-            .envs(invocation.env)
-            .arg("--no-password");
-        // 用户选择单事务时，psql 原生支持整任务原子回滚。
-        if request.options.transaction == RestoreTransactionMode::SingleTransaction {
-            command.arg("--single-transaction");
-        }
-        postgres_env(&mut command, &config, tunnel.is_some())?;
-    } else {
-        let mut version_cmd = Command::new(&request.tool);
-        version_cmd.arg("--version");
-        let version = fluxdb_core::no_console(version_cmd).output().map_err(io_error)?;
-        let version = mysql_client_version(&String::from_utf8_lossy(&version.stdout))
-            .ok_or_else(|| task_error("无法识别 MySQL 恢复客户端版本"))?;
-        command.args([
-            "--no-defaults",
-            "--batch",
-            "--binary-mode",
-            "--skip-force",
-            "--local-infile=0",
-            "--protocol=tcp",
-            "--default-character-set=utf8mb4",
-        ]);
-        mysql_tls(
-            &mut command,
-            &request.config,
-            version.mariadb,
-            tunnel.is_some(),
-            true,
-        )?;
-        command
-            .arg("-h")
-            .arg(if tunnel.is_some() { "127.0.0.1" } else { &host })
-            .arg("-P")
-            .arg(port.to_string())
-            .arg("-u")
-            .arg(user)
-            .arg("--")
-            .arg(&request.target)
-            .env("MYSQL_PWD", password);
-    }
-    // 工具/传输准备完毕后才创建目标库；创建失败不运行导入。
+    // 先创建目标库；任何执行路径都不在目标创建失败时运行导入。
     if request.create_target {
         report(progress, "目标", "正在创建新数据库");
         connector_for(&request.config)?.create_database(&CreateDatabaseRequest {
@@ -702,50 +654,117 @@ fn restore_database(
         })?;
     }
     canceled(cancel)?;
-    // 逐表模式：按决策重建过滤后的 SQL 写入临时文件再喂客户端；整库模式直接用原文件。
-    let _temp_sql_path = if !request.table_decisions.is_empty() {
-        let (parts, stmts) = partition_statements(&request.source, kind, cancel)?;
-        let conn = connector_for(&request.config)?;
-        let existing = target_table_keys(kind, request, &*conn)?;
-        let skeys = structure_keys(&parts, &request.table_decisions, &existing);
-        let (sql, fk_warnings) = reconstruct_sql(kind, &stmts, &request.table_decisions, &skeys);
-        for w in fk_warnings {
-            report(progress, "恢复", &format!("提示：{w}"));
-        }
-        // 单事务仅在安全时启用：无建库/无 DDL（DDL 隐式提交），否则保持引擎默认逐语句提交。
-        let sql = if request.options.transaction == RestoreTransactionMode::SingleTransaction
-            && kind != DatabaseKind::Postgres
-            && mysql_single_transaction_ok(request, &current.tables)
-        {
-            report(progress, "恢复", "以单事务导入数据（失败整体回滚）");
-            format!("START TRANSACTION;\n{sql}\nCOMMIT;\n")
-        } else {
-            sql
-        };
-        let temp = std::env::temp_dir().join(format!(
-            "fluxdb-restore-{}-{}.sql",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        fs::write(&temp, sql).map_err(io_error)?;
-        Some(temp)
+
+    if kind == DatabaseKind::ClickHouse {
+        clickhouse_restore_script(request, cancel, progress)?;
     } else {
-        None
-    };
-    command
-        .stdin(if let Some(ref p) = _temp_sql_path {
-            Stdio::from(fs::File::open(p).map_err(io_error)?)
+        let (host, port, user, password, tunnel) = native_connection(&request.config)?;
+        let mut command = Command::new(&request.tool);
+        if kind == DatabaseKind::Postgres {
+            let config = resolved(&request.config);
+            let profile = config.postgres_profile.clone().unwrap_or_else(|| {
+                fluxdb_core::PostgresConnectionProfile::from_options(&config.options)
+            });
+            let tls_paths = pg_native_tls_paths(&profile.tls);
+            let invocation = pg_psql_invocation(
+                &host,
+                port,
+                &user,
+                &request.target,
+                "-",
+                Some(&password),
+                true,
+                profile.tls.ssl_mode,
+                &tls_paths,
+            );
+            command
+                .args(invocation.args)
+                .envs(invocation.env)
+                .arg("--no-password");
+            // 用户选择单事务时，psql 原生支持整任务原子回滚。
+            if request.options.transaction == RestoreTransactionMode::SingleTransaction {
+                command.arg("--single-transaction");
+            }
+            postgres_env(&mut command, &config, tunnel.is_some())?;
         } else {
-            Stdio::from(fs::File::open(&request.source).map_err(io_error)?)
-        })
-        .stdout(Stdio::null());
-    report(progress, "恢复", "正在导入 SQL，遇错停止");
-    run_client(command, cancel, progress)?;
-    if let Some(ref p) = _temp_sql_path {
-        let _ = fs::remove_file(p);
+            let mut version_cmd = Command::new(&request.tool);
+            version_cmd.arg("--version");
+            let version = fluxdb_core::no_console(version_cmd).output().map_err(io_error)?;
+            let version = mysql_client_version(&String::from_utf8_lossy(&version.stdout))
+                .ok_or_else(|| task_error("无法识别 MySQL 恢复客户端版本"))?;
+            command.args([
+                "--no-defaults",
+                "--batch",
+                "--binary-mode",
+                "--skip-force",
+                "--local-infile=0",
+                "--protocol=tcp",
+                "--default-character-set=utf8mb4",
+            ]);
+            mysql_tls(
+                &mut command,
+                &request.config,
+                version.mariadb,
+                tunnel.is_some(),
+                true,
+            )?;
+            command
+                .arg("-h")
+                .arg(if tunnel.is_some() { "127.0.0.1" } else { &host })
+                .arg("-P")
+                .arg(port.to_string())
+                .arg("-u")
+                .arg(user)
+                .arg("--")
+                .arg(&request.target)
+                .env("MYSQL_PWD", password);
+        }
+        // 逐表模式：按决策重建过滤后的 SQL 写入临时文件再喂客户端；整库模式直接用原文件。
+        let temp_sql_path = if !request.table_decisions.is_empty() {
+            let (parts, stmts) = partition_statements(&request.source, kind, cancel)?;
+            let conn = connector_for(&request.config)?;
+            let existing = target_table_keys(kind, request, &*conn)?;
+            let skeys = structure_keys(&parts, &request.table_decisions, &existing);
+            let (sql, fk_warnings) =
+                reconstruct_sql(kind, &stmts, &request.table_decisions, &skeys);
+            for w in fk_warnings {
+                report(progress, "恢复", &format!("提示：{w}"));
+            }
+            // 单事务仅在安全时启用：无建库/无 DDL（DDL 隐式提交），否则保持引擎默认逐语句提交。
+            let sql = if request.options.transaction == RestoreTransactionMode::SingleTransaction
+                && kind != DatabaseKind::Postgres
+                && mysql_single_transaction_ok(request, &current.tables)
+            {
+                report(progress, "恢复", "以单事务导入数据（失败整体回滚）");
+                format!("START TRANSACTION;\n{sql}\nCOMMIT;\n")
+            } else {
+                sql
+            };
+            let temp = std::env::temp_dir().join(format!(
+                "fluxdb-restore-{}-{}.sql",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            fs::write(&temp, sql).map_err(io_error)?;
+            Some(temp)
+        } else {
+            None
+        };
+        command
+            .stdin(if let Some(ref p) = temp_sql_path {
+                Stdio::from(fs::File::open(p).map_err(io_error)?)
+            } else {
+                Stdio::from(fs::File::open(&request.source).map_err(io_error)?)
+            })
+            .stdout(Stdio::null());
+        report(progress, "恢复", "正在导入 SQL，遇错停止");
+        run_client(command, cancel, progress)?;
+        if let Some(ref p) = temp_sql_path {
+            let _ = fs::remove_file(p);
+        }
     }
     report(progress, "验证", "验证恢复后的目标对象");
     let connector = connector_for(&request.config)?;
@@ -769,14 +788,18 @@ fn restore_database(
     } else {
         connector.list_objects(Some(&root))?
     };
-    // 逐表模式下：跳过（Skip）的表不在恢复范围，验证时剔除。
-    let skipped: std::collections::BTreeSet<&str> = request
-        .table_decisions
-        .iter()
-        .filter(|d| d.action == RestoreTableAction::Skip)
-        .map(|d| d.table.as_str())
-        .collect();
-    let kept = |name: &str| !skipped.contains(name);
+    // 逐表模式下只有被选中的对象在恢复范围：未出现在决策里的对象同样不应验证。
+    let per_table = !request.table_decisions.is_empty();
+    let kept = |name: &str| {
+        if per_table {
+            request
+                .table_decisions
+                .iter()
+                .any(|d| d.table == name && d.action != RestoreTableAction::Skip)
+        } else {
+            true
+        }
+    };
     // 执行阶段的清单与预检查一致：内嵌清单优先，回退到备份记录。
     let manifest = effective_manifest(request);
     if let Some(meta) = &manifest {

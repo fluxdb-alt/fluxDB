@@ -25,6 +25,11 @@ enum CreateTableInputKey {
     TableMaxRows(TabId),
     TableMinRows(TabId),
     TableKeyBlockSize(TabId),
+    TableEngineInput(TabId),
+    TableOrderBy(TabId),
+    TablePartitionBy(TabId),
+    TableTtl(TabId),
+    TableSettings(TabId),
     TablePartitionExpression(TabId),
     TablePartitionSql(TabId),
 }

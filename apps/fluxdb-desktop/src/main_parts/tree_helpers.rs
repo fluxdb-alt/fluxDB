@@ -212,6 +212,8 @@ fn tree_icon_path(glyph: &str) -> Option<&'static str> {
         "database" => Some("tree/database.svg"),
         "schema" => Some("tree/schema.svg"),
         "table" | "tables" => Some("tree/table.svg"),
+        // 暂无字典图标，复用表图标；分组/对象名本身已能区分。
+        "dictionary" | "dictionaries" => Some("tree/table.svg"),
         "view" | "views" => Some("tree/view.svg"),
         "collection" => Some("tree/collection.svg"),
         "procedures" => Some("tree/procedure.svg"),
@@ -747,6 +749,7 @@ fn table_tree(
     let path = object.path.clone();
     let menu_path = object.path.clone();
     let is_table = object.path.kind == ObjectKind::Table;
+    let is_dictionary = object.path.kind == ObjectKind::Dictionary;
     let size_label = table_size_label(object, show_size);
     let is_routine = matches!(
         object.path.kind,
@@ -781,7 +784,8 @@ fn table_tree(
         MouseButton::Left,
         cx.listener(move |this, _event: &MouseDownEvent, _, cx| {
             this.close_context_menus(cx);
-            if is_routine {
+            if is_routine || is_dictionary {
+                // 字典没有可编辑的数据页；直接打开对象 DDL。
                 this.open_routine_ddl(path.clone(), cx);
             } else if is_mongo {
                 this.dispatch(
@@ -1168,6 +1172,7 @@ fn object_glyph(kind: ObjectKind) -> &'static str {
     match kind {
         ObjectKind::Table => "table",
         ObjectKind::View => "view",
+        ObjectKind::Dictionary => "dictionary",
         ObjectKind::Procedure => "procedures",
         ObjectKind::Function => "functions",
         ObjectKind::Column => "┃",
@@ -1197,6 +1202,7 @@ fn group_objects<'a>(
         .filter(|object| match group {
             ObjectGroup::Tables => object.path.kind == ObjectKind::Table,
             ObjectGroup::Views => object.path.kind == ObjectKind::View,
+            ObjectGroup::Dictionaries => object.path.kind == ObjectKind::Dictionary,
             ObjectGroup::Procedures => object.path.kind == ObjectKind::Procedure,
             ObjectGroup::Functions => object.path.kind == ObjectKind::Function,
             // Mongo 库里视图也是只读集合，与集合同列；其余连接不会出现该分组。
@@ -1349,6 +1355,7 @@ fn connection_databases(connection: &ConnectionState, include_system: bool) -> V
             }
             ObjectKind::Table
             | ObjectKind::View
+            | ObjectKind::Dictionary
             | ObjectKind::Procedure
             | ObjectKind::Function
             | ObjectKind::Collection
@@ -1389,7 +1396,11 @@ fn connection_databases(connection: &ConnectionState, include_system: bool) -> V
             } else {
                 // 未设置可见库筛选时，默认隐藏系统库；include_system=true（如“显示数据库”弹框
                 // 的候选列表）则保留系统库，交由弹框内“显示系统库”开关控制展示。
-                include_system || !is_system_database(&name)
+                include_system
+                    || !connection
+                        .config
+                        .kind
+                        .is_system_database_name(&name)
             }
         })
         .collect()
@@ -1471,19 +1482,13 @@ fn configured_visible_databases(options: &BTreeMap<String, String>) -> Option<BT
     })
 }
 
-fn is_system_database(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "information_schema" | "mysql" | "performance_schema" | "sys" | "admin" | "local"
-    )
-}
-
 fn connection_has_loaded_children(connection: &ConnectionState, database: &str) -> bool {
     connection.objects.iter().any(|object| {
         matches!(
             object.path.kind,
             ObjectKind::Table
             | ObjectKind::View
+            | ObjectKind::Dictionary
             | ObjectKind::Procedure
             | ObjectKind::Function
             | ObjectKind::Collection
@@ -1602,6 +1607,7 @@ fn database_kind_name(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "DM8",
         DatabaseKind::SqlServer => "SQL Server",
         DatabaseKind::Oracle => "Oracle",
+        DatabaseKind::ClickHouse => "ClickHouse",
     }
 }
 
