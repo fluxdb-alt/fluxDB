@@ -116,6 +116,21 @@ MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖�
 
 ## 最近更新
 
+### v0.1.22
+
+- **ClickHouse 支持**：新增连接器，支持 HTTP / HTTPS、自定义 CA 与双向 TLS、SSH 隧道和只读连接；可浏览库、表、视图与字典，执行查询、表设计、数据编辑（MergeTree 家族）、逻辑备份恢复、CSV / Excel 导入导出，并接入补全、查询计划、AI 页面上下文与受控执行。
+- **字典与备份恢复**：Dictionary 引擎对象单独归类，可查看 DDL 并参与 AI 引用；备份按「字典 → 表 → 视图」排序，恢复先建字典；含外部数据源或凭据的字典跳过导出并提示。
+- **Excel 导入导出**：表数据与查询结果支持 XLSX 导出，数字 / 布尔写原生单元格并避免大整数精度丢失；导入支持 `xlsx` / `xlsm` / `xls`，读取第一个工作表。
+- **SQL 文件关联打开**：双击、拖拽或单实例转发 `.sql` 文件在查询页签打开，三端声明打开方式；超长单行强制软换行，大文件语句切分改为线性缓存。
+- **数据表格编辑增强**：支持拖拽框选、右键批量填充、方向键 / `Shift` 扩展选区、`Esc` 清筛选，以及 `Enter` / 右键 / `Shift+Enter` 编辑入口；新增可由主题驱动的斑马纹。
+- **安装与个性化**：新增 Scoop、Homebrew cask 与 apt 仓库；Windows 便携模式；可配置斑马纹深度、列宽自适应、编辑器行号与 macOS 关闭窗口行为。
+- **修复**：ClickHouse 设计表边界、达梦查询超时 `-6852` 与外键元数据冷启动、ClickHouse / SQLite 补全限定符、Homebrew cask 已弃用的 `postflight`。
+
+[完整更新说明](./release-notes/v0.1.22/zh-CN.md) · [历史版本](https://github.com/fluxdb-alt/fluxDB/releases)
+
+<details>
+<summary>更早的版本</summary>
+
 ### v0.1.21
 
 - **Oracle 11g 支持**：内置驱动补丁补齐 11g 协议、O5LOGON 认证、TTC 与 CLR 处理；11g 分页使用 `ROWNUM`，12.1 / 11g 缺少 `INHERITED` 时推断角色继承。真库用例覆盖 11g、12c、19c 与 23ai。
@@ -125,10 +140,7 @@ MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖�
 - **MCP**：本地 HTTP 端口可配置（默认 47821），`connections_list` 返回 `database_kind` 以便选择 SQL 方言。
 - **修复**：MySQL JSON / SET / GEOMETRY 在查询结果中不再显示为 NULL；SQLite 结构视图显示生成列与表达式；编辑器长行可横向滚动到末尾且 CJK 列宽一致；MySQL 5.7 查看索引不再报 1054，8.0 以下隐藏用户与权限入口。
 
-[完整更新说明](./release-notes/v0.1.21/zh-CN.md) · [历史版本](https://github.com/fluxdb-alt/fluxDB/releases)
-
-<details>
-<summary>更早的版本</summary>
+[完整更新说明](./release-notes/v0.1.21/zh-CN.md)
 
 ### v0.1.20
 
