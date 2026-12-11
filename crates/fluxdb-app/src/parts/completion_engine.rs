@@ -72,10 +72,13 @@ impl<'a> IndexMetadataSource<'a> {
         if self.cancelled() {
             return Vec::new();
         }
-        // MySQL 家族与 ClickHouse 的两段名是 `database.table`：限定符必须覆盖当前库，
-        // 否则 `archive.` 会错查当前库的同名表。
+        // MySQL 家族、ClickHouse 与 SQLite 的限定符是库名（SQLite 为 attached
+        // database），必须覆盖当前库，否则 `archive.` 会错查当前库的同名表。
         let (database, schema) = if self.config.kind.is_mysql_family()
-            || self.config.kind == DatabaseKind::ClickHouse
+            || matches!(
+                self.config.kind,
+                DatabaseKind::ClickHouse | DatabaseKind::Sqlite
+            )
         {
             (schema.or(self.database.as_deref()), None)
         } else {
@@ -116,8 +119,13 @@ impl<'a> IndexMetadataSource<'a> {
     /// MySQL 里 schema 就是 database：`archive.customers` 必须按 archive 库查，
     /// 否则会错查连接默认库里的同名表。其他方言 schema 与 database 分离，保持原样。
     fn completion_database<'b>(&'b self, key: &'b EngineTableKey) -> Option<&'b str> {
-        // ClickHouse 与 MySQL 一样把两段名视为 database.table。
-        if self.config.kind.is_mysql_family() || self.config.kind == DatabaseKind::ClickHouse {
+        // ClickHouse / SQLite 与 MySQL 一样把两段名视为 database.table。
+        if self.config.kind.is_mysql_family()
+            || matches!(
+                self.config.kind,
+                DatabaseKind::ClickHouse | DatabaseKind::Sqlite
+            )
+        {
             // AST 的两段名优先：引擎会先用连接默认库填 `database`，这里必须让
             // 显式写出的 `archive.` 覆盖它。
             key.schema

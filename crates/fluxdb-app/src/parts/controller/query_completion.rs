@@ -2458,15 +2458,22 @@ mod clickhouse_completion_database_tests {
         CompletionTable, ConnectionConfig, ConnectionId, DatabaseKind, Endpoint, ObjectKind,
     };
 
-    fn config() -> ConnectionConfig {
+    fn config(kind: DatabaseKind, id: u64) -> ConnectionConfig {
         ConnectionConfig {
-            id: ConnectionId(21),
-            name: "ch".into(),
-            kind: DatabaseKind::ClickHouse,
-            endpoint: Endpoint::Tcp {
-                host: "127.0.0.1".into(),
-                port: 8123,
-                database: Some("demo_ch".into()),
+            id: ConnectionId(id),
+            name: "demo".into(),
+            kind,
+            endpoint: if kind == DatabaseKind::Sqlite {
+                Endpoint::SqliteFile {
+                    path: PathBuf::from(":memory:"),
+                    read_only: false,
+                }
+            } else {
+                Endpoint::Tcp {
+                    host: "127.0.0.1".into(),
+                    port: 8123,
+                    database: Some("demo_ch".into()),
+                }
             },
             options: std::collections::BTreeMap::new(),
             redis_profile: None,
@@ -2489,49 +2496,55 @@ mod clickhouse_completion_database_tests {
         }
     }
 
-    /// ClickHouse 的 `库.` 限定符必须切换元数据桶，不能继续用当前库。
+    /// `库.` 限定符必须切换元数据桶，不能继续用当前库。
     #[test]
     fn qualified_database_completion_reads_requested_bucket() {
-        let mut controller = AppController::new();
-        let config = config();
-        let connection_id = config.id;
-        let _ = controller.dispatch(AppCommand::ReplaceConnections(vec![config]));
-        if let Ok(mut index) = controller.completion_index.lock() {
-            index.insert_tables(
-                connection_id,
-                Some("demo_ch"),
-                None,
-                vec![table("demo_ch", "users")],
-                DatabaseKind::ClickHouse,
-            );
-            index.insert_tables(
-                connection_id,
-                Some("demo_ch_archive"),
-                None,
-                vec![table("demo_ch_archive", "archived_users")],
-                DatabaseKind::ClickHouse,
-            );
-        }
+        for (kind, id) in [
+            (DatabaseKind::ClickHouse, 21),
+            (DatabaseKind::MySql, 22),
+            (DatabaseKind::Sqlite, 23),
+        ] {
+            let mut controller = AppController::new();
+            let config = config(kind, id);
+            let connection_id = config.id;
+            let _ = controller.dispatch(AppCommand::ReplaceConnections(vec![config]));
+            if let Ok(mut index) = controller.completion_index.lock() {
+                index.insert_tables(
+                    connection_id,
+                    Some("demo_ch"),
+                    None,
+                    vec![table("demo_ch", "users")],
+                    kind,
+                );
+                index.insert_tables(
+                    connection_id,
+                    Some("demo_ch_archive"),
+                    None,
+                    vec![table("demo_ch_archive", "archived_users")],
+                    kind,
+                );
+            }
 
-        let text = "SELECT * FROM demo_ch_archive.";
-        let items = controller
-            .query_completions_for_text(
-                connection_id,
-                Some("demo_ch".into()),
-                None,
-                text.into(),
-                text.len(),
-                true,
-            )
-            .expect("completions")
-            .items;
-        let labels = items
-            .iter()
-            .filter(|item| item.kind == QueryCompletionKind::Table)
-            .map(|item| item.label.as_str())
-            .collect::<Vec<_>>();
-        assert!(labels.contains(&"archived_users"), "{labels:?}");
-        assert!(!labels.contains(&"users"), "{labels:?}");
+            let text = "SELECT * FROM demo_ch_archive.";
+            let items = controller
+                .query_completions_for_text(
+                    connection_id,
+                    Some("demo_ch".into()),
+                    None,
+                    text.into(),
+                    text.len(),
+                    true,
+                )
+                .expect("completions")
+                .items;
+            let labels = items
+                .iter()
+                .filter(|item| item.kind == QueryCompletionKind::Table)
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>();
+            assert!(labels.contains(&"archived_users"), "{kind:?}: {labels:?}");
+            assert!(!labels.contains(&"users"), "{kind:?}: {labels:?}");
+        }
     }
 }
 
