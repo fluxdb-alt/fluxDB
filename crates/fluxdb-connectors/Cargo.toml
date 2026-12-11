@@ -42,5 +42,11 @@ sha2 = "0.10.9"
 roxmltree = "0.21"
 # 导入文件按用户选择解码（UTF-8/GB18030 等）。
 encoding_rs = "0.8"
+# Excel（xlsx/xls/xlsm）导入：纯 Rust，无需 Office/COM。
+calamine = { version = "0.40", features = ["dates"] }
 mongodb = { version = "3.7", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 json5 = "1"
+
+[dev-dependencies]
+# 生成 xlsx 夹具，验证 Excel 导入的单元格类型转换。
+rust_xlsxwriter = "0.105"

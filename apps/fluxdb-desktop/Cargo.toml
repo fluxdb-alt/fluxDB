@@ -55,10 +55,14 @@ tree-sitter-json = "=0.24.8"
 tree-sitter-sequel = "=0.3.11"
 streaming-iterator = "0.1"
 gpui-fps = "=0.7.1"
+# Excel 导出：纯 Rust，constant-memory 模式避免大表整表驻留内存。
+rust_xlsxwriter = { version = "0.105", features = ["constant_memory"] }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.8", features = ["test-support"] }
 tempfile = "3"
+# 读回导出的工作簿，验证表头与单元格类型。
+calamine = "0.40"
 # UI E2E 需要先写入 SQLite 测试表，再驱动真实视图。
 fluxdb-connectors = { path = "../../crates/fluxdb-connectors" }
 

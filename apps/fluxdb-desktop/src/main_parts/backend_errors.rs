@@ -605,7 +605,7 @@ fn localize_backend_error_text(text: &str) -> String {
         "达梦不支持以连接级开关临时禁用外键检查" => {
             "app.backend_error.app_msg_dm_fk_check_unsupported"
         }
-        "导入文件格式必须是 TXT、CSV、JSON 或 XML" => {
+        "导入文件格式必须是 TXT、CSV、JSON、XML 或 Excel" => {
             "app.backend_error.app_msg_import_format_unsupported"
         }
         "表名不能为空" => "app.backend_error.app_msg_table_name_required",

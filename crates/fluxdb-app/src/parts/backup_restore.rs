@@ -315,7 +315,7 @@ impl AppController {
         let format = fluxdb_core::TableImportFormat::from_path(source).ok_or_else(|| {
             Error::new(
                 ErrorKind::Unsupported,
-                "导入文件格式必须是 TXT、CSV、JSON 或 XML",
+                "导入文件格式必须是 TXT、CSV、JSON、XML 或 Excel",
             )
         })?;
         let provider = fluxdb_connectors::table_data_import(config.kind)?;
@@ -347,7 +347,7 @@ impl AppController {
         let format = fluxdb_core::TableImportFormat::from_path(source).ok_or_else(|| {
             Error::new(
                 ErrorKind::Unsupported,
-                "导入文件格式必须是 TXT、CSV、JSON 或 XML",
+                "导入文件格式必须是 TXT、CSV、JSON、XML 或 Excel",
             )
         })?;
         fluxdb_connectors::table_data_import(config.kind)?.preview(

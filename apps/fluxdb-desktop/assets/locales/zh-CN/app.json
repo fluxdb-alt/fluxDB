@@ -2559,7 +2559,7 @@
       "no_file": "尚未选择文件",
       "choose_file": "选择文件",
       "change_file": "点击更换",
-      "file_hint": "支持 TXT · CSV · JSON · XML，点击选择",
+      "file_hint": "支持 TXT · CSV · JSON · XML · Excel，点击选择",
       "choose_first": "请先选择导入文件",
       "no_rows": "文件没有可导入的数据行",
       "encoding": "文件编码",
@@ -4518,9 +4518,9 @@
   "table": {
     "import": {
       "running": "已有导入任务正在运行",
-      "choose_file": "选择 TXT、CSV、JSON 或 XML 文件",
+      "choose_file": "选择 TXT、CSV、JSON、XML 或 Excel 文件",
       "choose_file_failed": "选择导入文件失败",
-      "format_unsupported": "导入文件必须是 TXT、CSV、JSON 或 XML",
+      "format_unsupported": "导入文件必须是 TXT、CSV、JSON、XML 或 Excel",
       "started": "正在导入 %{format} 数据...",
       "succeeded": "已导入 %{rows} 行",
       "no_result": "导入没有返回结果"
@@ -5681,7 +5681,7 @@
     "app_msg_import_xml_no_rows": "XML 导入文件没有 row 节点",
     "app_msg_import_xml_field_name": "field 缺少 name 属性",
     "app_msg_import_xml_field_count": "字段数与首行不一致",
-    "app_msg_import_format_unsupported": "导入文件格式必须是 TXT、CSV、JSON 或 XML",
+    "app_msg_import_format_unsupported": "导入文件格式必须是 TXT、CSV、JSON、XML 或 Excel",
     "app_msg_table_name_required": "表名不能为空",
     "app_msg_table_name_unchanged": "表名没有变化",
     "app_msg_table_name_same_as_original": "新表名不能和原表相同",

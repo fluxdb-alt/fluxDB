@@ -1415,6 +1415,8 @@ fn table_data_import_preview_panel(form: &TableDataImportForm, colors: UiColors)
                             .text_color(colors.muted)
                             .child(if preview.truncated {
                                 tr("app.data.data_import.preview_truncated").to_string()
+                            } else if preview.encoding.is_empty() {
+                                preview.format.clone()
                             } else {
                                 format!("{} · {}", preview.encoding, preview.format)
                             }),
@@ -1441,6 +1443,7 @@ fn table_data_import_options_bar(
         form.format,
         Some(fluxdb_core::TableImportFormat::Txt | fluxdb_core::TableImportFormat::Csv)
     );
+    let excel = form.format == Some(fluxdb_core::TableImportFormat::Excel);
     let row = div()
         .flex_none()
         .px_6()
@@ -1489,14 +1492,16 @@ fn table_data_import_options_bar(
                     table_data_import_target_dropdown(form, cx).into_any_element(),
                     colors,
                 ))
-                .child(table_data_import_field(
-                    tr("app.data.data_import.encoding").as_ref(),
-                    table_data_import_encoding_dropdown(form, cx)
-                        .into_any_element(),
-                    colors,
-                ))
+                // Excel 自带编码，不展示文本编码选项。
+                .when(!excel, |this| {
+                    this.child(table_data_import_field(
+                        tr("app.data.data_import.encoding").as_ref(),
+                        table_data_import_encoding_dropdown(form, cx).into_any_element(),
+                        colors,
+                    ))
+                })
                 .child(div().flex_1())
-                .when(delimited, |this| {
+                .when(delimited || excel, |this| {
                     this.child(table_data_import_option_toggle(
                         "data-import-has-header",
                         tr("app.data.data_import.has_header").to_string(),
