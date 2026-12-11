@@ -116,6 +116,21 @@ After installation, choose "Add connection", select a database type, enter the c
 
 ## Latest changes
 
+### v0.1.22
+
+- **ClickHouse support**: a new connector with HTTP/HTTPS, custom CA and mutual TLS, SSH tunnels and read-only connections. Browse databases, tables, views and dictionaries; run queries, table design, data editing (MergeTree family), logical backup/restore and CSV / Excel import/export, with completion, query plans, AI page context and controlled execution.
+- **Dictionaries and backup/restore**: Dictionary-engine objects get their own tree group with DDL viewing and AI references. Backups order dictionaries → tables → views so restore can create dictionaries first; dictionaries with external sources or credentials are skipped with a notice.
+- **Excel import and export**: table data and query results export to XLSX with native numeric/boolean cells and no loss of large integers; import accepts `xlsx` / `xlsm` / `xls` and reads the first worksheet.
+- **Open `.sql` files with FluxDB**: double-click, drop or forward a `.sql` path through the single-instance handler to open it in a query tab, with associations declared on all three platforms. Extremely long lines soft-wrap, and statement splitting on large files now uses linear offsets and caching.
+- **Data grid editing**: drag selection, context-menu batch fill, arrow-key and `Shift` selection, `Esc` to clear filters, and `Enter` / context-menu / `Shift+Enter` edit entry points, plus theme-driven zebra stripes.
+- **Install and personalization**: Scoop, Homebrew cask and an apt repository; Windows portable mode; configurable zebra depth, content-fitted column widths, editor line numbers and macOS close-window behavior.
+- **Fixes**: ClickHouse table-design edge cases, the Dameng `-6852` query-timeout error and slow foreign-key metadata cold start, ClickHouse / SQLite completion qualifiers, and the deprecated Homebrew cask `postflight`.
+
+[Full release notes](./release-notes/v0.1.22/en.md) · [All releases](https://github.com/fluxdb-alt/fluxDB/releases)
+
+<details>
+<summary>Older releases</summary>
+
 ### v0.1.21
 
 - **Oracle 11g support**: the bundled driver patch adds the 11g protocol, O5LOGON authentication, TTC and CLR handling. 11g pagination uses `ROWNUM`, and role inheritance on 12.1 / 11g is inferred when `INHERITED` is unavailable. Live tests cover 11g, 12c, 19c and 23ai.
@@ -125,10 +140,7 @@ After installation, choose "Add connection", select a database type, enter the c
 - **MCP**: the local HTTP port is configurable (default 47821), and `connections_list` reports `database_kind` for dialect selection.
 - **Fixes**: MySQL JSON / SET / GEOMETRY values no longer appear as NULL in query results; the SQLite structure view shows generated columns and expressions; editor long lines scroll to the end with consistent CJK width; MySQL 5.7 index viewing no longer fails with error 1054 and users/privileges are hidden below 8.0.
 
-[Full release notes](./release-notes/v0.1.21/en.md) · [All releases](https://github.com/fluxdb-alt/fluxDB/releases)
-
-<details>
-<summary>Older releases</summary>
+[Full release notes](./release-notes/v0.1.21/en.md)
 
 ### v0.1.20
 
