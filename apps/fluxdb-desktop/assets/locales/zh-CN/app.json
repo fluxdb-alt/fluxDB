@@ -3008,7 +3008,9 @@
       "array_format": "数组格式无效，请输入如 [1, \"Alice\"]",
       "json_array": "请输入 JSON 数组",
       "submit": "提交失败",
-      "file_picker": "文件选择失败"
+      "file_picker": "文件选择失败",
+      "only_sql_files": "只能打开 .sql 文件",
+      "no_connection_sql_file": "打开 SQL 文件需要先创建并连接一个数据库；请新建连接后重试。"
     },
     "delete": {
       "title": "删除保存的查询",
@@ -3022,7 +3024,8 @@
       "renamed": "查询已重命名",
       "deleted": "查询已删除",
       "sql_copied": "已复制 SQL",
-      "opened_new_tab": "SQL 已打开到新页签；尚未执行"
+      "opened_new_tab": "SQL 已打开到新页签；尚未执行",
+      "sql_association_tip": "也可以在系统中双击 .sql 文件直接打开；若未生效，请在系统设置里将 FluxDB 设为 .sql 的默认应用。"
     },
     "result_fallback": "查询结果 %{index}",
     "parameter_label": "参数 %{index}",

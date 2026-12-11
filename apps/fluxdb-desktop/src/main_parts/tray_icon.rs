@@ -97,17 +97,6 @@ fn handle_tray_menu_events(cx: &mut App) {
     }
 }
 
-fn activate_main_window(cx: &mut App) {
-    cx.activate(true);
-    if let Some(window) = cx
-        .window_stack()
-        .and_then(|windows| windows.into_iter().next())
-        .or_else(|| cx.windows().into_iter().next())
-    {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
-    }
-}
-
 /// 关闭主窗口：按设置选择隐藏到托盘或走统一退出流程。
 ///
 /// 退出走 `request_app_quit`，未保存内容仍会弹出确认；直接 `cx.quit()` 会绕过确认。

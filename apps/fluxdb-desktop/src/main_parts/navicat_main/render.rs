@@ -245,6 +245,10 @@ impl Render for NavicatMain {
             .flex_col()
             .track_focus(&self.focus_handle)
             .key_context("NavicatMain")
+            // 系统拖入的本地文件：只处理 `.sql`，其余类型由 open_sql_file_paths 给出提示。
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.open_sql_file_paths(paths.paths().to_vec(), cx);
+            }))
             .on_action(cx.listener(Self::new_query))
             .on_action(cx.listener(Self::open_new_connection_action))
             .on_action(cx.listener(Self::open_settings_menu_action))
@@ -352,6 +356,25 @@ impl Render for NavicatMain {
             // 文本选择层：零尺寸，挂根节点首位，负责 MongoDB / JSON 展示区的双击、
             // 拖选与复制。必须在内容之前 prepaint（见 gpui-base `TextSelectionLayer`）。
             .child(gpui_kit::base::TextSelectionLayer)
+            // 上游把系统文件拖入转成 MouseMove，却不更新输入模态。键盘操作过之后
+            // 再拖文件进来，`on_drop` 的 hover 判定会因模态仍是键盘而永远失败。
+            // 收到这种 MouseMove 时补发一次鼠标移动事件，把模态切回鼠标。
+            .child(canvas(
+                |_, _, _| (),
+                |_, _, window, _cx| {
+                    window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
+                        if phase != gpui::DispatchPhase::Capture
+                            || !window.last_input_was_keyboard()
+                        {
+                            return;
+                        }
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(event.clone()),
+                            cx,
+                        );
+                    });
+                },
+            ))
             .child(topbar(
                 &state,
                 self.show_connection_browser,

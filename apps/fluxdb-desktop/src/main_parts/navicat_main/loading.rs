@@ -24,9 +24,34 @@ impl NavicatMain {
     }
 
     /// 取当前全部语句列表（带稳定 id）。
-    fn query_statement_runs(&self, key: QueryPaneKey, cx: &Context<Self>) -> Vec<SqlStatementRun> {
+    ///
+    /// 按编辑器缓冲区版本缓存：工具栏每帧都要判断当前语句能否 Explain，
+    /// 不能每帧重新分词整篇 SQL——4MB 文件会直接把 UI 卡死。
+    fn query_statement_runs(
+        &mut self,
+        key: QueryPaneKey,
+        cx: &Context<Self>,
+    ) -> Rc<Vec<SqlStatementRun>> {
+        let version = self
+            .query_editors
+            .get(&key)
+            .map(|editor| editor.read(cx).buffer_version());
+        if let Some(version) = version
+            && let Some((cached_version, runs)) = self.query_statement_runs_cache.get(&key)
+            && *cached_version == version
+        {
+            return runs.clone();
+        }
         let text = self.query_editor_text(key, cx);
-        sql_editor_adapter::build_statement_runs(&text, self.query_editor_database_kind(key.tab_id))
+        let runs = Rc::new(sql_editor_adapter::build_statement_runs(
+            &text,
+            self.query_editor_database_kind(key.tab_id),
+        ));
+        if let Some(version) = version {
+            self.query_statement_runs_cache
+                .insert(key, (version, runs.clone()));
+        }
+        runs
     }
 
     /// 语句执行状态映射：写入某条语句状态（语句被编辑后 id 变化自然衰减）。
@@ -53,44 +78,58 @@ impl NavicatMain {
 
     /// 选中的 SQL 文本（非空选区且 trim 后非空）。
     fn selected_sql_text(&self, key: QueryPaneKey, cx: &Context<Self>) -> Option<String> {
-        let text = self.query_editor_text(key, cx);
         let range = self.query_selection_range(key, cx);
         if range.start >= range.end {
             return None;
         }
-        let selected = text.get(range.clone())?.trim().to_string();
+        let text = self.query_editor_text(key, cx);
+        let selected = text.get(range)?.trim().to_string();
         (!selected.is_empty()).then_some(selected)
     }
 
     /// 选区恰好完整命中某条语句（trim 语义对齐旧实现）时返回该语句。
-    fn selected_complete_statement(&self, key: QueryPaneKey, cx: &Context<Self>) -> Option<SqlStatementRun> {
-        let text = self.query_editor_text(key, cx);
+    fn selected_complete_statement(
+        &mut self,
+        key: QueryPaneKey,
+        cx: &Context<Self>,
+    ) -> Option<SqlStatementRun> {
         let range = self.query_selection_range(key, cx);
+        if range.start >= range.end {
+            return None;
+        }
+        let text = self.query_editor_text(key, cx);
         let selected = trim_range(&text, range)?;
         // 普通 SQL 的语句区间不含结尾分号，但用户全选一整行时通常会把 `;` 一起选进来。
         // 比较前去掉选区的结尾分号，避免“完整语句却按钮不可用”。
         let selected_text = &text[selected.clone()];
-        sql_editor_adapter::build_statement_runs(&text, self.query_editor_database_kind(key.tab_id))
-            .into_iter()
+        self.query_statement_runs(key, cx)
+            .iter()
             .find(|statement| selection_matches_statement(selected_text, &statement.text))
+            .cloned()
     }
 
     /// 光标所在语句。
-    fn current_statement(&self, key: QueryPaneKey, cx: &Context<Self>) -> Option<SqlStatementRun> {
-        let text = self.query_editor_text(key, cx);
+    fn current_statement(
+        &mut self,
+        key: QueryPaneKey,
+        cx: &Context<Self>,
+    ) -> Option<SqlStatementRun> {
         let cursor = self
             .query_editors
             .get(&key)
-            .map(|editor| editor.read(cx).cursor_offset())
-            .unwrap_or(0)
-            .min(text.len());
-        sql_editor_adapter::build_statement_runs(&text, self.query_editor_database_kind(key.tab_id))
-            .into_iter()
+            .map(|editor| {
+                let editor = editor.read(cx);
+                editor.cursor_offset().min(editor.buffer_len())
+            })
+            .unwrap_or(0);
+        self.query_statement_runs(key, cx)
+            .iter()
             .find(|statement| statement.range.start <= cursor && cursor <= statement.range.end)
+            .cloned()
     }
 
     /// 当前选中语句的 EXPLAIN 版本（仅 `EXPLAIN` 前缀方言的 EXPLAIN / SELECT / WITH）。
-    fn selected_explain_sql_text(&self, key: QueryPaneKey, cx: &Context<Self>) -> Option<String> {
+    fn selected_explain_sql_text(&mut self, key: QueryPaneKey, cx: &Context<Self>) -> Option<String> {
         // 与 Run 的取数顺序一致：完整语句选区 → 选区原文 → 光标所在语句。
         // 用户选了什么就解释什么，不会偷偷换成全文或另一条语句。
         let source = self
@@ -597,7 +636,7 @@ impl NavicatMain {
             return;
         }
 
-        let statements = self.query_statement_runs(key, cx);
+        let statements = (*self.query_statement_runs(key, cx)).clone();
 
         let text = self.query_editor_text(key, cx);
         if self.prepare_query_parameter_prompt(

@@ -74,6 +74,10 @@ struct TableShortcutPicker {
 struct NavicatMain {
     ai_chat: AiChatUi,
     query_files: QueryFilesUi,
+    /// 接收第二实例/冷启动转发的 `.sql` 打开请求；持有到窗口生命周期结束。
+    _sql_open_task: Option<Task<()>>,
+    /// 系统关联引导只在本次进程内提示一次，避免每次手动打开都打扰。
+    sql_association_tip_shown: bool,
     focus_handle: FocusHandle,
     controller: AppController,
     storage: FileStorage,
@@ -1147,6 +1151,9 @@ struct NavicatMain {
     query_schema_items: Vec<QueryScopeItem>,
     /// 查询页语句执行状态仓库（按 tab 缓存；与 SqlAdapter 共享，供装饰还原行背景）。
     query_statement_statuses: BTreeMap<QueryPaneKey, sql_editor_adapter::SqlStatusStore>,
+    /// 语句切分结果缓存：键为编辑器缓冲区版本。工具栏每帧都要判断当前语句能否 Explain，
+    /// 不能每帧重新分词整篇 SQL（大文件会卡死 UI）。
+    query_statement_runs_cache: BTreeMap<QueryPaneKey, (u64, Rc<Vec<SqlStatementRun>>)>,
     /// 最近一次从编辑器发起的执行语句快照，与结果摘要同序。
     /// 仅用于失败修复定位，不能用于执行或刷新 SQL。
     query_execution_sources: BTreeMap<QueryPaneKey, Vec<SqlStatementRun>>,

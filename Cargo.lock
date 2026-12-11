@@ -2601,6 +2601,8 @@ name = "fluxdb-desktop"
 version = "0.1.21"
 dependencies = [
  "anyhow",
+ "ashpd",
+ "block2 0.6.2",
  "calamine",
  "chrono",
  "embed-resource",
@@ -2642,6 +2644,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-json",
  "tree-sitter-sequel",
+ "url",
  "windows 0.57.0",
 ]
 

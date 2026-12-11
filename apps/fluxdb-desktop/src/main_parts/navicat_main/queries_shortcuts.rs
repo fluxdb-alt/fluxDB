@@ -161,6 +161,7 @@ impl NavicatMain {
         }
         self.query_editors.remove(&key);
         self.query_statement_statuses.remove(&key);
+        self.query_statement_runs_cache.remove(&key);
         self.query_execution_sources.remove(&key);
         self._query_editor_subscriptions.remove(&key);
         self._query_execute_tasks.remove(&key);

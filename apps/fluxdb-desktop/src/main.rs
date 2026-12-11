@@ -72,14 +72,14 @@ use fluxdb_storage::{
     FileStorage, QueryHistoryRecord, RedisKeySearchHistoryRecord, RedisWorkbenchHistoryRecord,
     Storage, TaskHistoryRecord,
 };
-use futures::FutureExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::prelude::*;
 use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, AssetSource, Bounds, ClipboardItem,
-    Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, Hsla, IntoElement,
-    KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, ListAlignment, ListState, Menu, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PathPromptOptions, Pixels, Point,
-    Render, Role, ScrollHandle, ScrollStrategy, SharedString, Size, Stateful,
+    Context, Div, DragMoveEvent, Empty, Entity, ExternalPaths, FocusHandle, Focusable, Hsla,
+    IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, ListAlignment, ListState, Menu,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PathPromptOptions, Pixels,
+    Point, Render, Role, ScrollHandle, ScrollStrategy, SharedString, Size, Stateful,
     StatefulInteractiveElement, Subscription, Task, TitlebarOptions, Transformation,
     UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
     actions, anchored, canvas, deferred, div, ease_in_out, hsla, img, list, opaque_grey,
@@ -211,6 +211,8 @@ include!("main_parts/tree_helpers.rs");
 include!("main_parts/sidebar_visible_rows.rs");
 include!("main_parts/logging.rs");
 include!("main_parts/single_instance.rs");
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+include!("main_parts/sql_file_picker.rs");
 // Linux 首版不启用系统托盘（tray-icon 在 Linux 会无条件链接 GTK），托盘实现仅限 macOS/Windows。
 #[cfg(not(target_os = "linux"))]
 include!("main_parts/tray_icon.rs");
@@ -262,3 +264,5 @@ include!("main_parts/selectable_styled_text_tests.rs");
 include!("main_parts/terminal_menu_tests.rs");
 #[cfg(test)]
 include!("main_parts/terminal_completion_tests.rs");
+#[cfg(test)]
+include!("main_parts/sql_file_open_tests.rs");

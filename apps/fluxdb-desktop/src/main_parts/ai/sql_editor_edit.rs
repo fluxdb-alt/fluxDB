@@ -110,7 +110,7 @@ impl NavicatMain {
             }
         };
         let key = self.query_pane_key(tab_id);
-        let Some(editor) = self.query_editors.get(&key) else {
+        let Some(editor) = self.query_editors.get(&key).cloned() else {
             return;
         };
         let snapshot = editor.read(cx).buffer.snapshot();
@@ -131,7 +131,7 @@ impl NavicatMain {
                         .get(&key)
                         .map(Vec::as_slice),
                     summary_index,
-                    &current_statements,
+                    current_statements.as_slice(),
                 )
             });
             if let Some(range) = source_range {

@@ -6,10 +6,21 @@ fn main() {
         std::process::exit(1);
     }
 
+    // 文件关联/命令行传入的 `.sql`：主实例自己打开；第二实例转发给主实例后退出。
+    let startup_sql_files = fluxdb_app::sql_file_paths_from_args(std::env::args_os().skip(1));
+    let (sql_open_tx, sql_open_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
+
     // 单实例守卫最先执行（方案 §12.1 方案 A）：避免第二实例与首实例并发写同一
     // SQLite/配置。第二实例明确提示并退出；锁基础设施失败时降级放行（见 single_instance.rs）。
-    if !acquire_single_instance() {
-        notify_second_instance_and_exit();
+    match acquire_single_instance(sql_open_tx.clone(), &startup_sql_files) {
+        SingleInstance::Primary => {
+            if !startup_sql_files.is_empty() {
+                // 开窗/视图就绪前先入队，窗口创建后由监听任务按序打开。
+                let _ = sql_open_tx.unbounded_send(startup_sql_files);
+            }
+        }
+        SingleInstance::Forwarded => std::process::exit(0),
+        SingleInstance::AlreadyRunning => notify_second_instance_and_exit(),
     }
 
     // 应用数据目录解析失败时明确报错退出（AI-01，方案 §4.1/§10.4-4：启动失败必须有证据），
@@ -45,9 +56,23 @@ fn main() {
         &saved_settings.locale,
     );
 
-    gpui_platform::application()
-        .with_assets(Assets { base: assets_base })
-        .run(move |cx: &mut App| {
+    let application = gpui_platform::application().with_assets(Assets { base: assets_base });
+    // macOS 双击关联文件走 application:openURLs:，不经过 argv；在 run 之前注册，
+    // 冷启动的第一批 URL 也不会丢。视图就绪前先入队，之后统一打开。
+    #[cfg(target_os = "macos")]
+    {
+        let sql_open_tx = sql_open_tx.clone();
+        application.on_open_urls(move |urls| {
+            let paths = urls
+                .iter()
+                .filter_map(|url| fluxdb_app::sql_file_path_from_url(url))
+                .collect::<Vec<_>>();
+            if !paths.is_empty() {
+                let _ = sql_open_tx.unbounded_send(paths);
+            }
+        });
+    }
+    application.run(move |cx: &mut App| {
             set_dock_icon();
             // 组件库必须在首次查找组件文案前完成命名空间扩展。
             extend_component_i18n();
@@ -125,6 +150,8 @@ fn main() {
                     // 首帧后异步恢复查询/工作台历史与保存的查询（不阻塞建窗；
                     // saved_queries 经内部 notify 补显，详见 load_persisted_history_in_background）。
                     view.update(cx, |this, cx| {
+                        // 首个 `.sql` 打开请求可能在窗口创建前已入队（冷启动/关联双击）。
+                        this.listen_sql_open_requests(sql_open_rx, cx);
                         this.load_persisted_history_in_background(cx);
                         // 只维护用户明确接入的客户端，不自动接管检测到的配置。
                         this.sync_mcp_clients(cx);
@@ -3401,6 +3428,8 @@ fn navicat_main_new(
         saved_query_rename_input,
         _file_picker_task: None,
         query_files: QueryFilesUi::default(),
+        _sql_open_task: None,
+        sql_association_tip_shown: false,
         _connection_tasks: BTreeMap::new(),
         _tree_refresh_task: None,
         _database_tasks: BTreeMap::new(),
@@ -3630,6 +3659,7 @@ fn navicat_main_new(
         _data_export_object_select_subscriptions: BTreeMap::new(),
         query_editors: BTreeMap::new(),
         query_statement_statuses: BTreeMap::new(),
+        query_statement_runs_cache: BTreeMap::new(),
         query_execution_sources: BTreeMap::new(),
         query_save_targets: BTreeMap::new(),
         // 初始为空，首帧后由 load_persisted_history_in_background 异步填充。
