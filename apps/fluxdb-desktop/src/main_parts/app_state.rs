@@ -983,6 +983,7 @@ enum TableDataExportFormat {
     Sql,
     Txt,
     Csv,
+    Xlsx,
     Json,
     Xml,
 }
@@ -993,6 +994,7 @@ impl TableDataExportFormat {
             Self::Sql => "SQL",
             Self::Txt => "TXT",
             Self::Csv => "CSV",
+            Self::Xlsx => "XLSX",
             Self::Json => "JSON",
             Self::Xml => "XML",
         }
@@ -1003,18 +1005,26 @@ impl TableDataExportFormat {
             Self::Sql => "sql",
             Self::Txt => "txt",
             Self::Csv => "csv",
+            Self::Xlsx => "xlsx",
             Self::Json => "json",
             Self::Xml => "xml",
         }
     }
 
     fn all() -> &'static [Self] {
-        &[Self::Sql, Self::Txt, Self::Csv, Self::Json, Self::Xml]
+        &[
+            Self::Sql,
+            Self::Txt,
+            Self::Csv,
+            Self::Xlsx,
+            Self::Json,
+            Self::Xml,
+        ]
     }
 
     /// 查询结果导出不提供 SQL INSERT：结果 SQL 没有可写入的目标表名。
     fn query_result_all() -> &'static [Self] {
-        &[Self::Txt, Self::Csv, Self::Json, Self::Xml]
+        &[Self::Txt, Self::Csv, Self::Xlsx, Self::Json, Self::Xml]
     }
 }
 

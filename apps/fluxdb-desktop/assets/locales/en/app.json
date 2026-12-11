@@ -2559,7 +2559,7 @@
       "no_file": "No file selected",
       "choose_file": "Choose file",
       "change_file": "Click to change",
-      "file_hint": "TXT, CSV, JSON or XML — click to choose",
+      "file_hint": "TXT, CSV, JSON, XML or Excel — click to choose",
       "choose_first": "Choose an import file first",
       "no_rows": "The file has no importable rows",
       "encoding": "File encoding",
@@ -4518,9 +4518,9 @@
   "table": {
     "import": {
       "running": "A table import is already running",
-      "choose_file": "Choose a TXT, CSV, JSON or XML file",
+      "choose_file": "Choose a TXT, CSV, JSON, XML or Excel file",
       "choose_file_failed": "Could not choose the import file",
-      "format_unsupported": "The import file must be TXT, CSV, JSON or XML",
+      "format_unsupported": "The import file must be TXT, CSV, JSON, XML or Excel",
       "started": "Importing %{format} data...",
       "succeeded": "Imported %{rows} rows",
       "no_result": "The import returned no result"
@@ -5681,7 +5681,7 @@
     "app_msg_import_xml_no_rows": "The XML import file contains no row nodes",
     "app_msg_import_xml_field_name": "An XML field is missing its name attribute",
     "app_msg_import_xml_field_count": "The field count does not match the first row",
-    "app_msg_import_format_unsupported": "The import file must be TXT, CSV, JSON or XML",
+    "app_msg_import_format_unsupported": "The import file must be TXT, CSV, JSON, XML or Excel",
     "app_msg_table_name_required": "Table name cannot be empty",
     "app_msg_table_name_unchanged": "Table name has not changed",
     "app_msg_table_name_same_as_original": "The new table name must differ from the original",
