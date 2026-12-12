@@ -7,6 +7,7 @@
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import sys
@@ -18,11 +19,33 @@ SCOOP_MANIFEST = ROOT / "bucket" / "fluxdb.json"
 CASK = ROOT / "Casks" / "fluxdb.rb"
 
 
-def asset_sha256(tag: str, name: str) -> str:
-    """读取发布资产旁的 .sha256 文件，取第一个字段。"""
-    url = f"https://github.com/{REPO}/releases/download/{tag}/{name}.sha256"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        return response.read().decode("utf-8").split()[0]
+def release_digests(tag: str) -> dict[str, str]:
+    """返回发布资产名到 sha256 摘要的映射。
+
+    发布资产不再附带 .sha256 文件，摘要取自 GitHub Release API 的 digest 字段。
+    """
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{REPO}/releases/tags/{tag}",
+        headers={"Accept": "application/vnd.github+json"},
+    )
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=30) as response:
+        release = json.load(response)
+    return {
+        asset["name"]: asset.get("digest") or "" for asset in release.get("assets", [])
+    }
+
+
+def asset_sha256(digests: dict[str, str], name: str) -> str:
+    digest = digests.get(name, "")
+    if not digest.startswith("sha256:"):
+        raise SystemExit(f"发布资产 {name} 缺少 sha256 摘要")
+    value = digest.removeprefix("sha256:").lower()
+    if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+        raise SystemExit(f"发布资产 {name} 的 sha256 摘要无效")
+    return value
 
 
 def update_scoop(version: str, digest: str) -> None:
@@ -64,13 +87,14 @@ def main() -> int:
     if not version:
         parser.error("tag 不能为空")
 
+    digests = release_digests(args.tag)
     update_scoop(
-        version, asset_sha256(args.tag, f"FluxDB-{version}-windows-x64-setup.exe")
+        version, asset_sha256(digests, f"FluxDB-{version}-windows-x64-setup.exe")
     )
     update_cask(
         version,
-        asset_sha256(args.tag, f"FluxDB-{version}-macos-arm64.dmg"),
-        asset_sha256(args.tag, f"FluxDB-{version}-macos-x64.dmg"),
+        asset_sha256(digests, f"FluxDB-{version}-macos-arm64.dmg"),
+        asset_sha256(digests, f"FluxDB-{version}-macos-x64.dmg"),
     )
     print(f"updated package manifests to {version}")
     return 0

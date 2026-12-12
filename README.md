@@ -108,7 +108,7 @@ echo "deb [trusted=yes] https://fluxdb-alt.github.io/fluxDB stable main" | sudo 
 sudo apt update && sudo apt install fluxdb
 ```
 
-Release packages include `.sha256` checksums. Windows ARM64, Linux ARM64, AppImage, Flatpak and Snap are not currently available.
+SHA-256 digests are shown next to each asset on the release page. Windows ARM64, Linux ARM64, AppImage, Flatpak and Snap are not currently available.
 
 Native backup/restore for MySQL, MariaDB, TiDB, PostgreSQL and MongoDB depends on the local `mysqldump` / `mariadb-dump`, `mysql` / `mariadb`, `pg_dump` / `psql`, `mongodump` / `mongorestore` and `mongosh` clients. The built-in logical SQL backup still works without `mysqldump` / `pg_dump`, and basic queries and editing do not require these tools.
 

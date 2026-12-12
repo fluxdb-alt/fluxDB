@@ -108,7 +108,7 @@ echo "deb [trusted=yes] https://fluxdb-alt.github.io/fluxDB stable main" | sudo 
 sudo apt update && sudo apt install fluxdb
 ```
 
-发布包附带 `.sha256` 校验文件。暂不提供 Windows ARM64、Linux ARM64、AppImage、Flatpak 与 Snap。
+发布页每个资产旁会显示 SHA-256 摘要。暂不提供 Windows ARM64、Linux ARM64、AppImage、Flatpak 与 Snap。
 
 MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖本机的 `mysqldump` / `mariadb-dump`、`mysql` / `mariadb`、`pg_dump` / `psql`、`mongodump` / `mongorestore` 与 `mongosh`。没有 `mysqldump` / `pg_dump` 时内置逻辑 SQL 备份仍可用；基础查询和编辑不依赖这些工具。
 
