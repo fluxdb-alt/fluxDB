@@ -15,7 +15,7 @@
 ## Known limitations
 
 - SQL Server's first release does not yet implement Windows integrated authentication, Azure AD, contained database users, column-level permission editing, user-defined server roles, SQL Browser/named-instance auto-discovery, or database-level physical backup.
-- Object-level logical backup/restore is not a substitute for database-level disaster recovery. See the README's Database support table for the full boundary.
+- Object-level logical backup/restore is not a substitute for database-level disaster recovery. See the [database support matrix](../../docs/database-support.md) for the full boundary.
 
 ## Validation
 
