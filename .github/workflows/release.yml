@@ -75,8 +75,6 @@ jobs:
           DMG="target/macos-package/FluxDB-$VERSION-macos-${{ matrix.arch }}.dmg"
           UPDATER_ARCHIVE="target/macos-package/FluxDB-$VERSION-macos-${{ matrix.arch }}.app.tar.gz"
           hdiutil verify "$DMG"
-          shasum -a 256 "$DMG" > "$DMG.sha256"
-          shasum -a 256 "$UPDATER_ARCHIVE" > "$UPDATER_ARCHIVE.sha256"
           echo "artifact=$DMG" >> "$GITHUB_ENV"
           echo "updater_artifact=$UPDATER_ARCHIVE" >> "$GITHUB_ENV"
 
@@ -95,14 +93,12 @@ jobs:
           & $iscc "/DAppVersion=$version" scripts/windows-installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify and checksum Windows installer
+      - name: Verify Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $setup = @(Get-ChildItem target/windows-package/FluxDB-*-windows-x64-setup.exe)
           if ($setup.Count -ne 1) { throw "Expected exactly one Windows installer" }
-          $hash = Get-FileHash $setup[0].FullName -Algorithm SHA256
-          "$($hash.Hash.ToLower())  $($setup[0].Name)" | Set-Content "$($setup[0].FullName).sha256"
           "artifact=$($setup[0].FullName)" | Add-Content $env:GITHUB_ENV
 
       - name: Build Linux desktop binary
@@ -138,7 +134,7 @@ jobs:
           EOF
           dpkg-deb --build --root-owner-group "$dir" "target/linux-package/${pkg}.deb"
 
-      - name: Verify and checksum Linux .deb
+      - name: Verify Linux .deb
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -155,15 +151,12 @@ jobs:
           test -f target/linux-package/extract/usr/share/fluxdb/assets/app-icon.png
           test -f target/linux-package/extract/usr/share/applications/com.shining3d.fluxdb.desktop
           test -f target/linux-package/extract/usr/share/icons/hicolor/512x512/apps/fluxdb.png
-          sha256sum "$deb" > "$deb.sha256"
           echo "artifact=$deb" >> "$GITHUB_ENV"
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            ${{ env.artifact }}
-            ${{ env.artifact }}.sha256
+          files: ${{ env.artifact }}
           fail_on_unmatched_files: true
 
       - name: Upload macOS updater archive
@@ -175,7 +168,6 @@ jobs:
           set -euo pipefail
           gh release upload "$GITHUB_REF_NAME" \
             "${{ env.updater_artifact }}" \
-            "${{ env.updater_artifact }}.sha256" \
             --clobber
 
   publish-manifest:

@@ -777,7 +777,7 @@ impl TabState {
                 database: panel.database.clone(),
             }),
             TabKind::Settings(_) => None,
-            TabKind::HttpRequest(_) => None,
+            TabKind::HttpRequest(_) | TabKind::WebSocket(_) => None,
             TabKind::AiChat { workspace } => workspace.clone(),
         }
     }
@@ -856,6 +856,8 @@ pub struct HttpResponseState {
     pub reason: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    /// 原始正文前 `body_bytes` 字节（已按上限截断），保存/下载按字节写出。
+    pub body_raw: Vec<u8>,
     /// 原始正文字节数；用于提示正文是否被截断。
     pub body_bytes: usize,
     pub truncated: bool,
@@ -925,6 +927,66 @@ impl Default for HttpRequestState {
     }
 }
 
+/// WebSocket 连接状态。连接句柄不在这里，UI 关闭标签时直接取消后台线程。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WebSocketStatus {
+    #[default]
+    Disconnected,
+    Connecting,
+    Connected,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WebSocketDirection {
+    Sent,
+    Received,
+}
+
+/// 一条已收发的 WebSocket 消息；正文只在内存中，最多保留最近若干条。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebSocketMessage {
+    pub direction: WebSocketDirection,
+    /// 二进制帧以 Base64 文本展示。
+    pub binary: bool,
+    pub text: String,
+    pub at_ms: u64,
+}
+
+/// WebSocket 标签页状态：连接草稿 + 消息流。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebSocketState {
+    /// 保存记录的名称；`None` 表示尚未命名，标签标题回退到 URL。
+    pub name: Option<String>,
+    pub url: String,
+    pub headers: String,
+    pub status: WebSocketStatus,
+    pub messages: Vec<WebSocketMessage>,
+    pub error: Option<UserFacingError>,
+}
+
+impl WebSocketState {
+    pub fn new() -> Self {
+        Self {
+            name: None,
+            url: String::new(),
+            headers: String::new(),
+            status: WebSocketStatus::Disconnected,
+            messages: Vec::new(),
+            error: None,
+        }
+    }
+
+    /// 消息流上限：超出后丢弃最旧一条，避免长连接无限占内存。
+    pub const MAX_MESSAGES: usize = 500;
+}
+
+impl Default for WebSocketState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabKind {
     /// 单例 AI 会话的显示宿主；会话本身仍由 ai_conversation 管理。
@@ -944,6 +1006,8 @@ pub enum TabKind {
     Settings(SettingsTabState),
     /// HTTP / API 请求工作台（全局一级标签，不归属数据库连接）。
     HttpRequest(HttpRequestState),
+    /// WebSocket 长连接工作台（全局一级标签）。
+    WebSocket(WebSocketState),
     /// 数据库备份列表 tab（侧边栏「备份」节点单击打开，按库一个）。
     BackupList(BackupListState),
     /// ER 关系图 tab（侧边栏「ER 图」节点单击打开，按库一个；画布原型）。

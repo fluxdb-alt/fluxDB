@@ -204,7 +204,7 @@ fn aws_sign_with_date(
             http_auth_aws_canonical_query(&query_pairs),
             canonical_headers,
             signed_headers,
-            http_auth_aws_hex(&http_auth_aws_sha256(request.body.as_bytes())),
+            http_auth_aws_hex(&http_auth_aws_sha256(request.body)),
         )
     };
 
@@ -265,7 +265,7 @@ mod http_auth_aws_tests {
             method: "GET",
             url: "https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08",
             headers: "Content-Type: application/x-www-form-urlencoded; charset=utf-8",
-            body: "",
+            body: b"",
         };
         let (url, headers) =
             aws_sign_with_date(&fields, &request, "20150830T123600Z", "20150830").unwrap();
@@ -287,7 +287,7 @@ mod http_auth_aws_tests {
             method: "GET",
             url: "https://example.com/items?x=1",
             headers: "",
-            body: "",
+            body: b"",
         };
         let (url, _) =
             aws_sign_with_date(&fields, &request, "20240101T000000Z", "20240101").unwrap();

@@ -995,23 +995,9 @@ impl NavicatMain {
                     }
                 }
                 if let Ok(response) = result {
-                    let mut post_sources: Vec<String> = Vec::new();
-                    // 内联脚本先执行，脚本库条目按选择顺序跟在后面。
-                    let inline_source = self.http_script_source(*tab_id, true, cx);
-                    if !inline_source.trim().is_empty() {
-                        post_sources.push(inline_source);
-                    }
-                    post_sources.extend(
-                        self.http_script_selections(*tab_id, true)
-                            .iter()
-                            .filter(|selection| selection.enabled)
-                            .filter_map(|selection| {
-                                self.http_scripts
-                                    .iter()
-                                    .find(|script| script.id == selection.script_id)
-                                    .map(|script| script.source.clone())
-                            }),
-                    );
+                    let mut post_sources = self.http_folder_script_sources(*tab_id, true);
+                    // 父级共享脚本先执行，请求自身的脚本按列表顺序跟在后面。
+                    post_sources.extend(self.http_script_sources(*tab_id, true, cx));
                     if !post_sources.is_empty() {
                         let env_vars = match self.http_active_environment.clone() {
                             Some(id) => self.http_env_values_for_send(&id),
@@ -1061,7 +1047,12 @@ impl NavicatMain {
                                         )
                                     },
                                     move |this, result, cx| match result {
-                                        Ok(output) => {
+                                        Ok(mut output) => {
+                                            this.push_http_script_logs(
+                                                tab,
+                                                true,
+                                                std::mem::take(&mut output.logs),
+                                            );
                                             // 只合并脚本新写入的变量，避免把环境变量整表复制进脚本作用域。
                                             let mut written = std::collections::BTreeMap::new();
                                             for (name, value) in &output.variables {
@@ -1090,21 +1081,6 @@ impl NavicatMain {
                                 .detach();
                     }
                 }
-                let source = self
-                    .http_response_test_inputs
-                    .get(tab_id)
-                    .map(|input| input.read(cx).value().to_string())
-                    .unwrap_or_default();
-                let results = match result {
-                    Ok(response) => crate::evaluate_http_tests(
-                        &source,
-                        response.status,
-                        &response.headers,
-                        &response.body,
-                    ),
-                    Err(_) => Vec::new(),
-                };
-                self.http_response_test_results.insert(*tab_id, results);
                 let event = self.controller.dispatch(AppCommand::FinishHttpRequest {
                     tab_id: *tab_id,
                     outcome: result.clone(),
@@ -1163,8 +1139,11 @@ impl NavicatMain {
                     .retain(|(owner, _), _| owner != tab_id);
                 self.http_auth_textareas
                     .retain(|(owner, _), _| owner != tab_id);
+                self.http_auth_value_subscriptions
+                    .retain(|(owner, _), _| owner != tab_id);
                 self.http_auth_scrolls.remove(tab_id);
                 self.http_response_section.remove(tab_id);
+                self.http_code_snippet_kind.remove(tab_id);
                 self.http_header_row_counts.remove(tab_id);
                 self.http_header_key_inputs
                     .retain(|(owner, _), _| owner != tab_id);
@@ -1183,6 +1162,12 @@ impl NavicatMain {
                     .retain(|(owner, _), _| owner != tab_id);
                 self.http_param_enabled
                     .retain(|(owner, _), _| owner != tab_id);
+                self.http_path_param_values
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_path_param_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_path_param_subscriptions
+                    .retain(|(owner, _, _), _| owner != tab_id);
                 self.http_body_kinds.remove(tab_id);
                 self.http_body_languages.remove(tab_id);
                 self.http_body_language_texts.remove(tab_id);
@@ -1193,6 +1178,14 @@ impl NavicatMain {
                     .retain(|(owner, _), _| owner != tab_id);
                 self.http_body_enabled
                     .retain(|(owner, _), _| owner != tab_id);
+                self.http_body_is_file
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_body_content_type_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_body_content_type_subscriptions
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_body_row_subscriptions
+                    .retain(|(owner, _, _), _| owner != tab_id);
                 self.http_body_scrolls.remove(tab_id);
                 self.http_body_search_open.remove(tab_id);
                 self.http_body_search_replace_mode.remove(tab_id);
@@ -1200,15 +1193,17 @@ impl NavicatMain {
                 self.http_body_search_replace_inputs.remove(tab_id);
                 self.http_body_search_subscriptions.remove(tab_id);
                 self.http_body_search_widths.remove(tab_id);
-                self.http_response_test_inputs.remove(tab_id);
-                self.http_response_test_results.remove(tab_id);
                 self.http_pre_script_selections.remove(tab_id);
                 self.http_post_script_selections.remove(tab_id);
+                self.http_pre_script_inputs.remove(tab_id);
+                self.http_post_script_inputs.remove(tab_id);
+                self.http_script_input_subscriptions
+                    .retain(|(owner, _), _| owner != tab_id);
                 self.http_script_row_expanded
                     .retain(|(tab, _, _)| tab != tab_id);
-                self.http_script_section_collapsed
-                    .retain(|(tab, _)| tab != tab_id);
+                self.http_script_active_phase.remove(tab_id);
                 self.http_script_variables.remove(tab_id);
+                self.http_script_logs.remove(tab_id);
                 if self
                     .http_param_bulk_modal
                     .as_ref()
@@ -1230,11 +1225,39 @@ impl NavicatMain {
                 self.http_host_inputs.remove(tab_id);
                 self.http_host_subscriptions.remove(tab_id);
                 self.http_headers_inputs.remove(tab_id);
+                self.http_headers_subscriptions.remove(tab_id);
                 self.http_body_inputs.remove(tab_id);
                 self.http_body_validation_subscriptions.remove(tab_id);
                 self.http_send_tasks.remove(tab_id);
+                self.http_response_preview.remove(tab_id);
+                self.websocket_url_inputs.remove(tab_id);
+                self.websocket_headers_inputs.remove(tab_id);
+                self.websocket_message_inputs.remove(tab_id);
+                self.websocket_url_subscriptions.remove(tab_id);
+                self.websocket_headers_subscriptions.remove(tab_id);
+                if let Some(session) = self.websocket_sessions.remove(tab_id) {
+                    let _ = session.commands.send(fluxdb_app::WebSocketCommand::Close);
+                    session
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some(cancel) = self.http_stream_cancel.remove(tab_id) {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 self.http_cancelled_requests.remove(tab_id);
+                if let Some(cancel) = self.http_oauth2_cancel.remove(tab_id) {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.http_oauth2_tasks.remove(tab_id);
+                self.http_oauth2_status.remove(tab_id);
+                self.http_transport_timeout_inputs.remove(tab_id);
+                self.http_transport_timeout_subscriptions.remove(tab_id);
+                self.http_transport_text_inputs
+                    .retain(|(owner, _), _| owner != tab_id);
+                self.http_transport_text_subscriptions
+                    .retain(|(owner, _), _| owner != tab_id);
                 self.http_tab_saved_id.remove(tab_id);
+                self.websocket_tab_saved_id.remove(tab_id);
                 self.http_tab_history_id.remove(tab_id);
                 if self.http_title_edit == Some(*tab_id) {
                     self.http_title_edit = None;
@@ -1248,6 +1271,7 @@ impl NavicatMain {
                     );
                 }
                 self.http_pending_history.remove(tab_id);
+                self.http_last_sent_requests.remove(tab_id);
                 self.mongo_workbench_inputs.remove(tab_id);
                 self.mongo_workbench_completion.remove(tab_id);
                 self._mongo_workbench_input_subscriptions.remove(tab_id);

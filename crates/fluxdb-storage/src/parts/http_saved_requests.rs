@@ -128,6 +128,7 @@ mod tests {
         SavedHttpRequest {
             id: id.into(),
             name: "Login".into(),
+            kind: String::new(),
             method: "POST".into(),
             url: "https://example.test/login".into(),
             host_override: None,
@@ -136,6 +137,7 @@ mod tests {
             body_kind: "raw".into(),
             body_language: "json".into(),
             body_fields: Vec::new(),
+            path_params: Vec::new(),
             environment_id: Some("env-a".into()),
             collection: "Auth".into(),
             folder_id: Some("folder-auth".into()),

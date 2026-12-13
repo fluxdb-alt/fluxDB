@@ -243,6 +243,19 @@ fn content(
                     tab.id, request, this, window, colors, cx,
                 ))
         }
+        Some(tab) if matches!(tab.kind, TabKind::WebSocket(_)) => {
+            let TabKind::WebSocket(websocket) = &tab.kind else {
+                unreachable!();
+            };
+            div()
+                .size_full()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(websocket_request_content(
+                    tab.id, websocket, this, window, colors, cx,
+                ))
+        }
         Some(tab) if matches!(tab.kind, TabKind::Settings(_)) => settings_content(
             state,
             &this.update_ui,
@@ -300,6 +313,10 @@ fn content(
             this.http_env_sidebar,
             this.http_global_param_tab,
             &this.http_global_param_rows,
+            this.http_network_inputs(),
+            &this.http_cookies,
+            &this.http_cookie_filter_input,
+            this.http_cookies_clear_armed,
             window,
             cx,
         ),

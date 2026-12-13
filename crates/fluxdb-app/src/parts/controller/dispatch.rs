@@ -182,6 +182,13 @@ impl AppController {
             | AppCommand::BeginHttpRequest { .. }
             | AppCommand::SendHttpRequest { .. }
             | AppCommand::FinishHttpRequest { .. }
+            | AppCommand::UpdateHttpResponseStream { .. }
+            | AppCommand::OpenWebSocket
+            | AppCommand::UpdateWebSocketDraft { .. }
+            | AppCommand::SetWebSocketName { .. }
+            | AppCommand::SetWebSocketStatus { .. }
+            | AppCommand::AppendWebSocketMessage { .. }
+            | AppCommand::ClearWebSocketMessages { .. }
             | AppCommand::OpenQueryEditorInDatabase { .. }
             | AppCommand::OpenRedisWorkbench { .. }
             | AppCommand::OpenRedisCli { .. }

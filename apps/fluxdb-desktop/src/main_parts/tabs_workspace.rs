@@ -1,3 +1,30 @@
+/// 标签自身没有名称时，用绑定记录的名称兜底显示。
+/// 切换标签时状态可能先于名称同步，避免已保存接口退化成「API 请求」。
+fn http_tab_saved_names(app: &NavicatMain, state: &AppState) -> BTreeMap<TabId, String> {
+    state
+        .tabs
+        .iter()
+        .filter_map(|tab| {
+            let TabKind::HttpRequest(request) = &tab.kind else {
+                return None;
+            };
+            if request
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+            {
+                return None;
+            }
+            let saved_id = app.http_tab_saved_id.get(&tab.id)?;
+            let saved = app
+                .http_saved_requests
+                .iter()
+                .find(|request| &request.id == saved_id)?;
+            Some((tab.id, saved.name.clone()))
+        })
+        .collect()
+}
+
 fn tabs(
     compact: bool,
     state: &AppState,
@@ -9,6 +36,7 @@ fn tabs(
     let groups =
         order_first_level_tab_groups(first_level_tab_groups(state), &app.workspace_tab_order);
     let active_scope = active_first_level_scope(state);
+    let http_saved_names = http_tab_saved_names(app, state);
     let show_first_level = !groups.is_empty();
     let show_second_level = show_first_level && first_level_has_second_row(active_scope.as_ref());
     let height = if !show_first_level {
@@ -24,7 +52,7 @@ fn tabs(
     let show_http_env = state.settings.http_enabled
         && state
             .active_tab()
-            .is_some_and(|tab| matches!(tab.kind, TabKind::HttpRequest(_)));
+            .is_some_and(|tab| matches!(tab.kind, TabKind::HttpRequest(_) | TabKind::WebSocket(_)));
     let first_level_width = available_width - if show_http_env { 182. } else { 0. };
 
     let root = div()
@@ -58,6 +86,7 @@ fn tabs(
                 &app.pinned_tabs,
                 app.hovered_tab,
                 &app.http_pending_folders,
+                &http_saved_names,
                 colors,
                 cx,
             ));
@@ -83,6 +112,7 @@ fn tabs(
         for tab in tabs {
             row = row.child(tab_view_with_context(
                 tab,
+                None,
                 state.active_tab == Some(tab.id),
                 compact,
                 true,
@@ -786,7 +816,7 @@ fn tab_first_level_scope(tab: &TabState) -> Option<FirstLevelScope> {
             Some(FirstLevelScope::RedisConnection(pubsub.connection_id))
         }
         // API 请求不依赖连接/库；必须有自己的作用域，否则会落进当前数据库的二级行。
-        TabKind::HttpRequest(_) => Some(FirstLevelScope::Http),
+        TabKind::HttpRequest(_) | TabKind::WebSocket(_) => Some(FirstLevelScope::Http),
         TabKind::Settings(_) => Some(FirstLevelScope::Settings),
         // AI 是全局一级标签，不继承数据库工作区；业务页面由 context_tab 单独记录。
         TabKind::AiChat { .. } => Some(FirstLevelScope::AiChat),
@@ -924,7 +954,7 @@ fn first_level_tab_row(
     let show_http_env = state.settings.http_enabled
         && state
             .active_tab()
-            .is_some_and(|tab| matches!(tab.kind, TabKind::HttpRequest(_)));
+            .is_some_and(|tab| matches!(tab.kind, TabKind::HttpRequest(_) | TabKind::WebSocket(_)));
     let mut tab_strip = div()
         .id("first-level-tab-scroll-row")
         .h_full()
@@ -995,6 +1025,7 @@ fn table_tab_row(
     pinned_tabs: &BTreeSet<TabId>,
     hovered_tab: Option<TabId>,
     draft_tabs: &BTreeMap<TabId, Option<String>>,
+    http_saved_names: &BTreeMap<TabId, String>,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -1026,6 +1057,7 @@ fn table_tab_row(
     for tab in order_tab_refs(scoped_tabs, tab_order, pinned_tabs) {
         tab_strip = tab_strip.child(tab_view_with_context(
             tab,
+            http_saved_names.get(&tab.id).map(String::as_str),
             state.active_tab == Some(tab.id),
             compact,
             false,

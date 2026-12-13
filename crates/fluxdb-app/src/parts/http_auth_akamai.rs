@@ -73,7 +73,7 @@ fn http_auth_akamai_authorization_at(
     let method = request.method.to_ascii_uppercase();
     let content_hash = match method.as_str() {
         "POST" | "PUT" | "PATCH" => {
-            http_auth_b64(&http_auth_akamai_sha256(request.body.as_bytes()))
+            http_auth_b64(&http_auth_akamai_sha256(request.body))
         }
         _ => String::new(),
     };
@@ -111,7 +111,7 @@ mod http_auth_akamai_tests {
             method: "GET",
             url: "https://example.com/api/v1?x=1",
             headers: "",
-            body: "",
+            body: b"",
         };
         let timestamp = "20240101T000000+0000";
         let nonce = "abc123";
@@ -146,7 +146,7 @@ mod http_auth_akamai_tests {
             method: "POST",
             url: "https://example.com/api",
             headers: "",
-            body: "{}",
+            body: b"{}",
         };
         let header =
             http_auth_akamai_authorization_at(&fields, &request, "20240101T000000+0000", "n")

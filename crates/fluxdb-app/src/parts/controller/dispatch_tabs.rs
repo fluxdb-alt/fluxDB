@@ -154,6 +154,72 @@ impl AppController {
             AppCommand::OpenSettings => self.open_settings(),
             AppCommand::OpenAiChatTab => self.open_ai_chat_tab(),
             AppCommand::OpenHttpRequest => self.open_http_request(),
+            AppCommand::OpenWebSocket => self.open_websocket(),
+            AppCommand::UpdateWebSocketDraft {
+                tab_id,
+                url,
+                headers,
+            } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::WebSocket(state) = &mut tab.kind
+                {
+                    state.url = url;
+                    state.headers = headers;
+                    tab.dirty = true;
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "WebSocket 标签页不存在"))
+                }
+            }
+            AppCommand::SetWebSocketName { tab_id, name } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::WebSocket(state) = &mut tab.kind
+                {
+                    state.name = name;
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "WebSocket 标签页不存在"))
+                }
+            }
+            AppCommand::SetWebSocketStatus {
+                tab_id,
+                status,
+                error,
+            } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::WebSocket(state) = &mut tab.kind
+                {
+                    state.status = status;
+                    state.error = error;
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "WebSocket 标签页不存在"))
+                }
+            }
+            AppCommand::AppendWebSocketMessage { tab_id, message } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::WebSocket(state) = &mut tab.kind
+                {
+                    state.messages.push(message);
+                    if state.messages.len() > WebSocketState::MAX_MESSAGES {
+                        let excess = state.messages.len() - WebSocketState::MAX_MESSAGES;
+                        state.messages.drain(..excess);
+                    }
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "WebSocket 标签页不存在"))
+                }
+            }
+            AppCommand::ClearWebSocketMessages { tab_id } => {
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::WebSocket(state) = &mut tab.kind
+                {
+                    state.messages.clear();
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "WebSocket 标签页不存在"))
+                }
+            }
             AppCommand::RestoreWorkspace { snapshot } => self.restore_workspace(snapshot),
             AppCommand::UpdateHttpRequest {
                 tab_id,
@@ -216,6 +282,9 @@ impl AppController {
                     && let TabKind::HttpRequest(request) = &mut tab.kind
                 {
                     request.sending = true;
+                    // 新请求开始即丢弃上一次响应；否则本次失败会误把旧响应当成
+                    // “已收到响应头后中断”，在失败面板里展示过期内容。
+                    request.response = None;
                     request.error = None;
                     AppEvent::TabActivated(tab_id)
                 } else {
@@ -247,6 +316,18 @@ impl AppController {
                 );
                 AppEvent::HttpRequestFinished { tab_id, result }
             }
+            AppCommand::UpdateHttpResponseStream { tab_id, response } => {
+                // 流式响应只更新正文快照；发送状态与历史记录在 Finished 时统一收尾。
+                if let Some(tab) = self.find_tab_mut(tab_id)
+                    && let TabKind::HttpRequest(request) = &mut tab.kind
+                {
+                    request.response = Some(response);
+                    request.error = None;
+                    AppEvent::TabActivated(tab_id)
+                } else {
+                    self.fail(Error::new(ErrorKind::Internal, "HTTP 请求标签页不存在"))
+                }
+            }
             AppCommand::FinishHttpRequest { tab_id, outcome } => {
                 if let Some(tab) = self.find_tab_mut(tab_id)
                     && let TabKind::HttpRequest(request) = &mut tab.kind
@@ -256,7 +337,6 @@ impl AppController {
                         Ok(response) => {
                             request.response = Some(response);
                             request.error = None;
-                            tab.dirty = false;
                         }
                         Err(error) => {
                             request.error = Some(error);

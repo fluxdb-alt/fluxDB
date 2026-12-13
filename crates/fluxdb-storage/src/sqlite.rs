@@ -81,9 +81,11 @@ pub fn create_schema(conn: &Connection) -> Result<i64> {
         .map_err(sqlite_error)?;
     crate::connection_secrets::ensure_schema(conn)?;
     crate::http_folders::ensure_schema(conn)?;
+    crate::http_folder_settings::ensure_schema(conn)?;
     crate::http_saved_requests::ensure_schema(conn)?;
     crate::http_scripts::ensure_schema(conn)?;
     crate::http_history::ensure_schema(conn)?;
+    crate::http_examples::ensure_schema(conn)?;
     crate::http_cookies::ensure_schema(conn)?;
     crate::http_global_params::ensure_schema(conn)?;
     crate::workspace_store::ensure_schema(conn)?;

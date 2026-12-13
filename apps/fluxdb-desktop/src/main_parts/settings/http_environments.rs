@@ -6,6 +6,8 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HttpEnvSidebarSection {
     GlobalParams,
+    Network,
+    Cookies,
     Environments,
 }
 
@@ -51,6 +53,8 @@ fn http_env_sidebar_item(
     );
     let selector = match target {
         HttpEnvSidebarSection::GlobalParams => "http-env-sidebar:global-params",
+        HttpEnvSidebarSection::Network => "http-env-sidebar:network",
+        HttpEnvSidebarSection::Cookies => "http-env-sidebar:cookies",
         HttpEnvSidebarSection::Environments => "http-env-sidebar:environments",
     };
     div()
@@ -98,6 +102,10 @@ fn http_env_sidebar_item(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
                 this.http_env_sidebar = target;
+                // 离开 Cookies 分区即取消清空确认，避免稍后误触直接清空。
+                if target != HttpEnvSidebarSection::Cookies {
+                    this.http_cookies_clear_armed = false;
+                }
                 cx.stop_propagation();
                 cx.notify();
             }),
@@ -113,8 +121,11 @@ fn settings_http_environments_panel(
     sidebar_section: HttpEnvSidebarSection,
     param_tab: HttpGlobalParamKind,
     param_rows: &[HttpGlobalParamRow],
+    network_inputs: HttpNetworkInputs,
+    cookies: &[fluxdb_core::HttpCookie],
+    cookie_filter_input: &Entity<InputState>,
+    cookies_clear_armed: bool,
     colors: UiColors,
-    _window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let selected = selected.filter(|id| draft.http_environments.iter().any(|env| &env.id == id));
@@ -242,6 +253,22 @@ fn settings_http_environments_panel(
                     sidebar_section == HttpEnvSidebarSection::GlobalParams,
                     colors,
                     cx,
+                ))
+                .child(http_env_sidebar_item(
+                    HttpEnvSidebarSection::Network,
+                    "N",
+                    tr("app.http.env.network"),
+                    sidebar_section == HttpEnvSidebarSection::Network,
+                    colors,
+                    cx,
+                ))
+                .child(http_env_sidebar_item(
+                    HttpEnvSidebarSection::Cookies,
+                    "C",
+                    tr("app.http.cookies"),
+                    sidebar_section == HttpEnvSidebarSection::Cookies,
+                    colors,
+                    cx,
                 )),
         )
         .child(
@@ -293,6 +320,16 @@ fn settings_http_environments_panel(
         HttpEnvSidebarSection::GlobalParams => {
             http_global_params_form(param_tab, param_rows, colors, cx)
         }
+        HttpEnvSidebarSection::Network => {
+            http_network_settings_form(&draft.http_network, &network_inputs, colors, cx)
+        }
+        HttpEnvSidebarSection::Cookies => http_cookies_settings_form(
+            cookies,
+            cookie_filter_input,
+            cookies_clear_armed,
+            colors,
+            cx,
+        ),
         HttpEnvSidebarSection::Environments => {
             match selected.as_ref().and_then(|id| {
                 draft
@@ -320,6 +357,468 @@ fn settings_http_environments_panel(
         .min_h(px(520.))
         .child(sidebar)
         .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(editor))
+}
+
+fn http_network_setting_row(
+    label: SharedString,
+    help: SharedString,
+    control: impl IntoElement,
+    colors: UiColors,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_6()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(ui_text_size(13.))
+                        .text_color(colors.text)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .text_color(colors.muted)
+                        .child(help),
+                ),
+        )
+        .child(div().flex_none().child(control))
+}
+
+/// 全局网络配置：所有勾选「使用全局网络配置」的请求共用。
+fn http_network_settings_form(
+    settings: &fluxdb_core::HttpTransportSettings,
+    inputs: &HttpNetworkInputs,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let switch = |id: &'static str, checked: bool| {
+        Switch::new(SharedString::from(id))
+            .small()
+            .checked(checked)
+            .color(colors.success)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .px_6()
+        .pt_4()
+        .pb_4()
+        .gap_4()
+        .child(
+            div()
+                .text_size(ui_text_size(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(tr("app.http.env.network")),
+        )
+        .child(
+            div()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(tr("app.http.env.network_help")),
+        )
+        .child(http_network_setting_row(
+            tr("app.http.settings_timeout"),
+            tr("app.http.settings_timeout_help"),
+            Input::new(&inputs.timeout).small().w(px(120.)),
+            colors,
+        ))
+        .child(http_network_setting_row(
+            tr("app.http.settings_proxy"),
+            tr("app.http.settings_proxy_help"),
+            Input::new(&inputs.proxy).small().w(px(320.)),
+            colors,
+        ))
+        .child(http_network_setting_row(
+            tr("app.http.settings_client_cert"),
+            tr("app.http.settings_client_cert_help"),
+            Input::new(&inputs.cert).small().w(px(320.)),
+            colors,
+        ))
+        .child(http_network_setting_row(
+            tr("app.http.settings_client_key"),
+            tr("app.http.settings_client_key_help"),
+            Input::new(&inputs.key).small().w(px(320.)),
+            colors,
+        ))
+        .child(http_network_setting_row(
+            tr("app.http.settings_follow_redirects"),
+            tr("app.http.settings_follow_redirects_help"),
+            switch("global-network-follow-redirects", settings.follow_redirects).on_click(
+                cx.listener(|this, checked, _, cx| {
+                    this.settings_editor_draft.http_network.follow_redirects = *checked;
+                    this.sync_settings_tab_dirty();
+                    cx.notify();
+                }),
+            ),
+            colors,
+        ))
+        .child(http_network_setting_row(
+            tr("app.http.settings_verify_tls"),
+            tr("app.http.settings_verify_tls_help"),
+            switch("global-network-verify-tls", settings.verify_tls).on_click(cx.listener(
+                |this, checked, _, cx| {
+                    this.settings_editor_draft.http_network.verify_tls = *checked;
+                    this.sync_settings_tab_dirty();
+                    cx.notify();
+                },
+            )),
+            colors,
+        ))
+        .child(http_network_setting_row(
+            tr("app.http.settings_cookie_jar"),
+            tr("app.http.settings_cookie_jar_help"),
+            switch("global-network-cookie-jar", settings.use_cookie_jar).on_click(
+                cx.listener(|this, checked, _, cx| {
+                    this.settings_editor_draft.http_network.use_cookie_jar = *checked;
+                    this.sync_settings_tab_dirty();
+                    cx.notify();
+                }),
+            ),
+            colors,
+        ))
+}
+
+/// Cookie jar 管理：全局共享，对所有启用 Cookie jar 的请求生效。
+fn http_cookies_settings_form(
+    cookies: &[fluxdb_core::HttpCookie],
+    filter_input: &Entity<InputState>,
+    clear_armed: bool,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let filter = filter_input.read(cx).value().trim().to_ascii_lowercase();
+    let visible: Vec<&fluxdb_core::HttpCookie> = cookies
+        .iter()
+        .filter(|cookie| {
+            filter.is_empty()
+                || cookie.domain.to_ascii_lowercase().contains(&filter)
+                || cookie.name.to_ascii_lowercase().contains(&filter)
+        })
+        .collect();
+    let count_label = tr("app.http.cookie_count")
+        .replace("%{count}", &cookies.len().to_string());
+    let visible_is_empty = visible.is_empty();
+    let expiry = |cookie: &fluxdb_core::HttpCookie| -> String {
+        if cookie.expires_at_ms == 0 {
+            return tr("app.http.cookie_session").to_string();
+        }
+        i64::try_from(cookie.expires_at_ms)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|dt| {
+                dt.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+    let header_cell = |label: SharedString, width: f32| {
+        div()
+            .when(width > 0., |this| this.w(px(width)).flex_none())
+            .when(width <= 0., |this| this.flex_1().min_w(px(0.)))
+            .h_full()
+            .px_3()
+            .flex()
+            .items_center()
+            .border_r_1()
+            .border_color(colors.border_soft)
+            .child(label)
+    };
+
+    let mut rows = div().flex().flex_col();
+    for cookie in visible.iter().copied() {
+        let cookie_id = cookie.id.clone();
+        let edit_cookie = cookie.clone();
+        let delete_id = cookie.id.clone();
+        let cell = |content: Div, width: f32| {
+            content
+                .when(width > 0., |this| this.w(px(width)).flex_none())
+                .when(width <= 0., |this| this.flex_1().min_w(px(0.)))
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .border_r_1()
+                .border_color(colors.border_soft)
+        };
+        rows = rows.child(
+            div()
+                .id(SharedString::from(format!("http-cookie-row-{cookie_id}")))
+                .debug_selector({
+                    let selector = format!("http-cookie-row:{cookie_id}");
+                    move || selector.clone()
+                })
+                .h(px(36.))
+                .flex()
+                .items_center()
+                .border_t_1()
+                .border_color(colors.border_soft)
+                .bg(colors.input_bg)
+                .hover(move |style| style.bg(colors.hover))
+                .child(cell(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(ui_text_size(12.))
+                        .child(cookie.domain.clone()),
+                    160.,
+                ))
+                .child(cell(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(ui_text_size(12.))
+                        .text_color(colors.muted)
+                        .child(cookie.path.clone()),
+                    70.,
+                ))
+                .child(cell(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(ui_text_size(12.))
+                        .child(cookie.name.clone()),
+                    110.,
+                ))
+                .child(cell(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(ui_text_size(12.))
+                        .text_color(colors.muted)
+                        // 值可能含会话凭据，默认只显示掩码；编辑弹框内才展开。
+                        .child("••••••"),
+                    0.,
+                ))
+                .child(cell(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(ui_text_size(11.5))
+                        .text_color(colors.muted)
+                        .child(expiry(cookie)),
+                    120.,
+                ))
+                .child(cell(
+                    div().when(cookie.secure, |this| {
+                        this.child(app_icon(AppIcon::Check, 13., colors.success))
+                    }),
+                    56.,
+                ))
+                .child(
+                    div()
+                        .w(px(64.))
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let selector = format!("http-cookie-edit:{cookie_id}");
+                                    move || selector.clone()
+                                })
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .rounded(colors.radius)
+                                .hover(move |style| style.bg(colors.hover))
+                                .child(app_icon(AppIcon::Edit, 13., colors.muted))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.http_cookie_edit_open(
+                                            Some(edit_cookie.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let selector = format!("http-cookie-delete:{delete_id}");
+                                    move || selector.clone()
+                                })
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .rounded(colors.radius)
+                                .hover(move |style| style.bg(colors.hover))
+                                .child(app_icon(AppIcon::Trash, 13., colors.muted))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.delete_http_cookie(&delete_id, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        ),
+                ),
+        );
+    }
+
+    let table = div()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.))
+        .min_h(px(200.))
+        .rounded(colors.radius)
+        .border_1()
+        .border_color(colors.border)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .bg(colors.panel_alt)
+                .border_b_1()
+                .border_color(colors.border_soft)
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(header_cell(tr("app.http.cookie_domain"), 160.))
+                .child(header_cell(tr("app.http.cookie_path"), 70.))
+                .child(header_cell(tr("app.http.cookie_name"), 110.))
+                .child(header_cell(tr("app.http.cookie_value"), 0.))
+                .child(header_cell(tr("app.http.cookie_expires"), 120.))
+                .child(header_cell(tr("app.http.cookie_secure"), 56.))
+                .child(header_cell(tr("app.http.cookie_actions"), 64.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scrollbar()
+                .flex()
+                .flex_col()
+                .child(rows)
+                .when(visible_is_empty, |this| {
+                    this.child(
+                        div()
+                            .p_4()
+                            .text_size(ui_text_size(12.))
+                            .text_color(colors.muted)
+                            .child(if cookies.is_empty() {
+                                tr("app.http.cookies_jar_empty")
+                            } else {
+                                tr("app.http.cookie_no_match")
+                            }),
+                    )
+                }),
+        );
+
+    div()
+        .debug_selector(|| "http-cookies-settings".into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .px_6()
+        .pt_4()
+        .pb_4()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(ui_text_size(13.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(tr("app.http.cookies")),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .text_color(colors.muted)
+                        .child(count_label),
+                ),
+        )
+        .child(
+            div()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(tr("app.http.cookie_jar_help")),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .debug_selector(|| "http-cookies-filter".into())
+                        .w(px(260.))
+                        .child(Input::new(filter_input).small()),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("http-cookie-add")
+                        .debug_selector(|| "http-cookie-add".into())
+                        .label(tr("app.http.cookie_add"))
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.http_cookie_edit_open(None, window, cx);
+                            cx.stop_propagation();
+                        })),
+                )
+                .when(!cookies.is_empty(), |this| {
+                    this.child(
+                        Button::new("http-cookie-clear")
+                            .debug_selector(|| {
+                                if clear_armed {
+                                    "http-cookie-clear-confirm".to_string()
+                                } else {
+                                    "http-cookie-clear".to_string()
+                                }
+                            })
+                            .label(if clear_armed {
+                                tr("app.http.cookie_clear_confirm")
+                            } else {
+                                tr("app.http.cookie_clear")
+                            })
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.arm_or_clear_http_cookies(cx);
+                                cx.stop_propagation();
+                            })),
+                    )
+                }),
+        )
+        .child(table)
 }
 
 fn http_env_editor_form(
@@ -1077,8 +1576,35 @@ impl NavicatMain {
         self.http_globals_dirty = false;
     }
 
+    fn http_network_inputs(&self) -> HttpNetworkInputs {
+        HttpNetworkInputs {
+            timeout: self.http_network_timeout_input.clone(),
+            proxy: self.http_network_proxy_input.clone(),
+            cert: self.http_network_cert_input.clone(),
+            key: self.http_network_key_input.clone(),
+        }
+    }
+
+    /// 用当前草稿回填全局网络输入框；取消编辑或外部设置变更后保持同步。
+    fn http_network_load_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let network = self.settings_editor_draft.http_network.clone();
+        self.http_network_timeout_input.update(cx, |input, cx| {
+            input.set_value((network.timeout_ms / 1000).to_string(), window, cx)
+        });
+        self.http_network_proxy_input.update(cx, |input, cx| {
+            input.set_value(network.proxy_url.clone(), window, cx)
+        });
+        self.http_network_cert_input.update(cx, |input, cx| {
+            input.set_value(network.client_cert_path.clone(), window, cx)
+        });
+        self.http_network_key_input.update(cx, |input, cx| {
+            input.set_value(network.client_key_path.clone(), window, cx)
+        });
+    }
+
     /// 进入「API 环境」分区：未选环境时选第一个。
     fn http_env_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.http_network_load_inputs(window, cx);
         self.http_globals_ensure_loaded(window, cx);
         let selected = self
             .http_env_selected
@@ -1432,11 +1958,13 @@ impl NavicatMain {
     /// 环境定义以已保存设置为准，避免把设置页里其它分区的未保存草稿一起覆盖；
     /// 其它分区草稿保持原样。
     fn http_env_manager_open_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_editor_draft.http_environments =
-            self.controller.state().settings.http_environments.clone();
+        let saved = self.controller.state().settings.clone();
+        self.settings_editor_draft.http_environments = saved.http_environments.clone();
+        self.settings_editor_draft.http_network = saved.http_network;
         self.http_env_selected = None;
         self.http_env_sidebar = HttpEnvSidebarSection::Environments;
         self.http_globals_loaded = false;
+        self.http_cookies_clear_armed = false;
         self.http_env_manager_open = true;
         self.http_env_enter(window, cx);
         cx.notify();
@@ -1445,8 +1973,9 @@ impl NavicatMain {
     /// 取消：丢弃本次环境编辑，恢复到已保存设置。
     fn http_env_manager_cancel(&mut self, cx: &mut Context<Self>) {
         self.http_env_manager_open = false;
-        self.settings_editor_draft.http_environments =
-            self.controller.state().settings.http_environments.clone();
+        let saved = self.controller.state().settings.clone();
+        self.settings_editor_draft.http_environments = saved.http_environments.clone();
+        self.settings_editor_draft.http_network = saved.http_network;
         self.http_env_selected = None;
         self.http_globals_loaded = false;
         self.http_globals_dirty = false;
@@ -1468,12 +1997,13 @@ impl NavicatMain {
     fn http_env_manager_modal(
         &mut self,
         colors: UiColors,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let saved = self.controller.state().settings.clone();
         let dirty = self.http_globals_dirty
-            || saved.http_environments != self.settings_editor_draft.http_environments;
+            || saved.http_environments != self.settings_editor_draft.http_environments
+            || saved.http_network != self.settings_editor_draft.http_network;
         let selected = self.http_env_selected.clone();
         let inputs = (
             self.http_env_name_input.clone(),
@@ -1493,8 +2023,11 @@ impl NavicatMain {
             self.http_env_sidebar,
             self.http_global_param_tab,
             &self.http_global_param_rows,
+            self.http_network_inputs(),
+            &self.http_cookies,
+            &self.http_cookie_filter_input,
+            self.http_cookies_clear_armed,
             colors,
-            window,
             cx,
         );
         div()

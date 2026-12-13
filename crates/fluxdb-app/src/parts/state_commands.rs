@@ -665,6 +665,34 @@ pub enum AppCommand {
     OpenAiChatTab,
     /// 打开（或复用）HTTP / API 请求工作台标签页。
     OpenHttpRequest,
+    /// 打开一个 WebSocket 工作台标签页（不自动连接）。
+    OpenWebSocket,
+    /// 更新 WebSocket 标签页的地址与请求头草稿。
+    UpdateWebSocketDraft {
+        tab_id: TabId,
+        url: String,
+        headers: String,
+    },
+    /// 设置 WebSocket 标签页的保存名称；`None` 表示恢复为未命名。
+    SetWebSocketName {
+        tab_id: TabId,
+        name: Option<String>,
+    },
+    /// 更新连接状态与错误；状态由 UI 的连接线程回报。
+    SetWebSocketStatus {
+        tab_id: TabId,
+        status: crate::WebSocketStatus,
+        error: Option<UserFacingError>,
+    },
+    /// 追加一条已收发的消息；超过上限丢弃最旧一条。
+    AppendWebSocketMessage {
+        tab_id: TabId,
+        message: crate::WebSocketMessage,
+    },
+    /// 清空当前标签页的消息流。
+    ClearWebSocketMessages {
+        tab_id: TabId,
+    },
     /// 启动时恢复上次退出前的标签与草稿。
     RestoreWorkspace {
         snapshot: fluxdb_core::WorkspaceSnapshot,
@@ -702,7 +730,8 @@ pub enum AppCommand {
         method: crate::HttpMethod,
         url: String,
         headers: String,
-        body: String,
+        /// 已序列化的请求体字节：multipart 文件段必须按原始字节发送。
+        body: Vec<u8>,
         /// 产品版本标识，由 UI 层提供，用于默认 User-Agent。
         user_agent: String,
         /// 被用户取消勾选的自动请求头名称（大小写不敏感）。
@@ -711,6 +740,11 @@ pub enum AppCommand {
         auth: Option<crate::HttpAuthConfig>,
         /// 本次请求的传输设置。
         transport: fluxdb_core::HttpTransportSettings,
+    },
+    /// 流式响应（SSE）到达时增量写回标签页，`sending` 保持 true 直到 Finish。
+    UpdateHttpResponseStream {
+        tab_id: TabId,
+        response: crate::HttpResponseState,
     },
     /// 把后台请求结果写回标签页状态。
     FinishHttpRequest {

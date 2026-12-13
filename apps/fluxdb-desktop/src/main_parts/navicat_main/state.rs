@@ -71,6 +71,14 @@ struct TableShortcutPicker {
     focus_handle: FocusHandle,
 }
 
+/// 脚本控制台的一行日志；`post` 区分响应后脚本，前端/后置同表按执行顺序展示。
+#[derive(Clone)]
+struct HttpScriptLogEntry {
+    post: bool,
+    level: String,
+    message: String,
+}
+
 struct NavicatMain {
     ai_chat: AiChatUi,
     query_files: QueryFilesUi,
@@ -1154,17 +1162,34 @@ struct NavicatMain {
     /// 多行鉴权字段（JWT payload、私钥等）。
     http_auth_textareas:
         BTreeMap<(TabId, HttpAuthField), Entity<gpui_component::input::TextareaState>>,
+    /// 鉴权字段变化订阅，用于标记未保存。
+    http_auth_value_subscriptions: BTreeMap<(TabId, HttpAuthField), Subscription>,
     /// 鉴权表单滚动位置。
     http_auth_scrolls: BTreeMap<TabId, gpui::ScrollHandle>,
+    /// OAuth 2.0 授权码流程：等待浏览器回调的后台任务与取消标记。
+    http_oauth2_tasks: BTreeMap<TabId, Task<()>>,
+    http_oauth2_cancel:
+        BTreeMap<TabId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// 授权流程的界面状态文案；不含 token。
+    http_oauth2_status: BTreeMap<TabId, String>,
     /// HTTP 响应区当前选中的分区（Body / Headers）。
     http_response_section: BTreeMap<TabId, HttpResponseSection>,
+    /// 「代码」分区当前选中的片段类型。
+    http_code_snippet_kind: BTreeMap<TabId, HttpCodeSnippetKind>,
     /// 响应体显示格式；缺省为自动识别。
     http_response_body_formats: BTreeMap<TabId, HttpResponseBodyFormat>,
+
+    /// 哪些标签页在响应体上打开了预览（图片 / Markdown）；默认看源码。
+    http_response_preview: BTreeSet<TabId>,
     /// 响应体只读代码编辑器；按 JSON/XML/HTML 等格式做语法高亮。
     http_response_body_inputs: BTreeMap<TabId, Entity<EditorState>>,
     /// 响应体编辑器已同步的（正文哈希, 实际格式, 用户选择）；避免每帧重设值与重新探测。
     http_response_body_sync:
         BTreeMap<TabId, (u64, HttpResponseBodyFormat, Option<HttpResponseBodyFormat>)>,
+    /// 「代码」分区只读编辑器；支持选中复制与 ⌘A 全选。
+    http_code_inputs: BTreeMap<TabId, Entity<EditorState>>,
+    /// 代码编辑器已同步的（片段类型, 代码哈希）；避免每帧重设值。
+    http_code_input_sync: BTreeMap<TabId, (HttpCodeSnippetKind, u64)>,
     /// 本次响应的 Set-Cookie 展示行。
     http_response_cookie_rows: BTreeMap<TabId, Vec<HttpResponseCookieRow>>,
     /// 响应体查找框是否展开。
@@ -1177,21 +1202,26 @@ struct NavicatMain {
     http_transport_timeout_inputs: BTreeMap<TabId, Entity<InputState>>,
     /// 超时输入框订阅保活。
     http_transport_timeout_subscriptions: BTreeMap<TabId, Subscription>,
-    /// 响应测试断言文本与最近一次运行结果（只保存断言行和布尔值）。
-    http_response_test_inputs: BTreeMap<TabId, Entity<gpui_component::input::TextareaState>>,
-    http_response_test_results: BTreeMap<TabId, Vec<(String, bool)>>,
+    /// 代理地址 / 客户端证书 / 私钥路径输入框。
+    http_transport_text_inputs: BTreeMap<(TabId, HttpTransportText), Entity<InputState>>,
+    /// 上述输入框的变更订阅保活。
+    http_transport_text_subscriptions: BTreeMap<(TabId, HttpTransportText), Subscription>,
     /// 请求选中的脚本库条目：发送前 / 响应后，按列表顺序执行。
     http_pre_script_selections: BTreeMap<TabId, Vec<fluxdb_core::HttpScriptSelection>>,
     http_post_script_selections: BTreeMap<TabId, Vec<fluxdb_core::HttpScriptSelection>>,
     /// 请求内联脚本编辑器：发送前 / 响应后；先于选中的脚本库条目执行。
     http_pre_script_inputs: BTreeMap<TabId, Entity<gpui_component::input::EditorState>>,
     http_post_script_inputs: BTreeMap<TabId, Entity<gpui_component::input::EditorState>>,
+    /// 内联脚本编辑器变化订阅，用于标记未保存。
+    http_script_input_subscriptions: BTreeMap<(TabId, bool), Subscription>,
     /// 脚本行展开状态（键含标签、前置/后置、脚本 id）；默认折叠。
     http_script_row_expanded: BTreeSet<(TabId, bool, String)>,
-    /// 前置/后置整段折叠状态；默认展开。
-    http_script_section_collapsed: BTreeSet<(TabId, bool)>,
+    /// 脚本分区当前显示前置还是后置；默认前置。
+    http_script_active_phase: BTreeMap<TabId, bool>,
     /// 响应脚本写入的变量；仅当前标签会话有效，不落盘。
     http_script_variables: BTreeMap<TabId, std::collections::BTreeMap<String, String>>,
+    /// 脚本控制台日志（前置 + 后置）；仅当前标签会话有效，不落盘。
+    http_script_logs: BTreeMap<TabId, Vec<HttpScriptLogEntry>>,
     /// 请求头表格滚动位置；滚动条覆盖层需要跨帧保留的句柄。
     http_header_scrolls: BTreeMap<TabId, gpui::ScrollHandle>,
     /// 请求头 Key/Value 表格：每个标签页的行数、行输入实体与变更订阅。
@@ -1211,6 +1241,12 @@ struct NavicatMain {
     http_param_enabled: BTreeMap<(TabId, usize), bool>,
     /// 参数名 / 值输入框聚焦切换时触发重绘（高亮显示 ↔ 原生输入框）。
     http_param_input_subscriptions: BTreeMap<(TabId, usize, bool), Subscription>,
+    /// URL 路径变量值：键为 URL 里的 `:name`，键名由地址自动推导。
+    http_path_param_values: BTreeMap<(TabId, String), fluxdb_core::HttpPathParam>,
+    /// 路径变量表格的值 / 说明输入框与变更订阅。
+    http_path_param_inputs:
+        BTreeMap<(TabId, String), (Entity<InputState>, Entity<InputState>)>,
+    http_path_param_subscriptions: BTreeMap<(TabId, String, bool), Subscription>,
     /// 输入 `{{` 后的变量补全状态；同时只开一个。
     http_var_completion: Option<HttpVarCompletion>,
     /// HTTP 请求工作台：URL 单行输入（拆分模式下只存接口路径）。
@@ -1221,6 +1257,8 @@ struct NavicatMain {
     http_host_subscriptions: BTreeMap<TabId, Subscription>,
     /// HTTP 请求工作台：请求头多行文本（每行 `Name: Value`）。
     http_headers_inputs: BTreeMap<TabId, Entity<gpui_component::input::TextareaState>>,
+    /// 请求头文本变化订阅：只用于标记未保存，不参与渲染。
+    http_headers_subscriptions: BTreeMap<TabId, Subscription>,
     /// HTTP 请求工作台：请求体多行文本。
     http_body_inputs: BTreeMap<TabId, Entity<gpui_component::input::EditorState>>,
     /// 请求体编辑器的 Change 订阅，用于实时刷新 JSON 校验诊断。
@@ -1235,6 +1273,13 @@ struct NavicatMain {
     http_body_name_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
     http_body_value_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
     http_body_enabled: BTreeMap<(TabId, usize), bool>,
+    /// 表单行输入变化订阅，用于标记未保存。
+    http_body_row_subscriptions: BTreeMap<(TabId, usize, bool), Subscription>,
+    /// form-data 行是否为文件字段；`value` 输入框里保存本地路径。
+    http_body_is_file: BTreeMap<(TabId, usize), bool>,
+    /// form-data 文件行的 `Content-Type`，空串使用 application/octet-stream。
+    http_body_content_type_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    http_body_content_type_subscriptions: BTreeMap<(TabId, usize), Subscription>,
     /// 表单行表格滚动位置。
     http_body_scrolls: BTreeMap<TabId, gpui::ScrollHandle>,
     /// 请求体编辑器右上角的查找/替换浮层：是否显示、是否显示替换行。
@@ -1252,6 +1297,17 @@ struct NavicatMain {
     http_request_panel_resize_start: Option<HttpRequestPanelResizeStart>,
     /// 每个标签页的在途发送任务；新请求替换旧任务（同一标签页不并发）。
     http_send_tasks: BTreeMap<TabId, Task<()>>,
+
+    /// 流式响应（SSE）取消标记；关闭标签或点「停止」时置位，后台读取线程尽快退出。
+    http_stream_cancel: BTreeMap<TabId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// WebSocket 标签页的地址 / 请求头 / 发送框输入。
+    websocket_url_inputs: BTreeMap<TabId, Entity<InputState>>,
+    websocket_headers_inputs: BTreeMap<TabId, Entity<gpui_component::input::TextareaState>>,
+    websocket_message_inputs: BTreeMap<TabId, Entity<InputState>>,
+    websocket_url_subscriptions: BTreeMap<TabId, Subscription>,
+    websocket_headers_subscriptions: BTreeMap<TabId, Subscription>,
+    /// 在途连接：命令通道、取消标记与事件泵；关闭标签或断开时移除。
+    websocket_sessions: BTreeMap<TabId, WebSocketUiSession>,
     /// 已取消的标签：迟到的 HttpRequestFinished 直接丢弃，不写历史或响应。
     http_cancelled_requests: BTreeSet<TabId>,
     /// 环境编辑器当前选中的环境 id。
@@ -1268,16 +1324,31 @@ struct NavicatMain {
     http_scripts: Vec<fluxdb_core::SavedHttpScript>,
     /// 「脚本库」弹框是否打开。
     http_script_library_open: bool,
-    /// 脚本库弹框当前选中的脚本 id；`None` = 新建未保存。
+    /// 脚本库弹框当前选中的脚本 id；`None` 且 `http_script_library_new` 为真时是新建态。
     http_script_library_selected: Option<String>,
-    /// 脚本库删除二次确认：第一次点击只是进入确认态。
-    http_script_library_delete_armed: Option<String>,
+    /// 是否处于「新建脚本」态；与「没有选中任何脚本」区分，后者展示空态。
+    http_script_library_new: bool,
+    /// 删除确认弹框当前要删除的脚本 id。
+    http_script_library_delete_confirm: Option<String>,
+    /// 脚本库搜索框。
+    http_script_library_search_input: Entity<InputState>,
     /// 脚本库名称输入。
     http_script_name_input: Entity<InputState>,
     /// 脚本库源码编辑器。
     http_script_source_input: Entity<EditorState>,
+    _http_script_library_search_subscription: Subscription,
+    _http_script_name_subscription: Subscription,
+    _http_script_source_subscription: Subscription,
     /// API 侧边栏文件夹（SQLite 明文名称与顺序）。
     http_folders: Vec<fluxdb_core::HttpFolder>,
+    /// 文件夹级共享配置，按 folder id 索引；子请求默认继承。
+    http_folder_settings: BTreeMap<String, fluxdb_core::HttpFolderSettings>,
+    http_folder_settings_modal: Option<HttpFolderSettingsDraft>,
+    /// 接口文档导出弹框；打开时按当前集合生成可勾选树。
+    http_export_modal: Option<HttpExportDraft>,
+    _http_export_search_subscription: Option<Subscription>,
+    /// 接口文档导入弹框；选择文件后按内容自动识别格式。
+    http_import_modal: Option<HttpImportDraft>,
     /// 折叠的文件夹 id 与「集合」根折叠状态；只存在内存。
     http_folder_collapsed: BTreeSet<String>,
     http_collections_open: bool,
@@ -1295,6 +1366,8 @@ struct NavicatMain {
     _http_sidebar_filter_subscription: Subscription,
     /// 请求标签 → 已保存请求 id；保存后再次保存走覆盖而不是新建。
     http_tab_saved_id: BTreeMap<TabId, String>,
+    /// WebSocket 标签 → 已保存请求 id；与 HTTP 分开，打开时按保存记录恢复地址与请求头。
+    websocket_tab_saved_id: BTreeMap<TabId, String>,
     /// 请求标签 → 历史记录 id；重复点同一条历史时复用标签。
     http_tab_history_id: BTreeMap<TabId, String>,
     /// 正在内联重命名的请求/文件夹；`None` 表示没有行处于编辑态。
@@ -1316,16 +1389,37 @@ struct NavicatMain {
     http_pending_folders: BTreeMap<TabId, Option<String>>,
     /// 请求历史（启动时从加密 SQLite 加载，按时间倒序）。
     http_history: Vec<fluxdb_core::HttpHistoryRecord>,
-    /// 二次确认清空历史：第一次点击只是进入确认态。
-    http_history_clear_armed: bool,
+    /// 清空历史确认弹框是否打开。
+    http_history_clear_confirm: bool,
+    /// 已保存的响应示例（按时间倒序）；只在内存中展示，落库为密文。
+    http_examples: Vec<fluxdb_core::SavedHttpExample>,
+    /// 已点过一次删除的用例 id：需要再点一次确认，避免误删。
+    http_example_delete_armed: Option<String>,
+    /// 保存用例弹框；名称输入为临时实体，关闭即丢弃。
+    http_case_dialog: Option<HttpCaseDialog>,
     /// Cookie jar；值可能含凭据，不进日志、快照或 AI 上下文。
     http_cookies: Vec<fluxdb_core::HttpCookie>,
+    /// 设置页 Cookie 搜索框。
+    http_cookie_filter_input: Entity<InputState>,
+    _http_cookie_filter_subscription: Subscription,
+    /// 清空 Cookie jar 的二次确认态。
+    http_cookies_clear_armed: bool,
+    /// 新增/编辑 Cookie 的弹框；值为敏感信息，不派生 Debug。
+    http_cookie_modal: Option<HttpCookieDraft>,
     /// 已发出但尚未收到结果的请求；用于把响应写回对应历史记录。
     http_pending_history: BTreeMap<TabId, fluxdb_core::HttpHistoryRecord>,
+    /// 最近一次实际发出的请求；请求失败时「请求头」分区仍能展示真实值。
+    http_last_sent_requests: BTreeMap<TabId, HttpSentRequest>,
     /// 环境名称输入（设置页与环境编辑器共用，切换环境时回填）。
     http_env_name_input: Entity<InputState>,
     /// 环境前置 URL / Host。
     http_env_base_input: Entity<InputState>,
+    /// 全局网络配置输入框（超时 / 代理 / 客户端证书 / 私钥）。
+    http_network_timeout_input: Entity<InputState>,
+    http_network_proxy_input: Entity<InputState>,
+    http_network_cert_input: Entity<InputState>,
+    http_network_key_input: Entity<InputState>,
+    _http_network_input_subscriptions: Vec<Subscription>,
     /// 环境变量表格行：env_id -> 行；编辑实时写进设置草稿。
     http_env_rows: BTreeMap<String, Vec<HttpEnvVarRow>>,
     /// 表格行输入框订阅；与行同生命周期，切换/重建环境时整体替换。

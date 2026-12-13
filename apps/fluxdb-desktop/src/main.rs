@@ -65,7 +65,7 @@ use fluxdb_core::{
     SavedQuery, ScrollbarMode, ServerActivity, ServerLockWait, ServerMaintenanceAction,
     ServerMetric, ServerSession, Settings, SidebarOrderEntry, SortDirection, SortSpec,
     SqlDialect as _, SqlServerPrincipalKind, TableShortcutGroup, TableShortcutTarget,
-    Theme as AppTheme, TriggerInfo, UserResourceLimits, WorkbenchHistoryItem,
+    Theme as AppTheme, TriggerInfo, UserFacingError, UserResourceLimits, WorkbenchHistoryItem,
     WorkbenchHistoryScope, WorkbenchHistoryStore, data_table_page_size_max,
     database_user_admin_provider, database_user_admin_supported_for_version,
     role_memberships_from_grants, sql_dialect, sqlite_attached_database_path,
@@ -95,7 +95,7 @@ use gpui_component::{
     ThemeRegistry, ThemeSet, VirtualListScrollHandle, WindowExt,
     alert::{Alert, AlertVariant},
     box_shadow,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _, DropdownButton},
     checkbox::Checkbox,
     color_picker::{ColorPicker, ColorPickerState},
     dialog::Dialog,
@@ -187,7 +187,9 @@ include!("main_parts/redis_server_panel.rs");
 include!("main_parts/mongo_server_panel.rs");
 include!("main_parts/content_views.rs");
 include!("main_parts/http_scripts.rs");
+include!("main_parts/http_code_snippet.rs");
 include!("main_parts/http_request_view.rs");
+include!("main_parts/websocket_request_view.rs");
 include!("main_parts/query_plan_view.rs");
 include!("main_parts/mongo_collection.rs");
 include!("main_parts/mongo_query_completion.rs");

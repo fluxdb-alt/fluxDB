@@ -160,6 +160,17 @@ impl AppController {
         AppEvent::TabOpened(tab_id)
     }
 
+    fn open_websocket(&mut self) -> AppEvent {
+        let tab_id = self.next_tab_id();
+        self.push_tab(TabState {
+            id: tab_id,
+            title: "WebSocket".to_string(),
+            kind: TabKind::WebSocket(WebSocketState::new()),
+            dirty: false,
+        });
+        AppEvent::TabOpened(tab_id)
+    }
+
     fn open_ai_chat_tab(&mut self) -> AppEvent {
         if let Some(tab) = self.state.tabs.iter().find(|tab| matches!(tab.kind, TabKind::AiChat { .. })) {
             self.state.active_tab = Some(tab.id);
@@ -529,6 +540,7 @@ impl AppController {
                 WorkspaceTab::Http {
                     title,
                     name,
+                    saved_request_id: _,
                     method,
                     url,
                     host_override,

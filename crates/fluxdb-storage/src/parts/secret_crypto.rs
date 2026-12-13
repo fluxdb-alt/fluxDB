@@ -88,6 +88,16 @@ pub(crate) fn http_saved_request_aad(request_id: &str) -> Vec<u8> {
     aad
 }
 
+pub(crate) fn http_folder_settings_aad(folder_id: &str) -> Vec<u8> {
+    let mut aad = Vec::new();
+    aad.extend_from_slice(b"fluxdb-http-folder-settings\0v1\0");
+    aad.extend_from_slice(folder_id.len().to_string().as_bytes());
+    aad.push(b':');
+    aad.extend_from_slice(folder_id.as_bytes());
+    aad.push(0);
+    aad
+}
+
 /// 脚本库记录的 AAD：绑定脚本 id。
 pub(crate) fn http_script_aad(script_id: &str) -> Vec<u8> {
     let mut aad = Vec::new();
@@ -111,6 +121,16 @@ pub(crate) fn http_history_aad(history_id: &str) -> Vec<u8> {
 }
 
 /// 工作区恢复快照的 AAD：单条记录，无外部键。
+pub(crate) fn http_example_aad(example_id: &str) -> Vec<u8> {
+    let mut aad = Vec::new();
+    aad.extend_from_slice(b"fluxdb-http-example\0v1\0");
+    aad.extend_from_slice(example_id.len().to_string().as_bytes());
+    aad.push(b':');
+    aad.extend_from_slice(example_id.as_bytes());
+    aad.push(0);
+    aad
+}
+
 pub(crate) fn workspace_snapshot_aad() -> Vec<u8> {
     b"fluxdb-workspace-snapshot\0v1\0".to_vec()
 }

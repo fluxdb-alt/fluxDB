@@ -803,7 +803,7 @@ impl NavicatMain {
                 _ => None,
             }
         }) {
-            let (url, headers, body, _) =
+            let (url, headers, body) =
                 self.http_request_inputs(tab_id, &request, window, cx);
             self.save_http_request(tab_id, &url, &headers, &body, window, cx);
             return;
@@ -1091,6 +1091,11 @@ impl NavicatMain {
     }
 
     fn cancel_dialog(&mut self, _: &CancelDialog, window: &mut Window, cx: &mut Context<Self>) {
+        if self.http_history_clear_confirm {
+            self.http_history_clear_confirm = false;
+            cx.notify();
+            return;
+        }
         // 表快捷组：录制中先退出录制，再按一次才关闭弹窗。
         if let Some(dialog) = self.table_shortcut_dialog.as_mut() {
             if dialog.capturing {

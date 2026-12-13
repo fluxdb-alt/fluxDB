@@ -43,6 +43,9 @@ pub enum WorkspaceTab {
     Http {
         title: String,
         name: Option<String>,
+        /// 已保存接口 id；恢复后侧边栏点击才能复用这个标签，而不是再开一个。
+        #[serde(default)]
+        saved_request_id: Option<String>,
         method: String,
         url: String,
         host_override: Option<String>,

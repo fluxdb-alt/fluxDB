@@ -41,6 +41,7 @@ fn workspace_snapshot_round_trips_and_keeps_drafts_encrypted() {
             WorkspaceTab::Http {
                 title: "API 请求".into(),
                 name: None,
+                saved_request_id: None,
                 method: "POST".into(),
                 url: "https://example.com/login".into(),
                 host_override: None,

@@ -4,67 +4,18 @@
 // 点击「发送」时从控件读当前值，先同步置 loading，再在后台线程执行真实请求；
 // 响应通过 AppEvent 回到主线程写进标签页状态。
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct HttpRedactedExport {
-    kind: String,
-    version: u8,
-    #[serde(default)]
-    exported_at: String,
-    #[serde(default)]
-    folders: Vec<HttpRedactedFolder>,
-    requests: Vec<HttpRedactedRequest>,
-    #[serde(default)]
-    scopes: Vec<HttpRedactedScope>,
-}
-
-/// 只导出文件夹路径与顺序，不携带请求内容。
-#[derive(serde::Serialize, serde::Deserialize)]
-struct HttpRedactedFolder {
-    path: Vec<String>,
-    #[serde(default)]
-    order: i64,
-}
-
-/// 环境 / 作用域只保留名称，任何值都不导出。
-#[derive(serde::Serialize, serde::Deserialize)]
-struct HttpRedactedScope {
-    id: String,
-    names: Vec<String>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct HttpRedactedRequest {
-    name: String,
-    method: String,
-    url: String,
-    /// 自定义 Host；导出保留（普通配置，不含凭据）。
-    #[serde(default)]
-    host_override: Option<String>,
-    /// 所属文件夹路径；空数组表示集合最外层。
-    #[serde(default)]
-    folder: Vec<String>,
-    #[serde(default)]
-    order: i64,
-    /// 旧版导出只有集合路径字符串，保留兼容读取。
-    #[serde(default)]
-    collection: String,
-    /// 只保留请求头名称；值一律替换为 `<redacted>`。
-    headers: Vec<String>,
-    body_redacted: bool,
-}
-
-const HTTP_EXPORT_KIND: &str = "fluxdb-http-redacted";
-
 /// API 请求的 User-Agent；与「自动生成的请求头」展示保持一致。
 pub(crate) const HTTP_USER_AGENT: &str = concat!("FluxDB/", env!("CARGO_PKG_VERSION"));
 
 /// 发送前的模板替换结果：URL、请求头、正文，以及本次使用的变量表。
+/// 路径变量缺失时返回缺失名单，调用方提示后不发送。
 type ResolvedHttpSend = (
     String,
     String,
     String,
     std::collections::BTreeMap<String, String>,
 );
+type ResolvedHttpSendResult = Result<ResolvedHttpSend, Vec<String>>;
 
 /// 请求编辑区当前显示的分区。只控制 UI 切换，不影响发送内容。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,6 +31,13 @@ enum HttpRequestSection {
 }
 
 /// 请求体类型。`Raw` 为缺省，保持旧请求「输入什么就发什么」的行为。
+/// 文件选择的目标：表单行或整个二进制正文。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HttpFileTarget {
+    BodyField(usize),
+    BinaryBody,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum HttpBodyKind {
     None,
@@ -87,6 +45,8 @@ enum HttpBodyKind {
     Raw,
     Urlencoded,
     FormData,
+    /// 整个文件作为请求体，`body` 保存本地路径。
+    Binary,
 }
 
 impl HttpBodyKind {
@@ -96,6 +56,7 @@ impl HttpBodyKind {
             Self::Raw => "raw",
             Self::Urlencoded => "urlencoded",
             Self::FormData => "form_data",
+            Self::Binary => "binary",
         }
     }
 
@@ -105,6 +66,7 @@ impl HttpBodyKind {
             "none" => Self::None,
             "urlencoded" => Self::Urlencoded,
             "form_data" => Self::FormData,
+            "binary" => Self::Binary,
             _ => Self::Raw,
         }
     }
@@ -182,6 +144,9 @@ impl HttpRawLanguage {
     }
 }
 
+/// 单个上传文件的上限：避免一次请求把整机内存打满；超出时给出明确错误。
+const HTTP_UPLOAD_FILE_LIMIT: u64 = 64 * 1024 * 1024;
+
 /// 按请求体类型生成真正上线的正文与 Content-Type。
 ///
 /// `fields` 是启用且名字非空的表单行；raw 直接用编辑器文本。
@@ -210,22 +175,26 @@ fn http_body_payload(
                 (!body.is_empty()).then(|| "application/x-www-form-urlencoded".to_string());
             (body, content_type)
         }
+        HttpBodyKind::Binary => {
+            // 正文保存本地路径而不是文件内容；发送时再读取字节。
+            if body.trim().is_empty() {
+                (String::new(), None)
+            } else {
+                (
+                    body.to_string(),
+                    Some(http_binary_content_type(body).to_string()),
+                )
+            }
+        }
         HttpBodyKind::FormData => {
             if fields.is_empty() {
                 return (String::new(), None);
             }
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let boundary = format!("----FluxDBBoundary{nanos:016x}");
+            let boundary = http_multipart_boundary();
             let mut body = String::new();
             for (name, value) in fields {
-                let name = name.replace('\\', "\\\\").replace('"', "\\\"");
                 body.push_str(&format!("--{boundary}\r\n"));
-                body.push_str(&format!(
-                    "Content-Disposition: form-data; name=\"{name}\"\r\n\r\n"
-                ));
+                body.push_str(&http_multipart_disposition(name, None, None));
                 body.push_str(value);
                 body.push_str("\r\n");
             }
@@ -236,6 +205,155 @@ fn http_body_payload(
             )
         }
     }
+}
+
+fn http_multipart_boundary() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("----FluxDBBoundary{nanos:016x}")
+}
+
+fn http_multipart_disposition(
+    name: &str,
+    file_name: Option<&str>,
+    content_type: Option<&str>,
+) -> String {
+    let name = name.replace('\\', "\\\\").replace('"', "\\\"");
+    match file_name {
+        Some(file_name) => {
+            let file_name = file_name.replace('\\', "\\\\").replace('"', "\\\"");
+            // 文件段默认二进制流；用户可为每个字段填写更精确的 MIME。
+            let content_type = content_type
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("application/octet-stream");
+            format!(
+                "Content-Disposition: form-data; name=\"{name}\"; filename=\"{file_name}\"\r\nContent-Type: {content_type}\r\n\r\n"
+            )
+        }
+        None => format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n"),
+    }
+}
+
+/// 二进制 body 的 Content-Type：只按常见扩展名给默认值，用户可写请求头覆盖。
+fn http_binary_content_type(path: &str) -> &'static str {
+    match std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("json") => "application/json",
+        Some("xml") => "application/xml",
+        Some("txt") | Some("log") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("html") | Some("htm") => "text/html",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 每段 Content-Type 会写进 multipart 头，禁止 CR/LF 防止头注入。
+fn http_validate_content_type(value: &str) -> Result<(), String> {
+    if value.contains(['\r', '\n']) {
+        return Err(tr("app.http.body_content_type_invalid").to_string());
+    }
+    Ok(())
+}
+
+/// 读取上传文件并限制大小；路径和内容都不写日志，避免泄露本地信息。
+fn http_read_upload_file(path_text: &str) -> Result<Vec<u8>, String> {
+    let path = std::path::Path::new(path_text);
+    let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    if size > HTTP_UPLOAD_FILE_LIMIT {
+        return Err(tr("app.http.file_too_large")
+            .replace("%{path}", path_text)
+            .replace("%{limit}", &(HTTP_UPLOAD_FILE_LIMIT / 1024 / 1024).to_string()));
+    }
+    let bytes = std::fs::read(path).map_err(|error| {
+        tracing::warn!(error = %error, path = %path_text, "读取 HTTP 上传文件失败");
+        tr("app.http.file_read_failed").replace("%{path}", path_text)
+    })?;
+    if bytes.len() as u64 > HTTP_UPLOAD_FILE_LIMIT {
+        return Err(tr("app.http.file_too_large")
+            .replace("%{path}", path_text)
+            .replace("%{limit}", &(HTTP_UPLOAD_FILE_LIMIT / 1024 / 1024).to_string()));
+    }
+    Ok(bytes)
+}
+
+/// 发送用正文：multipart 含文件时读取文件字节；其余类型沿用文本序列化。
+///
+/// 脚本与历史只保存文本预览，文件内容不进入 `SavedHttpRequest` / 历史记录。
+fn http_body_wire_payload(
+    kind: HttpBodyKind,
+    language: HttpRawLanguage,
+    body: &str,
+    fields: &[fluxdb_core::HttpBodyField],
+    boundary: Option<&str>,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    if kind == HttpBodyKind::Binary {
+        let path_text = body.trim();
+        if path_text.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let bytes = http_read_upload_file(path_text)?;
+        return Ok((bytes, Some(http_binary_content_type(path_text).to_string())));
+    }
+    let text_fields = fields
+        .iter()
+        .map(|field| (field.name.clone(), field.value.clone()))
+        .collect::<Vec<_>>();
+    if kind != HttpBodyKind::FormData || !fields.iter().any(|field| field.is_file) {
+        let (body, content_type) = http_body_payload(kind, language, body, &text_fields);
+        return Ok((body.into_bytes(), content_type));
+    }
+    if fields.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    let boundary = boundary
+        .map(str::to_string)
+        .unwrap_or_else(http_multipart_boundary);
+    let mut payload = Vec::new();
+    for field in fields {
+        payload.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        if field.is_file {
+            let path = std::path::Path::new(&field.value);
+            let file_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| field.name.clone());
+            http_validate_content_type(&field.content_type)?;
+            let bytes = http_read_upload_file(&field.value)?;
+            payload.extend_from_slice(
+                http_multipart_disposition(
+                    &field.name,
+                    Some(&file_name),
+                    Some(&field.content_type),
+                )
+                .as_bytes(),
+            );
+            payload.extend_from_slice(&bytes);
+        } else {
+            payload.extend_from_slice(
+                http_multipart_disposition(&field.name, None, None).as_bytes(),
+            );
+            payload.extend_from_slice(field.value.as_bytes());
+        }
+        payload.extend_from_slice(b"\r\n");
+    }
+    payload.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    Ok((
+        payload,
+        Some(format!("multipart/form-data; boundary={boundary}")),
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -258,11 +376,224 @@ impl HttpParamBulkMode {
     }
 }
 
+/// Settings 分区里的传输设置文本项。
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum HttpTransportText {
+    ProxyUrl,
+    ClientCert,
+    ClientKey,
+}
+
+/// 文件夹共享配置编辑态；鉴权字段用临时输入框，保存后只保留密文记录。
+/// Cookie 编辑草稿；值可能含凭据，不派生 Debug。
+#[derive(Clone)]
+struct HttpCookieDraft {
+    /// 编辑已有 Cookie 时保存原 id；新增为 `None`。
+    editing_id: Option<String>,
+    expires_at_ms: u64,
+    secure: bool,
+    domain: Entity<InputState>,
+    path: Entity<InputState>,
+    name: Entity<InputState>,
+    value: Entity<InputState>,
+}
+
+/// 文件夹设置的分区；只控制弹框内显示哪一块，不改变保存格式。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum HttpFolderSettingsTab {
+    #[default]
+    Headers,
+    Variables,
+    Auth,
+    Scripts,
+}
+
+impl HttpFolderSettingsTab {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Headers => "headers",
+            Self::Variables => "variables",
+            Self::Auth => "auth",
+            Self::Scripts => "scripts",
+        }
+    }
+}
+
+/// 表格编辑行；保存时序列化回原有文本格式。
+#[derive(Clone)]
+struct HttpFolderSettingsRow {
+    enabled: bool,
+    key: Entity<InputState>,
+    value: Entity<InputState>,
+}
+
+#[derive(Clone)]
+struct HttpFolderSettingsDraft {
+    folder_id: String,
+    active_tab: HttpFolderSettingsTab,
+    headers: Entity<TextareaState>,
+    variables: Entity<TextareaState>,
+    header_rows: Vec<HttpFolderSettingsRow>,
+    variable_rows: Vec<HttpFolderSettingsRow>,
+    /// 批量编辑态直接编辑原始文本；切回表格时重新解析。
+    headers_raw: bool,
+    variables_raw: bool,
+    pre_source: Entity<TextareaState>,
+    post_source: Entity<TextareaState>,
+    /// 脚本分区当前显示响应后脚本；默认请求前。
+    script_post: bool,
+    auth_kind: HttpAuthKind,
+    auth_fields: BTreeMap<HttpAuthField, Entity<TextareaState>>,
+}
+
+/// 导出格式；决定生成的文档类型与默认扩展名。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum HttpExportFormat {
+    #[default]
+    OpenApi31,
+    OpenApi30,
+    Swagger2,
+    Postman,
+    Html,
+}
+
+impl HttpExportFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenApi31 => "openapi-3.1",
+            Self::OpenApi30 => "openapi-3.0",
+            Self::Swagger2 => "swagger-2.0",
+            Self::Postman => "postman",
+            Self::Html => "html",
+        }
+    }
+
+    /// OpenAPI / Swagger 可选 JSON 或 YAML；Postman 固定 JSON，HTML 固定 HTML。
+    fn supports_file_format(self) -> bool {
+        matches!(self, Self::OpenApi31 | Self::OpenApi30 | Self::Swagger2)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum HttpExportFileFormat {
+    #[default]
+    Json,
+    Yaml,
+}
+
+/// 导出弹框的临时状态；关闭即丢弃，不影响已保存请求。
+#[derive(Clone)]
+struct HttpExportDraft {
+    format: HttpExportFormat,
+    file_format: HttpExportFileFormat,
+    /// 从文件夹菜单导出时的文件夹 id；决定默认选中范围与文档标题。
+    folder: Option<String>,
+    /// 勾选的请求 id；文件夹勾选会展开成其下全部请求。
+    selected: BTreeSet<String>,
+    /// 树里展开的文件夹 id。
+    expanded: BTreeSet<String>,
+    dropdown_open: bool,
+    search: Entity<InputState>,
+}
+
+/// 导入文件类型；仅用于界面选择与文件提示，解析仍按内容自动识别。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum HttpImportFormat {
+    #[default]
+    OpenApi,
+    Swagger,
+    Postman,
+    Curl,
+    Har,
+    YApi,
+}
+
+impl HttpImportFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenApi => "openapi",
+            Self::Swagger => "swagger",
+            Self::Postman => "postman",
+            Self::Curl => "curl",
+            Self::Har => "har",
+            Self::YApi => "yapi",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OpenApi => "OpenAPI",
+            Self::Swagger => "Swagger",
+            Self::Postman => "Postman",
+            Self::Curl => "cURL",
+            Self::Har => "HAR",
+            Self::YApi => "YApi",
+        }
+    }
+
+    fn icon(self) -> (AppIcon, gpui::Rgba) {
+        match self {
+            Self::OpenApi => (AppIcon::OpenApi, rgb(0x6ba539)),
+            Self::Swagger => (AppIcon::Swagger, rgb(0x79b52b)),
+            Self::Postman => (AppIcon::Postman, rgb(0xff6c37)),
+            Self::Curl => (AppIcon::Link, rgb(0x2f6feb)),
+            Self::Har => (AppIcon::FileSearch, rgb(0x8b5cf6)),
+            Self::YApi => (AppIcon::Globe, rgb(0x0ea5e9)),
+        }
+    }
+}
+
+/// 导入弹框的临时状态；关闭即丢弃。
+#[derive(Clone)]
+struct HttpImportDraft {
+    format: HttpImportFormat,
+    /// 从文件夹菜单打开时的目标文件夹。
+    folder: Option<String>,
+    file: Option<std::path::PathBuf>,
+}
+
 #[derive(Clone)]
 struct HttpParamBulkModal {
     tab_id: TabId,
     mode: HttpParamBulkMode,
     input: Entity<TextareaState>,
+}
+
+/// 用例类型；持久化为稳定字符串，空值按调试用例处理。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HttpCaseKind {
+    Debug,
+    Test,
+}
+
+impl HttpCaseKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Test => "test",
+        }
+    }
+
+    fn from_stored(value: &str) -> Self {
+        if value == "test" { Self::Test } else { Self::Debug }
+    }
+
+    fn label(self) -> SharedString {
+        match self {
+            Self::Debug => tr("app.http.case_type_debug"),
+            Self::Test => tr("app.http.case_type_test"),
+        }
+    }
+}
+
+/// 保存用例弹框；名称输入是临时实体，关闭即丢弃。
+#[derive(Clone)]
+struct HttpCaseDialog {
+    tab_id: TabId,
+    name_input: Entity<InputState>,
+    kind: HttpCaseKind,
+    save_response: bool,
+    has_response: bool,
 }
 
 /// 输入 `{{` 后弹出的变量补全目标字段。
@@ -285,7 +616,9 @@ struct HttpVarCompletion {
 }
 
 use fluxdb_app::{
-    HttpAuthConfig, HttpAuthKind, http_auth_field_specs, http_auth_help_key, http_auth_kinds,
+    HttpAuthConfig, HttpAuthKind, export_html, export_openapi_3, export_openapi_31, export_postman,
+    export_swagger_2, export_yaml, http_auth_field_specs,
+    http_auth_help_key, http_auth_kinds, parse_http_import,
 };
 
 /// 鉴权表单字段的稳定键（见 `fluxdb_app::http_auth_keys`）。
@@ -298,7 +631,21 @@ enum HttpResponseSection {
     Body,
     Cookies,
     Headers,
-    Tests,
+    Code,
+    Console,
+    /// 请求在传输层失败；没有响应可展示时作为默认分区。
+    Error,
+}
+
+/// 最近一次实际发出的请求快照，失败时展示真正上线的地址与请求头。
+/// 不派生 `Debug`：请求头可能含凭据。
+#[derive(Clone)]
+pub(crate) struct HttpSentRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: String,
+    /// 实际发送的正文；代码分区据此生成与线上一致的片段。
+    pub body: String,
 }
 
 /// 本次响应下发的单条 Cookie，仅用于「Cookies」分区展示。
@@ -491,6 +838,94 @@ fn http_response_body_text(format: HttpResponseBodyFormat, body: &str) -> String
         }
         _ => body.to_string(),
     }
+}
+
+/// 响应体可预览的形态。HTML 不做真实渲染（无内置 webview），仍按源码安全展示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HttpResponsePreviewKind {
+    Image(gpui::ImageFormat),
+    Markdown,
+}
+
+/// 判断当前响应能否预览。图片按 Content-Type 识别，缺失时按文件头兜底；
+/// 正文被截断时不预览，避免展示残缺图片。
+fn http_response_preview_kind(
+    response: &HttpResponseState,
+    format: HttpResponseBodyFormat,
+) -> Option<HttpResponsePreviewKind> {
+    if format == HttpResponseBodyFormat::Markdown {
+        return Some(HttpResponsePreviewKind::Markdown);
+    }
+    if response.truncated {
+        return None;
+    }
+    let content_type = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.split(';').next().unwrap_or(value).trim());
+    if let Some(format) = content_type.and_then(gpui::ImageFormat::from_mime_type) {
+        return Some(HttpResponsePreviewKind::Image(format));
+    }
+    // 有些接口不返回 Content-Type；按常见图片魔数识别。
+    let magic = response.body_raw.get(..12).unwrap_or(&response.body_raw);
+    let format = if magic.starts_with(b"\x89PNG") {
+        Some(gpui::ImageFormat::Png)
+    } else if magic.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(gpui::ImageFormat::Jpeg)
+    } else if magic.starts_with(b"GIF8") {
+        Some(gpui::ImageFormat::Gif)
+    } else if magic.starts_with(b"RIFF") && magic.get(8..12) == Some(b"WEBP") {
+        Some(gpui::ImageFormat::Webp)
+    } else if magic.starts_with(b"BM") {
+        Some(gpui::ImageFormat::Bmp)
+    } else {
+        None
+    };
+    format.map(HttpResponsePreviewKind::Image)
+}
+
+/// 响应预览区域：图片按原比例缩放显示，Markdown 用只读富文本渲染。
+fn http_response_preview(
+    kind: HttpResponsePreviewKind,
+    response: &HttpResponseState,
+    tab_id: TabId,
+    colors: UiColors,
+) -> impl IntoElement {
+    let body = match kind {
+        HttpResponsePreviewKind::Image(format) => div()
+            .id(("http-response-preview-image", tab_id.0))
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .justify_center()
+            .items_start()
+            .child(
+                img(std::sync::Arc::new(gpui::Image::from_bytes(
+                    format,
+                    response.body_raw.clone(),
+                )))
+                .max_w(px(1200.))
+                .max_h(px(720.)),
+            ),
+        HttpResponsePreviewKind::Markdown => div()
+            .id(("http-response-preview-markdown", tab_id.0))
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .p_4()
+            .child(
+                TextView::markdown(
+                    ("http-response-preview", tab_id.0),
+                    response.body.clone(),
+                )
+                .selectable(true)
+                .text_size(ui_text_size(13.)),
+            ),
+    };
+    body.bg(colors.input_bg)
 }
 
 /// 响应大小：B / KB / MB / GB，保留两位小数。
@@ -952,58 +1387,6 @@ pub(crate) fn http_store_response_cookies(
     changed
 }
 
-/// 一行一个断言：`status <code>` / `body [not] contains <text>` /
-/// `header <name> [contains|equals|exists] [text]`；`#` 开头为注释。
-pub(crate) fn evaluate_http_tests(
-    source: &str,
-    status: u16,
-    headers: &[(String, String)],
-    body: &str,
-) -> Vec<(String, bool)> {
-    let mut results = Vec::new();
-    for line in source.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (label, passed) = if let Some(code) = line.strip_prefix("status ") {
-            (
-                line.to_string(),
-                code.trim()
-                    .parse::<u16>()
-                    .map(|value| value == status)
-                    .unwrap_or(false),
-            )
-        } else if let Some(rest) = line.strip_prefix("body contains ") {
-            (line.to_string(), body.contains(rest))
-        } else if let Some(rest) = line.strip_prefix("body not contains ") {
-            (line.to_string(), !body.contains(rest))
-        } else if let Some(rest) = line.strip_prefix("header ") {
-            let mut parts = rest.splitn(3, ' ');
-            let name = parts.next().unwrap_or("");
-            let op = parts.next().unwrap_or("exists").to_lowercase();
-            let expected = parts.next().unwrap_or("").trim();
-            let value = headers
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                .map(|(_, value)| value.as_str());
-            let passed = match op.as_str() {
-                "exists" => value.is_some(),
-                "equals" => value.map(|value| value == expected).unwrap_or(false),
-                "contains" => value
-                    .map(|value| value.to_lowercase().contains(&expected.to_lowercase()))
-                    .unwrap_or(false),
-                _ => false,
-            };
-            (line.to_string(), passed)
-        } else {
-            (line.to_string(), false)
-        };
-        results.push((label, passed));
-    }
-    results
-}
-
 fn http_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1052,6 +1435,20 @@ impl Render for DraggedHttpNode {
     }
 }
 
+/// 脚本顺序列表的拖动载荷：只允许同一标签页、同一阶段的条目重排。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DraggedHttpScript {
+    tab_id: TabId,
+    is_post: bool,
+    index: usize,
+}
+
+impl Render for DraggedHttpScript {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
 /// 内联重命名的目标：请求或文件夹。
 #[derive(Clone)]
 struct HttpRenameTarget {
@@ -1064,6 +1461,8 @@ struct HttpRenameTarget {
 struct HttpSidebarMenu {
     position: Point<Pixels>,
     target: HttpSidebarMenuTarget,
+    /// 文件夹菜单的「添加其他类型接口」子菜单是否展开。
+    submenu_open: bool,
 }
 
 #[derive(Clone)]
@@ -1143,12 +1542,108 @@ fn http_folder_chain(
     parts
 }
 
+/// 集合根级共享配置的存储键；请求不落在任何文件夹时仍可继承。
+const HTTP_ROOT_SETTINGS_ID: &str = "__collection_root__";
+
+/// 文件夹变量文本 → 行；`# name=value` 表示表格里停用的行。
+fn parse_http_variable_rows(text: &str) -> Vec<(String, String, bool)> {
+    text.lines()
+        .filter_map(|line| {
+            let enabled = !line.trim_start().starts_with('#');
+            let line = if enabled {
+                line
+            } else {
+                line.trim_start().trim_start_matches('#')
+            };
+            let (name, value) = line.split_once('=')?;
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some((name.to_string(), value.trim().to_string(), enabled))
+        })
+        .collect()
+}
+
+/// 文件夹变量文本：一行 `name=value`，空行与 `#` 注释忽略。
+fn parse_http_variable_lines(text: &str) -> Vec<(String, String)> {
+    parse_http_variable_rows(text)
+        .into_iter()
+        .filter(|(_, _, enabled)| *enabled)
+        .map(|(name, value, _)| (name, value))
+        .collect()
+}
+
+/// 文件夹设置里空鉴权类型表示「继承父级」，与新建请求的默认值一致。
+fn http_folder_auth_kind(settings: &fluxdb_core::HttpFolderSettings) -> HttpAuthKind {
+    if settings.auth_kind.trim().is_empty() {
+        HttpAuthKind::Inherit
+    } else {
+        HttpAuthKind::from_str(&settings.auth_kind)
+    }
+}
+
 fn http_folder_path(folders: &[fluxdb_core::HttpFolder], folder: Option<&str>) -> String {
     http_folder_chain(folders, folder)
         .into_iter()
         .map(|(_, name)| name)
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// 导出树的勾选框：支持全选、半选与未选三种状态。
+fn http_export_checkbox(
+    selector: String,
+    checked: bool,
+    partial: bool,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+    toggle: impl Fn(&mut NavicatMain, &mut Context<NavicatMain>) + 'static,
+) -> Stateful<Div> {
+    let marked = checked || partial;
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .size(px(14.))
+        .flex_none()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if marked { colors.info } else { colors.border })
+        .bg(if marked { colors.info } else { colors.input_bg })
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(checked, |this| {
+            this.child(app_icon(AppIcon::Check, 10., colors.panel_bg))
+        })
+        .when(partial && !checked, |this| {
+            this.child(app_icon(AppIcon::Minus, 10., colors.panel_bg))
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                toggle(this, cx);
+                cx.stop_propagation();
+            }),
+        )
+}
+
+/// 导出树里展示的请求路径；绝对 URL 只取 path，去掉查询串。
+fn http_export_request_path(url: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(url) {
+        return if parsed.path().is_empty() {
+            "/".to_string()
+        } else {
+            parsed.path().to_string()
+        };
+    }
+    let path = url.split('?').next().unwrap_or("/");
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    }
 }
 
 /// 文件夹是否位于 `ancestor` 的子树内（含自身）。
@@ -1336,6 +1831,8 @@ fn http_history_day_label(created_at_ms: u64) -> String {
 fn http_sidebar_tree(
     folders: &[fluxdb_core::HttpFolder],
     saved: &[fluxdb_core::SavedHttpRequest],
+    examples: &[fluxdb_core::SavedHttpExample],
+    example_delete_armed: Option<&str>,
     parent: Option<&str>,
     depth: usize,
     collapsed: &BTreeSet<String>,
@@ -1415,36 +1912,21 @@ fn http_sidebar_tree(
                     target.kind == HttpNodeKind::Folder && target.id == id
                 }) {
                     row = row
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(Input::new(rename_input).h(px(24.))),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "http-folder-rename-confirm-{id}"
-                            )))
-                            .debug_selector({
-                                let selector = format!("http-folder-rename-confirm:{id}");
-                                move || selector.clone()
-                            })
-                            .label(tr("app.http.rename_save"))
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_http_rename(cx);
-                            })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "http-folder-rename-cancel-{id}"
-                            )))
-                            .label(tr("app.http.rename_cancel"))
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cancel_http_rename(cx);
-                            })),
-                        );
+                        .child(http_inline_name_input(rename_input, colors))
+                        .child(http_inline_name_action(
+                            tr("app.http.rename_save"),
+                            format!("http-folder-rename-confirm:{id}"),
+                            colors,
+                            |this, cx| this.commit_http_rename(cx),
+                            cx,
+                        ))
+                        .child(http_inline_name_action(
+                            tr("app.http.rename_cancel"),
+                            format!("http-folder-rename-cancel:{id}"),
+                            colors,
+                            |this, cx| this.cancel_http_rename(cx),
+                            cx,
+                        ));
                 } else {
                     row = row
                         .child(
@@ -1524,6 +2006,7 @@ fn http_sidebar_tree(
                                                     target: HttpSidebarMenuTarget::Folder(
                                                         hover_menu_id.clone(),
                                                     ),
+                                                    submenu_open: false,
                                                 });
                                                 cx.notify();
                                                 cx.stop_propagation();
@@ -1607,6 +2090,8 @@ fn http_sidebar_tree(
                     let children = http_sidebar_tree(
                         folders,
                         saved,
+                        examples,
+                        example_delete_armed,
                         Some(id.as_str()),
                         depth + 1,
                         collapsed,
@@ -1645,6 +2130,17 @@ fn http_sidebar_tree(
                     continue;
                 }
                 let method = HttpMethod::parse(&request.method).unwrap_or(HttpMethod::Get);
+                // WebSocket 记录沿用请求行，用 WS 徽标区分，避免显示成 GET。
+                let method_label = if request.is_websocket() {
+                    "WS".to_string()
+                } else {
+                    method.as_str().to_string()
+                };
+                let method_color = if request.is_websocket() {
+                    colors.info
+                } else {
+                    http_method_color(method, colors)
+                };
                 let selected = selected_saved == Some(id.as_str());
                 let hover = drag_hover.filter(|(hover_id, _)| *hover_id == id);
                 let group = SharedString::from(format!("http-request-row-{id}"));
@@ -1682,49 +2178,34 @@ fn http_sidebar_tree(
                             .w(px(38.))
                             .flex_none()
                             .rounded(colors.radius * 0.5)
-                            .bg(http_method_color(method, colors).opacity(0.14))
+                            .bg(method_color.opacity(0.14))
                             .py_0p5()
                             .flex()
                             .justify_center()
                             .text_size(ui_text_size(9.))
                             .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(http_method_color(method, colors))
-                            .child(method.as_str()),
+                            .text_color(method_color)
+                            .child(method_label),
                     );
                 if rename.is_some_and(|target| {
                     target.kind == HttpNodeKind::Request && target.id == id
                 }) {
                     row = row
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(Input::new(rename_input).h(px(24.))),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "http-saved-rename-confirm-{id}"
-                            )))
-                            .debug_selector({
-                                let selector = format!("http-saved-rename-confirm:{id}");
-                                move || selector.clone()
-                            })
-                            .label(tr("app.http.rename_save"))
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_http_rename(cx);
-                            })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "http-saved-rename-cancel-{id}"
-                            )))
-                            .label(tr("app.http.rename_cancel"))
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cancel_http_rename(cx);
-                            })),
-                        );
+                        .child(http_inline_name_input(rename_input, colors))
+                        .child(http_inline_name_action(
+                            tr("app.http.rename_save"),
+                            format!("http-saved-rename-confirm:{id}"),
+                            colors,
+                            |this, cx| this.commit_http_rename(cx),
+                            cx,
+                        ))
+                        .child(http_inline_name_action(
+                            tr("app.http.rename_cancel"),
+                            format!("http-saved-rename-cancel:{id}"),
+                            colors,
+                            |this, cx| this.cancel_http_rename(cx),
+                            cx,
+                        ));
                 } else {
                     let route = http_request_route(request);
                     let tooltip_route = route.clone();
@@ -1806,6 +2287,7 @@ fn http_sidebar_tree(
                                                     target: HttpSidebarMenuTarget::Request(
                                                         hover_menu_id.clone(),
                                                     ),
+                                                    submenu_open: false,
                                                 });
                                                 cx.notify();
                                                 cx.stop_propagation();
@@ -1821,25 +2303,8 @@ fn http_sidebar_tree(
                 row = row
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            if event.click_count >= 2 {
-                                if let Some(request) = this
-                                    .http_saved_requests
-                                    .iter()
-                                    .find(|request| request.id == click_id)
-                                    .cloned()
-                                {
-                                    this.begin_http_rename(
-                                        click_id.clone(),
-                                        HttpNodeKind::Request,
-                                        request.name,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                                cx.stop_propagation();
-                                return;
-                            }
+                        cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                            // 双击不进入重命名；重命名只走行菜单。
                             this.open_http_saved_request(&click_id, window, cx);
                             cx.stop_propagation();
                         }),
@@ -1883,10 +2348,165 @@ fn http_sidebar_tree(
                         },
                     ));
                 rows.push(row.into_any_element());
+                // 用例挂在所属请求的下一级，缩进一级但不再参与拖拽排序。
+                for example in examples
+                    .iter()
+                    .filter(|example| example.request_id == id)
+                {
+                    rows.push(http_case_sidebar_row(
+                        example,
+                        example_delete_armed == Some(example.id.as_str()),
+                        indent,
+                        colors,
+                        cx,
+                    ));
+                }
             }
         }
     }
     rows
+}
+
+/// 侧边栏请求下的用例行：点击打开请求并恢复响应，悬停显示删除入口。
+fn http_case_sidebar_row(
+    example: &fluxdb_core::SavedHttpExample,
+    armed: bool,
+    indent: gpui::Pixels,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> gpui::AnyElement {
+    let id = example.id.clone();
+    let kind = HttpCaseKind::from_stored(&example.case_kind);
+    let status_color = if !example.save_response {
+        colors.muted
+    } else if (200..300).contains(&example.status) {
+        colors.success
+    } else if (300..400).contains(&example.status) {
+        colors.warning
+    } else {
+        colors.danger
+    };
+    let group = SharedString::from(format!("http-case-row-{id}"));
+    let click_id = id.clone();
+    let delete_id = id.clone();
+    div()
+        .id(SharedString::from(format!("http-case-{id}")))
+        .debug_selector({
+            let selector = format!("http-case-row:{id}");
+            move || selector.clone()
+        })
+        .h(px(24.))
+        .pl(indent + px(38.))
+        .pr_1()
+        .rounded(colors.radius)
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .cursor_pointer()
+        .group(group.clone())
+        .hover(move |style| style.bg(colors.hover))
+        .child(
+            div()
+                .size(px(6.))
+                .flex_none()
+                .rounded_full()
+                .bg(status_color),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(ui_text_size(11.5))
+                .text_color(colors.text)
+                .child(example.name.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(ui_text_size(10.))
+                .text_color(colors.muted)
+                .child(kind.label()),
+        )
+        .child(
+            div()
+                .debug_selector({
+                    let selector = format!("http-case-delete:{delete_id}");
+                    move || selector.clone()
+                })
+                .size(px(18.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(colors.radius)
+                .opacity(if armed { 1. } else { 0. })
+                .group_hover(group.clone(), |style| style.opacity(1.))
+                .hover(move |style| style.bg(colors.border))
+                .child(app_icon(
+                    AppIcon::Trash,
+                    11.,
+                    if armed { colors.danger } else { colors.muted },
+                ))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.delete_http_example(delete_id.clone(), cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.open_http_case(&click_id, window, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .into_any_element()
+}
+
+/// 新建文件夹与重命名共用的内联输入框外壳：24px 高、主题色边框、无内部留白。
+fn http_inline_name_input(input: &Entity<InputState>, colors: UiColors) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(24.))
+        .px_1()
+        .rounded(colors.radius)
+        .border_1()
+        .border_color(colors.info)
+        .bg(colors.input_bg)
+        .flex()
+        .items_center()
+        .child(Input::new(input).xsmall().appearance(false))
+}
+
+/// 内联输入框旁的文字操作（确认 / 取消），与新建文件夹行保持一致。
+fn http_inline_name_action(
+    label: SharedString,
+    selector: String,
+    colors: UiColors,
+    on_click: impl Fn(&mut NavicatMain, &mut Context<NavicatMain>) + 'static,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    div()
+        .debug_selector(move || selector.clone())
+        .flex_none()
+        .cursor_pointer()
+        .text_size(ui_text_size(10.5))
+        .text_color(colors.muted)
+        .hover(move |style| style.text_color(colors.text))
+        .child(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                on_click(this, cx);
+                cx.stop_propagation();
+            }),
+        )
 }
 
 fn http_sidebar_new_folder_row(
@@ -1902,56 +2522,25 @@ fn http_sidebar_new_folder_row(
         .flex()
         .items_center()
         .gap_1()
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(24.))
-                .px_1()
-                .rounded(colors.radius)
-                .border_1()
-                .border_color(colors.info)
-                .bg(colors.input_bg)
-                .flex()
-                .items_center()
-                .child(Input::new(collection_input).xsmall().appearance(false)),
-        )
-        .child(
-            div()
-                .debug_selector(|| "http-collection-add".into())
-                .flex_none()
-                .cursor_pointer()
-                .text_size(ui_text_size(10.5))
-                .text_color(colors.muted)
-                .hover(move |style| style.text_color(colors.text))
-                .child(tr("app.http.inline_confirm_hint"))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.commit_http_collection(cx);
-                        cx.stop_propagation();
-                    }),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(|| "http-collection-cancel".into())
-                .flex_none()
-                .cursor_pointer()
-                .text_size(ui_text_size(10.5))
-                .text_color(colors.muted)
-                .hover(move |style| style.text_color(colors.text))
-                .child(tr("app.http.rename_cancel"))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.http_collection_input_open = false;
-                        this.http_new_folder_parent = None;
-                        cx.notify();
-                        cx.stop_propagation();
-                    }),
-                ),
-        )
+        .child(http_inline_name_input(collection_input, colors))
+        .child(http_inline_name_action(
+            tr("app.http.inline_confirm_hint"),
+            "http-collection-add".into(),
+            colors,
+            |this, cx| this.commit_http_collection(cx),
+            cx,
+        ))
+        .child(http_inline_name_action(
+            tr("app.http.rename_cancel"),
+            "http-collection-cancel".into(),
+            colors,
+            |this, cx| {
+                this.http_collection_input_open = false;
+                this.http_new_folder_parent = None;
+                cx.notify();
+            },
+            cx,
+        ))
         .text_color(colors.text)
         .into_any_element()
 }
@@ -2027,6 +2616,8 @@ fn http_sidebar(
     state: &AppState,
     folders: &[fluxdb_core::HttpFolder],
     saved: &[fluxdb_core::SavedHttpRequest],
+    examples: &[fluxdb_core::SavedHttpExample],
+    example_delete_armed: Option<&str>,
     folder_collapsed: &BTreeSet<String>,
     collections_open: bool,
     focus_folder: Option<&str>,
@@ -2035,8 +2626,6 @@ fn http_sidebar(
     history: &[fluxdb_core::HttpHistoryRecord],
     history_section_open: bool,
     history_groups_open: &BTreeMap<String, bool>,
-    history_clear_armed: bool,
-    cookies: &[fluxdb_core::HttpCookie],
     rename_target: Option<&HttpRenameTarget>,
     rename_input: Entity<InputState>,
     collection_input: Entity<InputState>,
@@ -2058,6 +2647,8 @@ fn http_sidebar(
     let mut tree_rows = http_sidebar_tree(
         folders,
         saved,
+        examples,
+        example_delete_armed,
         None,
         0,
         folder_collapsed,
@@ -2142,44 +2733,6 @@ fn http_sidebar(
         )
         .child(
             div()
-                .debug_selector(|| "http-new-request".into())
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(colors.radius)
-                .hover(move |style| style.bg(colors.border))
-                .child(app_icon(AppIcon::Plus, 12., colors.muted))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        let folder = this.http_focus_folder.clone();
-                        this.open_http_request_in_folder(folder, window, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(|| "http-new-folder".into())
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(colors.radius)
-                .hover(move |style| style.bg(colors.border))
-                .child(app_icon(AppIcon::FolderInput, 12., colors.muted))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        let parent = this.http_focus_folder.clone();
-                        this.begin_http_new_folder(parent, window, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
-        )
-        .child(
-            div()
                 .debug_selector(|| "http-collections-more".into())
                 .size(px(20.))
                 .flex()
@@ -2194,6 +2747,7 @@ fn http_sidebar(
                         this.http_sidebar_menu = Some(HttpSidebarMenu {
                             position: event.position,
                             target: HttpSidebarMenuTarget::Collection,
+                            submenu_open: false,
                         });
                         cx.notify();
                         cx.stop_propagation();
@@ -2206,6 +2760,7 @@ fn http_sidebar(
                 this.http_sidebar_menu = Some(HttpSidebarMenu {
                     position: event.position,
                     target: HttpSidebarMenuTarget::Collection,
+                    submenu_open: false,
                 });
                 cx.notify();
                 cx.stop_propagation();
@@ -2412,66 +2967,6 @@ fn http_sidebar(
         );
     }
 
-    let cookie_rows = cookies
-        .iter()
-        .map(|cookie| {
-            let cookie_id = cookie.id.clone();
-            div()
-                .id(SharedString::from(format!("http-cookie-{}", cookie.id)))
-                .debug_selector({
-                    let selector = format!("http-cookie:{}", cookie.id);
-                    move || selector.clone()
-                })
-                .h(px(26.))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .hover(move |style| style.bg(colors.hover))
-                .child(
-                    div()
-                        .w(px(30.))
-                        .flex_none()
-                        .text_size(ui_text_size(9.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(colors.info)
-                        .child("CK"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(ui_text_size(10.5))
-                        .text_color(colors.muted)
-                        .child(format!("{} · {}", cookie.domain, cookie.name)),
-                )
-                .child(
-                    div()
-                        .w(px(18.))
-                        .flex_none()
-                        .flex()
-                        .justify_center()
-                        .text_color(colors.muted)
-                        .hover(move |style| style.text_color(colors.danger))
-                        .debug_selector({
-                            let selector = format!("http-cookie-delete:{}", cookie.id);
-                            move || selector.clone()
-                        })
-                        .child(app_icon(AppIcon::Close, 11., colors.muted))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.delete_http_cookie(&cookie_id, cx);
-                                cx.stop_propagation();
-                            }),
-                        ),
-                )
-                .into_any_element()
-        })
-        .collect::<Vec<_>>();
-
     let scroll_area = div()
         .id("http-sidebar-scroll")
         .debug_selector(|| "http-sidebar-scroll".into())
@@ -2494,6 +2989,7 @@ fn http_sidebar(
                 this.http_sidebar_menu = Some(HttpSidebarMenu {
                     position: event.position,
                     target: HttpSidebarMenuTarget::Blank,
+                    submenu_open: false,
                 });
                 cx.notify();
                 cx.stop_propagation();
@@ -2547,22 +3043,12 @@ fn http_sidebar(
                 .when(!history.is_empty(), |this| {
                     this.child(
                         Button::new("http-history-clear")
-                            .debug_selector(|| {
-                                if history_clear_armed {
-                                    "http-history-clear-confirm".to_string()
-                                } else {
-                                    "http-history-clear".to_string()
-                                }
-                            })
-                            .label(if history_clear_armed {
-                                tr("app.http.history_clear_confirm")
-                            } else {
-                                tr("app.http.history_clear")
-                            })
+                            .debug_selector(|| "http-history-clear".into())
+                            .label(tr("app.http.history_clear"))
                             .xsmall()
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.arm_or_clear_http_history(cx);
+                                this.request_clear_http_history(cx);
                                 cx.stop_propagation();
                             })),
                     )
@@ -2591,32 +3077,6 @@ fn http_sidebar(
                     .flex_col()
                     .children(history_elements),
             )
-        })
-        .when(!cookies.is_empty(), |this| {
-            this.child(
-                div()
-                    .mt_1()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(ui_text_size(11.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(colors.muted)
-                    .child(tr("app.http.cookies"))
-                    .child(
-                        Button::new("http-cookies-clear")
-                            .debug_selector(|| "http-cookies-clear".to_string())
-                            .label(tr("app.http.cookie_clear"))
-                            .xsmall()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clear_http_cookies(cx);
-                            })),
-                    ),
-            )
-            .children(cookie_rows)
         });
 
     div()
@@ -2699,13 +3159,83 @@ fn http_sidebar_context_menu(
                     .hover(move |style| style.bg(colors.hover))
                     .child(app_icon_box($icon, 18., 13., colors.muted))
                     .child($label)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        // 移到普通菜单项时收起已展开的子菜单。
+                        if *hovered
+                            && let Some(menu) = this.http_sidebar_menu.as_mut()
+                        {
+                            let mut changed = false;
+                            if menu.submenu_open {
+                                menu.submenu_open = false;
+                                changed = true;
+                            }
+                            if changed {
+                                cx.notify();
+                            }
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Left, cx.listener($handler)),
             )
         };
     }
 
+    let submenu_folder = match &menu.target {
+        HttpSidebarMenuTarget::Collection => Some(None),
+        HttpSidebarMenuTarget::Folder(id) => Some(Some(id.clone())),
+        _ => None,
+    };
     match menu.target {
         HttpSidebarMenuTarget::Collection => {
+            panel = item!(
+                panel,
+                "http-new-request",
+                AppIcon::Plus,
+                tr("app.http.add_http_request").to_string(),
+                false,
+                |this, _, window, cx| {
+                    this.http_sidebar_menu = None;
+                    let folder = this.http_focus_folder.clone();
+                    this.open_http_request_in_folder(folder, window, cx);
+                    cx.stop_propagation();
+                },
+            );
+            panel = panel.child(http_sidebar_other_menu_item(colors, cx));
+            panel = item!(
+                panel,
+                "http-new-folder",
+                AppIcon::FolderInput,
+                tr("app.http.new_folder").to_string(),
+                false,
+                |this, _, window, cx| {
+                    this.http_sidebar_menu = None;
+                    let parent = this.http_focus_folder.clone();
+                    this.begin_http_new_folder(parent, window, cx);
+                    cx.stop_propagation();
+                },
+            );
+            panel = panel.child(
+                div()
+                    .h(px(1.))
+                    .mx_1()
+                    .my_1()
+                    .bg(colors.border_soft),
+            );
+            panel = item!(
+                panel,
+                "http-menu-collection-settings",
+                AppIcon::Settings,
+                tr("app.http.collection_settings").to_string(),
+                false,
+                |this, _, window, cx| {
+                    this.http_sidebar_menu = None;
+                    this.http_folder_settings_open(
+                        HTTP_ROOT_SETTINGS_ID.to_string(),
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                },
+            );
             panel = item!(
                 panel,
                 "http-menu-import",
@@ -2714,7 +3244,7 @@ fn http_sidebar_context_menu(
                 false,
                 |this, _, _, cx| {
                     this.http_sidebar_menu = None;
-                    this.http_import_requests(cx);
+                    this.http_import_open(None, cx);
                     cx.stop_propagation();
                 },
             );
@@ -2724,11 +3254,11 @@ fn http_sidebar_context_menu(
                 AppIcon::Save,
                 tr("app.http.export").to_string(),
                 false,
-                |this, _, _, cx| {
-                        this.http_sidebar_menu = None;
-                        this.http_export_requests(cx);
-                        cx.stop_propagation();
-                    },
+                |this, _, window, cx| {
+                    this.http_sidebar_menu = None;
+                    this.http_export_open(window, None, cx);
+                    cx.stop_propagation();
+                },
             );
         }
         HttpSidebarMenuTarget::Blank => {
@@ -2763,7 +3293,7 @@ fn http_sidebar_context_menu(
                 panel,
                 "http-menu-new-request-here",
                 AppIcon::Plus,
-                tr("app.http.new_request").to_string(),
+                tr("app.http.add_http_request").to_string(),
                 false,
                 move |this, _, window, cx| {
                         this.http_sidebar_menu = None;
@@ -2771,6 +3301,7 @@ fn http_sidebar_context_menu(
                         cx.stop_propagation();
                     },
             );
+            panel = panel.child(http_sidebar_other_menu_item(colors, cx));
             let new_folder_id = id.clone();
             panel = item!(
                 panel,
@@ -2781,6 +3312,45 @@ fn http_sidebar_context_menu(
                 move |this, _, window, cx| {
                     this.http_sidebar_menu = None;
                     this.begin_http_new_folder(Some(new_folder_id.clone()), window, cx);
+                    cx.stop_propagation();
+                },
+            );
+            let settings_id = id.clone();
+            panel = item!(
+                panel,
+                "http-menu-folder-settings",
+                AppIcon::Settings,
+                tr("app.http.folder_settings").to_string(),
+                false,
+                move |this, _, window, cx| {
+                    this.http_sidebar_menu = None;
+                    this.http_folder_settings_open(settings_id.clone(), window, cx);
+                    cx.stop_propagation();
+                },
+            );
+            let import_id = id.clone();
+            panel = item!(
+                panel,
+                "http-menu-import",
+                AppIcon::FolderInput,
+                tr("app.http.import").to_string(),
+                false,
+                move |this, _, _, cx| {
+                    this.http_sidebar_menu = None;
+                    this.http_import_open(Some(import_id.as_str()), cx);
+                    cx.stop_propagation();
+                },
+            );
+            let export_id = id.clone();
+            panel = item!(
+                panel,
+                "http-menu-export",
+                AppIcon::Save,
+                tr("app.http.export").to_string(),
+                false,
+                move |this, _, window, cx| {
+                    this.http_sidebar_menu = None;
+                    this.http_export_open(window, Some(export_id.as_str()), cx);
                     cx.stop_propagation();
                 },
             );
@@ -2902,7 +3472,97 @@ fn http_sidebar_context_menu(
             );
         }
     }
+    if menu.submenu_open
+        && let Some(folder) = submenu_folder
+    {
+        panel = panel.child(http_sidebar_other_submenu(colors, folder, cx));
+    }
     panel
+}
+
+/// 「添加其他类型接口」菜单项：hover 展开 WebSocket 子菜单。
+fn http_sidebar_other_menu_item(
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> impl IntoElement {
+    div()
+        .id("http-menu-add-other")
+        .debug_selector(|| "http-menu-add-other".into())
+        .h(px(26.))
+        .rounded(colors.radius)
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .text_color(colors.text)
+        .hover(move |style| style.bg(colors.hover))
+        .child(app_icon_box(AppIcon::List, 18., 13., colors.muted))
+        .child(tr("app.http.add_other_interface").to_string())
+        .child(div().flex_1())
+        .child(div().text_color(colors.muted).child("›"))
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            if *hovered
+                && let Some(menu) = this.http_sidebar_menu.as_mut()
+                && !menu.submenu_open
+            {
+                menu.submenu_open = true;
+                cx.notify();
+            }
+        }))
+}
+
+/// 「添加其他类型接口」子菜单；`folder = None` 表示最外层。
+fn http_sidebar_other_submenu(
+    colors: UiColors,
+    folder: Option<String>,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    div()
+        .debug_selector(|| "http-menu-other-submenu".into())
+        .absolute()
+        .left(px(188.))
+        .top(px(30.))
+        .w(px(200.))
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.panel_bg)
+        .occlude()
+        .shadow(vec![box_shadow(
+            px(0.),
+            px(14.),
+            px(30.),
+            px(0.),
+            hsla(0., 0., 0., 0.18),
+        )])
+        .p_1()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .id("http-menu-add-websocket")
+                .debug_selector(|| "http-menu-add-websocket".into())
+                .h(px(26.))
+                .rounded(colors.radius)
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .text_color(colors.text)
+                .hover(move |style| style.bg(colors.hover))
+                .child(app_icon_box(AppIcon::Broadcast, 18., 13., colors.muted))
+                .child(tr("app.http.websocket").to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.http_sidebar_menu = None;
+                        this.open_websocket_in_folder(folder.clone(), cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+        )
 }
 
 
@@ -2953,7 +3613,7 @@ fn http_var_query_at(text: &str, caret: usize) -> Option<(std::ops::Range<usize>
     }
     if !fragment
         .chars()
-        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '$'))
     {
         return None;
     }
@@ -3006,6 +3666,34 @@ fn http_tokenize_input(input: &Entity<InputState>, window: &mut Window, cx: &mut
     input.update(cx, |input, cx| input.set_value(content, window, cx));
 }
 
+/// URL 输入失焦时的 token：环境变量 chip + 路径变量 `:name` 高亮。
+fn http_tokenize_url_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    let text = input.read(cx).value().to_string();
+    let mut spans: Vec<(std::ops::Range<usize>, String)> = http_template_spans(&text);
+    for (range, name) in http_path_variable_spans(&text) {
+        spans.push((range, format!("pathvar:{name}")));
+    }
+    spans.sort_by_key(|(range, _)| range.start);
+    if spans.is_empty() {
+        http_plain_input(input, window, cx);
+        return;
+    }
+    if !input.read(cx).tokens().is_empty() {
+        return;
+    }
+    let mut content = InputContent::new(text.clone());
+    for (range, id) in spans {
+        let slice = text[range.clone()].to_string();
+        if let Ok(next) = content
+            .clone()
+            .with_token(range, InlineToken::new(id, slice))
+        {
+            content = next;
+        }
+    }
+    input.update(cx, |input, cx| input.set_value(content, window, cx));
+}
+
 fn http_plain_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     if input.read(cx).tokens().is_empty() {
         return;
@@ -3021,6 +3709,23 @@ fn http_token_renderer(
 ) -> impl Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement + 'static {
     move |context, _, _| {
         let name = context.token().id().to_string();
+        // 路径变量只做高亮，不把值替换到地址栏，保持 `:name` 可见。
+        if name.starts_with("pathvar:") {
+            return div()
+                .px(px(2.))
+                .max_w(context.available_width())
+                .overflow_hidden()
+                .rounded(px(3.))
+                .bg(colors.warning.opacity(0.16))
+                .text_color(colors.warning)
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(context.token().text().to_string()),
+                )
+                .into_any_element();
+        }
         let (display, missing) = match values.get(&name) {
             Some((value, missing)) => (value.clone(), *missing),
             None => (context.token().text().to_string(), false),
@@ -3106,6 +3811,95 @@ fn http_template_card(rows: &[(String, String, bool)], colors: UiColors) -> Div 
         );
     }
     card
+}
+
+/// URL 路径在整段文本里的字节区间：跳过协议、主机、查询串与 fragment。
+///
+/// 只把真正的路径段当作 `:name` 的识别范围，避免把端口里的冒号误判成变量。
+fn http_url_path_range(url: &str) -> std::ops::Range<usize> {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let start = match url.find("://") {
+        Some(scheme_end) if scheme_end < end => {
+            let host_start = scheme_end + 3;
+            url[host_start..end]
+                .find('/')
+                .map(|offset| host_start + offset)
+                .unwrap_or(end)
+        }
+        _ => 0,
+    };
+    start..end
+}
+
+/// 路径里形如 `:name` 的整段占位符；名称只接受字母数字、`_`、`-`。
+fn http_path_variable_spans(url: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let range = http_url_path_range(url);
+    let mut spans = Vec::new();
+    let mut start = range.start;
+    while start < range.end {
+        let end = url[start..range.end]
+            .find('/')
+            .map(|offset| start + offset)
+            .unwrap_or(range.end);
+        let segment = &url[start..end];
+        if let Some(name) = segment.strip_prefix(':')
+            && !name.is_empty()
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        {
+            spans.push((start..end, name.to_string()));
+        }
+        start = if end < range.end { end + 1 } else { range.end };
+    }
+    spans
+}
+
+/// URL 里的路径变量名，按首次出现顺序去重。
+fn http_path_variable_names(url: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for (_, name) in http_path_variable_spans(url) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// 把路径变量值按 URL 路径段规则百分号编码；`/` 也会被编码，避免值改变路径层级。
+fn http_encode_path_segment(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// 用已解析、已编码的值替换路径里的 `:name`；未提供的名字保持原样。
+fn http_apply_path_variables(
+    url: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let spans = http_path_variable_spans(url);
+    if spans.is_empty() {
+        return url.to_string();
+    }
+    let mut updated = String::with_capacity(url.len());
+    let mut last = 0;
+    for (range, name) in spans {
+        updated.push_str(&url[last..range.start]);
+        match values.get(&name) {
+            Some(value) => updated.push_str(value),
+            None => updated.push_str(&url[range.clone()]),
+        }
+        last = range.end;
+    }
+    updated.push_str(&url[last..]);
+    updated
 }
 
 /// 完整 URL 模式：显式 http(s)，或以模板开头的 URL（`{{base}}/...`）。
@@ -3673,7 +4467,7 @@ fn http_request_content(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let (url_input, headers_input, body_input, tests_input) =
+    let (url_input, headers_input, body_input) =
         this.http_request_inputs(tab_id, request, window, cx);
     let section = *this.http_request_section.entry(tab_id).or_default();
     let header_rows = this.http_header_rows(tab_id, &headers_input, window, cx);
@@ -3704,6 +4498,9 @@ fn http_request_content(
     let (save_url, save_headers, save_body) =
         (url_input.clone(), headers_input.clone(), body_input.clone());
     let url_value = url_input.read(cx).value().to_string();
+    // 路径变量从地址自动推导：出现 `:name` 才显示第二张表。
+    let path_names = http_path_variable_names(&url_value);
+    let path_rows = this.http_path_param_rows(tab_id, &path_names, window, cx);
     let full_url = http_url_is_absolute(&url_value);
     // 输入框始终可编辑；失焦时 `{{var}}` 渲染成 chip，悬停显示变量值。
     let url_tokens = this.http_token_values(tab_id, &url_value, cx);
@@ -3787,22 +4584,53 @@ fn http_request_content(
                     }
                 })),
         )
-        .child(
-            Button::new(("http-save", tab_id.0))
-                .debug_selector(move || format!("http-save:{}", tab_id.0))
-                .label(tr("app.http.save"))
-                .small()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.save_http_request(
-                        tab_id,
-                        &save_url,
-                        &save_headers,
-                        &save_body,
-                        window,
-                        cx,
-                    );
-                })),
-        );
+        .child({
+            let owner = cx.entity();
+            let saved = this.http_tab_saved_id.contains_key(&tab_id);
+            div()
+                .debug_selector(move || format!("http-save-split:{}", tab_id.0))
+                .child(
+                    DropdownButton::new(("http-save-split", tab_id.0))
+                        .button(
+                            Button::new(("http-save", tab_id.0))
+                                .debug_selector(move || format!("http-save:{}", tab_id.0))
+                                .label(tr("app.http.save"))
+                                .small()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.save_http_request(
+                                        tab_id,
+                                        &save_url,
+                                        &save_headers,
+                                        &save_body,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            let owner = owner.clone();
+                            menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div()
+                                        .debug_selector(|| "http-save-as-case".to_string())
+                                        .w_full()
+                                        .px_2()
+                                        .py_1p5()
+                                        .flex()
+                                        .items_center()
+                                        .text_size(ui_text_size(12.))
+                                        .child(tr("app.http.save_as_case"))
+                                })
+                                .disabled(!saved)
+                                .on_click(move |_, window, cx| {
+                                    owner.update(cx, |this, cx| {
+                                        this.http_case_dialog_open(tab_id, window, cx);
+                                    });
+                                }),
+                            )
+                        }),
+                )
+        });
 
     // 分区标签：同一时刻只显示一个编辑器，避免两块空白输入框并排。
     let reload_headers = headers_input.clone();
@@ -4101,6 +4929,7 @@ fn http_request_content(
                                     .checked(enabled)
                                     .on_click(cx.listener(move |this, checked, window, cx| {
                                         this.http_param_enabled.insert((tab_id, index), *checked);
+                                        this.http_mark_dirty(tab_id, cx);
                                         this.http_sync_params_to_url(tab_id, window, cx);
                                         cx.notify();
                                     })),
@@ -4341,7 +5170,174 @@ fn http_request_content(
                                 .child(app_icon(AppIcon::Bot, 14., colors.muted)),
                         ),
                 );
-            div().flex_none().px_3().pb_2().child(
+            let path_table = (!path_names.is_empty()).then(|| {
+                let mut path_rows_div = div().flex().flex_col();
+                for (name, value, description) in path_rows {
+                    let selector_name = name.clone();
+                    path_rows_div = path_rows_div.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "http-path-param-row-{}-{}",
+                                tab_id.0, name
+                            )))
+                            .debug_selector(move || {
+                                format!("http-path-param-row:{}:{}", tab_id.0, selector_name)
+                            })
+                            .h(px(34.))
+                            .flex()
+                            .items_center()
+                            .border_t_1()
+                            .border_color(colors.border_soft)
+                            .bg(colors.input_bg)
+                            .hover(move |style| style.bg(colors.hover))
+                            .child(
+                                div()
+                                    .w(px(34.))
+                                    .flex_none()
+                                    .h_full()
+                                    .border_r_1()
+                                    .border_color(colors.border_soft),
+                            )
+                            .child(
+                                div()
+                                    .w(px(180.))
+                                    .flex_none()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .px_2()
+                                    .border_r_1()
+                                    .border_color(colors.border_soft)
+                                    .text_color(colors.warning)
+                                    .child(format!(":{name}")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .border_r_1()
+                                    .border_color(colors.border_soft)
+                                    .debug_selector({
+                                        let selector =
+                                            format!("http-path-param-value:{}:{}", tab_id.0, name);
+                                        move || selector.clone()
+                                    })
+                                    .child(
+                                        Input::new(&value)
+                                            .h(px(28.))
+                                            .border_0()
+                                            .bg(gpui::transparent_black()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .border_r_1()
+                                    .border_color(colors.border_soft)
+                                    .debug_selector({
+                                        let selector = format!(
+                                            "http-path-param-description:{}:{}",
+                                            tab_id.0, name
+                                        );
+                                        move || selector.clone()
+                                    })
+                                    .child(
+                                        Input::new(&description)
+                                            .h(px(28.))
+                                            .border_0()
+                                            .bg(gpui::transparent_black()),
+                                    ),
+                            )
+                            .child(div().w(px(74.)).flex_none()),
+                    );
+                }
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(ui_text_size(11.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(colors.muted)
+                            .child(tr("app.http.path_variables")),
+                    )
+                    .child(
+                        div()
+                            .max_h(px(200.))
+                            .min_h(px(0.))
+                            .overflow_y_scrollbar()
+                            .rounded(colors.radius_lg)
+                            .border_1()
+                            .border_color(colors.border_soft)
+                            .bg(colors.input_bg)
+                            .child(
+                                div()
+                                    .h(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .bg(colors.panel_alt)
+                                    .text_size(ui_text_size(11.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(colors.muted)
+                                    .child(div().w(px(34.)).flex_none().h_full())
+                                    .child(
+                                        div()
+                                            .w(px(180.))
+                                            .flex_none()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .px_2()
+                                            .border_r_1()
+                                            .border_color(colors.border_soft)
+                                            .child(tr("app.http.param_key")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .px_2()
+                                            .border_r_1()
+                                            .border_color(colors.border_soft)
+                                            .child(tr("app.http.param_value")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .px_2()
+                                            .border_r_1()
+                                            .border_color(colors.border_soft)
+                                            .child(tr("app.http.param_description")),
+                                    )
+                                    .child(div().w(px(74.)).flex_none()),
+                            )
+                            .child(path_rows_div),
+                    )
+            });
+            let mut params_section = div()
+                .flex_none()
+                .px_3()
+                .pb_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
                 div()
                     .relative()
                     .flex_none()
@@ -4413,7 +5409,11 @@ fn http_request_content(
                             ),
                     )
                     .vertical_scrollbar(&param_scroll),
-            )
+            );
+            if let Some(path_table) = path_table {
+                params_section = params_section.child(path_table);
+            }
+            params_section
         }
         HttpRequestSection::Headers => {
             let toggle_headers = headers_input.clone();
@@ -5011,6 +6011,7 @@ fn http_request_content(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.http_body_kinds.insert(tab_id, value);
+                            this.http_mark_dirty(tab_id, cx);
                             cx.notify();
                             cx.stop_propagation();
                         }),
@@ -5068,6 +6069,7 @@ fn http_request_content(
                                 // set_value 不触发 Change，切换语言后手动刷新诊断。
                                 this.http_validate_body_json(tab_id, cx);
                             }
+                            this.http_mark_dirty(tab_id, cx);
                             cx.notify();
                             cx.stop_propagation();
                         }),
@@ -5081,6 +6083,14 @@ fn http_request_content(
                 HttpBodyKind::Raw => Some(language.content_type()),
                 HttpBodyKind::Urlencoded => Some("application/x-www-form-urlencoded"),
                 HttpBodyKind::FormData => Some("multipart/form-data"),
+                HttpBodyKind::Binary => {
+                    let path = body_input.read(cx).value().to_string();
+                    if path.trim().is_empty() {
+                        None
+                    } else {
+                        Some(http_binary_content_type(&path))
+                    }
+                }
             };
             let toolbar = div()
                 .h(px(38.))
@@ -5100,6 +6110,7 @@ fn http_request_content(
                     HttpBodyKind::Urlencoded,
                 ))
                 .child(kind_tab(tr("app.http.body_raw"), HttpBodyKind::Raw))
+                .child(kind_tab(tr("app.http.body_binary"), HttpBodyKind::Binary))
                 .when(kind == HttpBodyKind::Raw, |this| {
                     this.child(
                         div()
@@ -5158,11 +6169,22 @@ fn http_request_content(
                     .get(&(tab_id, index))
                     .cloned()
                     .expect("请求体 value 输入框必须已创建");
+                let content_type_input = this
+                    .http_body_content_type_inputs
+                    .get(&(tab_id, index))
+                    .cloned()
+                    .expect("请求体 Content-Type 输入框必须已创建");
                 let enabled = this
                     .http_body_enabled
                     .get(&(tab_id, index))
                     .copied()
                     .unwrap_or(true);
+                let is_file = this
+                    .http_body_is_file
+                    .get(&(tab_id, index))
+                    .copied()
+                    .unwrap_or(false);
+                let form_data = kind == HttpBodyKind::FormData;
                 rows = rows.child(
                     div()
                         .id(SharedString::from(format!(
@@ -5195,6 +6217,7 @@ fn http_request_content(
                                     .checked(enabled)
                                     .on_click(cx.listener(move |this, checked, _, cx| {
                                         this.http_body_enabled.insert((tab_id, index), *checked);
+                                        this.http_mark_dirty(tab_id, cx);
                                         cx.notify();
                                     })),
                                 ),
@@ -5234,6 +6257,76 @@ fn http_request_content(
                                 .items_center()
                                 .border_r_1()
                                 .border_color(colors.border_soft)
+                                .when(form_data, |this| {
+                                    this.child(
+                                        Button::new(SharedString::from(format!(
+                                            "http-body-file-toggle-{}-{}",
+                                            tab_id.0, index
+                                        )))
+                                        .debug_selector({
+                                            let selector = format!(
+                                                "http-body-file-toggle:{}:{}",
+                                                tab_id.0, index
+                                            );
+                                            move || selector.clone()
+                                        })
+                                        .label(if is_file {
+                                            tr("app.http.body_field_file")
+                                        } else {
+                                            tr("app.http.body_field_text")
+                                        })
+                                        .xsmall()
+                                        .ghost()
+                                        .on_click(cx.listener(
+                                            move |this, _, window, cx| {
+                                                if is_file {
+                                                    this.http_body_is_file
+                                                        .insert((tab_id, index), false);
+                                                    this.http_mark_dirty(tab_id, cx);
+                                                } else {
+                                                    this.http_body_is_file
+                                                        .insert((tab_id, index), true);
+                                                    this.http_pick_body_file(
+                                                        tab_id,
+                                                        HttpFileTarget::BodyField(index),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                                cx.notify();
+                                            },
+                                        )),
+                                    )
+                                })
+                                .when(form_data && is_file, |this| {
+                                    this.child(
+                                        Button::new(SharedString::from(format!(
+                                            "http-body-file-pick-{}-{}",
+                                            tab_id.0, index
+                                        )))
+                                        .debug_selector({
+                                            let selector = format!(
+                                                "http-body-file-pick:{}:{}",
+                                                tab_id.0, index
+                                            );
+                                            move || selector.clone()
+                                        })
+                                        .label(tr("app.http.body_choose_file"))
+                                        .xsmall()
+                                        .ghost()
+                                        .on_click(cx.listener(
+                                            move |this, _, window, cx| {
+                                                this.http_pick_body_file(
+                                                    tab_id,
+                                                    HttpFileTarget::BodyField(index),
+                                                    window,
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            },
+                                        )),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex_1()
@@ -5251,6 +6344,38 @@ fn http_request_content(
                                         ),
                                 ),
                         )
+                        .when(form_data, |this| {
+                            this.child(
+                                div()
+                                    .w(px(170.))
+                                    .flex_none()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .border_r_1()
+                                    .border_color(colors.border_soft)
+                                    .when(is_file, |this| {
+                                        this.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .debug_selector({
+                                                    let selector = format!(
+                                                        "http-body-content-type:{}:{}",
+                                                        tab_id.0, index
+                                                    );
+                                                    move || selector.clone()
+                                                })
+                                                .child(
+                                                    Input::new(&content_type_input)
+                                                        .h(px(28.))
+                                                        .border_0()
+                                                        .bg(gpui::transparent_black()),
+                                                ),
+                                        )
+                                    }),
+                            )
+                        })
                         .child(
                             div()
                                 .w(px(34.))
@@ -5333,6 +6458,20 @@ fn http_request_content(
                                         .px_2()
                                         .child(tr("app.http.param_value")),
                                 )
+                                .when(kind == HttpBodyKind::FormData, |this| {
+                                    this.child(
+                                        div()
+                                            .w(px(170.))
+                                            .flex_none()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .px_2()
+                                            .border_l_1()
+                                            .border_color(colors.border_soft)
+                                            .child(tr("app.http.body_content_type")),
+                                    )
+                                })
                                 .child(div().w(px(34.)).flex_none().h_full()),
                         )
                         .child(rows)
@@ -5373,7 +6512,10 @@ fn http_request_content(
                                         .text_color(colors.muted)
                                         .child(tr("app.http.body_add_field")),
                                 )
-                                .child(div().flex_1().h_full()),
+                                .child(div().flex_1().h_full())
+                                .when(kind == HttpBodyKind::FormData, |this| {
+                                    this.child(div().w(px(170.)).flex_none().h_full())
+                                }),
                         ),
                 )
                 .vertical_scrollbar(&scroll);
@@ -5452,11 +6594,67 @@ fn http_request_content(
                         HttpBodyKind::Urlencoded | HttpBodyKind::FormData => {
                             div().p_2().child(table)
                         }
+                        HttpBodyKind::Binary => div()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new(("http-body-binary-pick", tab_id.0))
+                                            .debug_selector(move || {
+                                                format!("http-body-binary-pick:{}", tab_id.0)
+                                            })
+                                            .label(tr("app.http.body_choose_file"))
+                                            .small()
+                                            .outline()
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| {
+                                                    this.http_pick_body_file(
+                                                        tab_id,
+                                                        HttpFileTarget::BinaryBody,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(ui_text_size(11.))
+                                            .text_color(colors.muted)
+                                            .child(tr("app.http.body_binary_hint")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .h(px(78.))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(colors.radius)
+                                    .border_1()
+                                    .border_color(colors.border_soft)
+                                    .bg(colors.input_bg)
+                                    .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                                    .child(
+                                        Editor::new(&body_input)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .h_full(),
+                                    ),
+                            ),
                     }),
             )
         }
         HttpRequestSection::Auth => {
-            let kind = *this.http_auth_kind.entry(tab_id).or_default();
+            let kind = *this
+                .http_auth_kind
+                .entry(tab_id)
+                .or_insert(HttpAuthKind::Inherit);
             let current_label = http_auth_kinds()
                 .iter()
                 .find(|(value, _)| *value == kind)
@@ -5511,7 +6709,10 @@ fn http_request_content(
                         })
                         .on_click(move |_, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
-                                this.http_auth_kind.insert(tab_id, value);
+                                if this.http_auth_kind.insert(tab_id, value) != Some(value) {
+                                    this.http_oauth2_status.remove(&tab_id);
+                                    this.http_mark_dirty(tab_id, cx);
+                                }
                                 cx.notify();
                             });
                         }),
@@ -5562,7 +6763,26 @@ fn http_request_content(
             } else {
                 // 左右结构（Postman 同款）：标签在左，控件在右。
                 let mut form = div().flex().flex_col().gap_3().w_full().max_w(px(560.));
+                let oauth2_grant = if kind == HttpAuthKind::OAuth2 {
+                    this.http_auth_value(
+                        tab_id,
+                        fluxdb_app::http_auth_keys::GRANT_TYPE,
+                        cx,
+                    )
+                    .trim()
+                    .to_string()
+                } else {
+                    String::new()
+                };
                 for spec in http_auth_field_specs(kind) {
+                    if kind == HttpAuthKind::OAuth2
+                        && !fluxdb_app::http_auth_oauth2_field_visible(
+                            &oauth2_grant,
+                            spec.key,
+                        )
+                    {
+                        continue;
+                    }
                     let label = tr(spec.label);
                     let control = if spec.multiline {
                         let state = this.http_auth_textarea(
@@ -5574,6 +6794,35 @@ fn http_request_content(
                             cx,
                         );
                         div().child(Textarea::new(&state).h(px(110.)))
+                    } else if kind == HttpAuthKind::OAuth2
+                        && spec.key == fluxdb_app::http_auth_keys::PKCE
+                    {
+                        // PKCE 开关写回隐藏的文本字段，保持保存/恢复链路一致。
+                        let input = this.http_auth_input(
+                            tab_id,
+                            spec.key,
+                            label.clone(),
+                            spec.default,
+                            window,
+                            cx,
+                        );
+                        let checked = input.read(cx).value() != "false";
+                        let input_for_click = input.clone();
+                        div().child(
+                            Switch::new(SharedString::from(format!(
+                                "http-auth-pkce-{}",
+                                tab_id.0
+                            )))
+                            .small()
+                            .checked(checked)
+                            .color(colors.success)
+                            .on_click(cx.listener(move |_this, checked, window, cx| {
+                                let value = if *checked { "true" } else { "false" };
+                                input_for_click.update(cx, |input, cx| {
+                                    input.set_value(value, window, cx)
+                                });
+                            })),
+                        )
                     } else {
                         let input = this.http_auth_input(
                             tab_id,
@@ -5604,6 +6853,50 @@ fn http_request_content(
                                     .child(label),
                             )
                             .child(div().flex_1().min_w(px(0.)).child(control)),
+                    );
+                }
+                if kind == HttpAuthKind::OAuth2 && oauth2_grant == "authorization_code" {
+                    let config = this.http_auth_config(tab_id, cx);
+                    let status = this
+                        .http_oauth2_status
+                        .get(&tab_id)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            match fluxdb_app::http_oauth2_token_status(&config.fields) {
+                                fluxdb_app::HttpOAuth2TokenStatus::Valid => {
+                                    tr("app.http.auth.oauth2_authorized").to_string()
+                                }
+                                _ => tr("app.http.auth.oauth2_not_authorized").to_string(),
+                            }
+                        });
+                    form = form.child(
+                        div()
+                            .debug_selector(move || {
+                                format!("http-auth-oauth2-authorize:{}", tab_id.0)
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "http-auth-oauth2-authorize-{}",
+                                    tab_id.0
+                                )))
+                                .label(tr("app.http.auth.oauth2_authorize"))
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.http_oauth2_authorize(tab_id, cx)
+                                })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(ui_text_size(11.))
+                                    .text_color(colors.muted)
+                                    .child(status),
+                            ),
                     );
                 }
                 form
@@ -5668,36 +6961,17 @@ fn http_request_content(
                 .child(div().flex_none().w(px(1.)).bg(colors.border))
                 .child(right)
         }
-        HttpRequestSection::Scripts => {
-            let pre_section = this.http_script_section(
-                tab_id,
-                false,
-                tr("app.http.scripts_pre"),
-                colors,
-                window,
-                cx,
-            );
-            let post_section = this.http_script_section(
-                tab_id,
-                true,
-                tr("app.http.scripts_post"),
-                colors,
-                window,
-                cx,
-            );
-            div()
-                .flex_1()
-                .min_h(px(0.))
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(pre_section)
-                .child(post_section)
-        }
+        HttpRequestSection::Scripts => this.http_scripts_panel(tab_id, colors, window, cx),
         HttpRequestSection::Settings => {
-            let transport = request.transport;
+            let transport = request.transport.clone();
+            let use_global = transport.use_global;
             let timeout_input = this.http_transport_timeout_input(tab_id, window, cx);
+            let proxy_input =
+                this.http_transport_text_input(tab_id, HttpTransportText::ProxyUrl, window, cx);
+            let cert_input =
+                this.http_transport_text_input(tab_id, HttpTransportText::ClientCert, window, cx);
+            let key_input =
+                this.http_transport_text_input(tab_id, HttpTransportText::ClientKey, window, cx);
             let switch_row = |id: (&'static str, u64), checked: bool| {
                 Switch::new(SharedString::from(format!("{}-{}", id.0, id.1)))
                     .small()
@@ -5712,63 +6986,142 @@ fn http_request_content(
                 .flex_col()
                 .gap_4()
                 .child(http_settings_row(
-                    tr("app.http.settings_timeout"),
-                    tr("app.http.settings_timeout_help"),
-                    Input::new(&timeout_input)
-                        .small()
-                        .w(px(120.))
+                    tr("app.http.settings_use_global"),
+                    tr("app.http.settings_use_global_help"),
+                    div()
+                        .debug_selector(move || {
+                            format!("http-transport-use-global:{}", tab_id.0)
+                        })
+                        .child(
+                            switch_row(("http-transport-use-global", tab_id.0), use_global)
+                                .on_click(cx.listener(move |this, checked, _, cx| {
+                                    this.http_set_transport(
+                                        tab_id,
+                                        move |transport| transport.use_global = *checked,
+                                        cx,
+                                    );
+                                })),
+                        )
                         .into_any_element(),
                     colors,
                 ))
-                .child(http_settings_row(
-                    tr("app.http.settings_follow_redirects"),
-                    tr("app.http.settings_follow_redirects_help"),
-                    switch_row(
-                        ("http-transport-follow-redirects", tab_id.0),
-                        transport.follow_redirects,
+                .when(use_global, |this| {
+                    this.child(
+                        div()
+                            .rounded(colors.radius)
+                            .bg(colors.panel_alt)
+                            .p_3()
+                            .text_size(ui_text_size(11.))
+                            .text_color(colors.muted)
+                            .child(tr("app.http.settings_global_hint")),
                     )
-                    .on_click(cx.listener(move |this, checked, _, cx| {
-                        this.http_set_transport(
-                            tab_id,
-                            move |transport| transport.follow_redirects = *checked,
-                            cx,
-                        );
-                    }))
-                    .into_any_element(),
-                    colors,
-                ))
+                })
+                .when(!use_global, |this| {
+                    this.child(http_settings_row(
+                        tr("app.http.settings_timeout"),
+                        tr("app.http.settings_timeout_help"),
+                        Input::new(&timeout_input)
+                            .small()
+                            .w(px(120.))
+                            .into_any_element(),
+                        colors,
+                    ))
+                    .child(http_settings_row(
+                        tr("app.http.settings_proxy"),
+                        tr("app.http.settings_proxy_help"),
+                        Input::new(&proxy_input)
+                            .small()
+                            .w(px(320.))
+                            .into_any_element(),
+                        colors,
+                    ))
+                    .child(http_settings_row(
+                        tr("app.http.settings_client_cert"),
+                        tr("app.http.settings_client_cert_help"),
+                        Input::new(&cert_input)
+                            .small()
+                            .w(px(320.))
+                            .into_any_element(),
+                        colors,
+                    ))
+                    .child(http_settings_row(
+                        tr("app.http.settings_client_key"),
+                        tr("app.http.settings_client_key_help"),
+                        Input::new(&key_input)
+                            .small()
+                            .w(px(320.))
+                            .into_any_element(),
+                        colors,
+                    ))
+                    .child(http_settings_row(
+                        tr("app.http.settings_follow_redirects"),
+                        tr("app.http.settings_follow_redirects_help"),
+                        switch_row(
+                            ("http-transport-follow-redirects", tab_id.0),
+                            transport.follow_redirects,
+                        )
+                        .on_click(cx.listener(move |this, checked, _, cx| {
+                            this.http_set_transport(
+                                tab_id,
+                                move |transport| transport.follow_redirects = *checked,
+                                cx,
+                            );
+                        }))
+                        .into_any_element(),
+                        colors,
+                    ))
+                    .child(http_settings_row(
+                        tr("app.http.settings_verify_tls"),
+                        tr("app.http.settings_verify_tls_help"),
+                        switch_row(
+                            ("http-transport-verify-tls", tab_id.0),
+                            transport.verify_tls,
+                        )
+                        .on_click(cx.listener(move |this, checked, _, cx| {
+                            this.http_set_transport(
+                                tab_id,
+                                move |transport| transport.verify_tls = *checked,
+                                cx,
+                            );
+                        }))
+                        .into_any_element(),
+                        colors,
+                    ))
+                    .child(http_settings_row(
+                        tr("app.http.settings_cookie_jar"),
+                        tr("app.http.settings_cookie_jar_help"),
+                        switch_row(
+                            ("http-transport-cookie-jar", tab_id.0),
+                            transport.use_cookie_jar,
+                        )
+                        .on_click(cx.listener(move |this, checked, _, cx| {
+                            this.http_set_transport(
+                                tab_id,
+                                move |transport| transport.use_cookie_jar = *checked,
+                                cx,
+                            );
+                        }))
+                        .into_any_element(),
+                        colors,
+                    ))
+                })
+                // Cookie jar 是全局配置，入口不受「使用全局网络配置」开关影响。
                 .child(http_settings_row(
-                    tr("app.http.settings_verify_tls"),
-                    tr("app.http.settings_verify_tls_help"),
-                    switch_row(
-                        ("http-transport-verify-tls", tab_id.0),
-                        transport.verify_tls,
-                    )
-                    .on_click(cx.listener(move |this, checked, _, cx| {
-                        this.http_set_transport(
-                            tab_id,
-                            move |transport| transport.verify_tls = *checked,
-                            cx,
-                        );
-                    }))
-                    .into_any_element(),
-                    colors,
-                ))
-                .child(http_settings_row(
-                    tr("app.http.settings_cookie_jar"),
-                    tr("app.http.settings_cookie_jar_help"),
-                    switch_row(
-                        ("http-transport-cookie-jar", tab_id.0),
-                        transport.use_cookie_jar,
-                    )
-                    .on_click(cx.listener(move |this, checked, _, cx| {
-                        this.http_set_transport(
-                            tab_id,
-                            move |transport| transport.use_cookie_jar = *checked,
-                            cx,
-                        );
-                    }))
-                    .into_any_element(),
+                    tr("app.http.cookie_manage"),
+                    tr("app.http.cookie_jar_help"),
+                    Button::new(("http-cookie-manage-settings", tab_id.0))
+                        .debug_selector(move || {
+                            format!("http-cookie-manage-settings:{}", tab_id.0)
+                        })
+                        .label(tr("app.http.cookie_manage_action"))
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.http_env_manager_open_modal(window, cx);
+                            this.http_env_sidebar = HttpEnvSidebarSection::Cookies;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
                     colors,
                 ))
         }
@@ -5796,7 +7149,14 @@ fn http_request_content(
                 .filter(|name| name.to_lowercase().contains(&query))
                 .cloned()
                 .collect();
+            names.extend(
+                fluxdb_app::http_dynamic_variable_names()
+                    .iter()
+                    .filter(|name| name.to_lowercase().contains(&query))
+                    .map(|name| name.to_string()),
+            );
             names.sort();
+            names.dedup();
             if names.is_empty() {
                 return None;
             }
@@ -5907,20 +7267,50 @@ fn http_request_content(
         .http_response_section
         .entry(tab_id)
         .or_insert(HttpResponseSection::Body);
-    let test_results = this
-        .http_response_test_results
+    // 失败态没有响应体/Cookies/示例；这些分区统一落到「请求异常」。
+    // 成功态若残留上次失败的异常分区，回到响应体。
+    let response_section = if request.response.is_none() && request.error.is_some() {
+        match response_section {
+            HttpResponseSection::Error
+            | HttpResponseSection::Headers
+            | HttpResponseSection::Code
+            | HttpResponseSection::Console => response_section,
+            _ => HttpResponseSection::Error,
+        }
+    } else if request.error.is_none() && response_section == HttpResponseSection::Error {
+        HttpResponseSection::Body
+    } else {
+        response_section
+    };
+    let has_result = request.response.is_some() || request.error.is_some();
+    // 只在「代码」分区打开时生成，避免每帧复制较大的请求体。
+    let show_code = has_result && response_section == HttpResponseSection::Code;
+    let code_kind = this
+        .http_code_snippet_kind
         .get(&tab_id)
-        .cloned()
-        .unwrap_or_default();
+        .copied()
+        .unwrap_or(HttpCodeSnippetKind::Curl);
+    // 克隆一次，避免与后续 `&mut self` 的表单/搜索框初始化冲突。
+    let sent_request = this.http_last_sent_requests.get(&tab_id).cloned();
+    let code_snippets = if show_code {
+        this.http_code_snippets_for_request(
+            tab_id,
+            request,
+            sent_request.as_ref(),
+            &url_input,
+            &headers_input,
+            &body_input,
+            cx,
+        )
+    } else {
+        Vec::new()
+    };
+    // 只读编辑器承载代码分区：支持拖选、复制与 ⌘A，行号由编辑器统一绘制。
+    let code_input = show_code.then(|| {
+        this.http_code_input(tab_id, &code_snippets, code_kind, window, cx)
+    });
     let response_panel = match (&request.response, &request.error) {
-        (_, Some(error)) => div()
-            .flex_1()
-            .min_h(px(0.))
-            .p_4()
-            .text_size(ui_text_size(13.))
-            .text_color(colors.danger)
-            .child(error.message.clone()),
-        (Some(response), None) => {
+        (Some(response), error) => {
             // 用户手动选过格式才用选择值；否则每份响应各自探测。
             let format_selection = this.http_response_body_formats.get(&tab_id).copied();
             let (body_input, effective_format) =
@@ -5931,17 +7321,52 @@ fn http_request_content(
                 .cloned()
                 .unwrap_or_default();
             let search_bar = this.http_response_search_ui(tab_id, window, cx);
+            let preview_kind = http_response_preview_kind(response, effective_format);
+            let preview_active =
+                preview_kind.is_some() && this.http_response_preview.contains(&tab_id);
+            let script_logs = this
+                .http_script_logs
+                .get(&tab_id)
+                .cloned()
+                .unwrap_or_default();
             http_response_panel(
                 tab_id,
                 response,
+                error.as_ref(),
+                sent_request.as_ref(),
                 &request.url,
                 response_section,
                 effective_format,
+                preview_kind,
+                preview_active,
                 &body_input,
                 search_bar.as_ref(),
                 &cookie_rows,
-                &tests_input,
-                &test_results,
+                &code_snippets,
+                code_kind,
+                code_input.as_ref(),
+                &script_logs,
+                colors,
+                cx,
+            )
+        }
+        (None, Some(error)) => {
+            // 传输层失败没有响应体，仍保留同一套响应区：异常 / 实际请求头 / 代码 / 控制台。
+            let script_logs = this
+                .http_script_logs
+                .get(&tab_id)
+                .cloned()
+                .unwrap_or_default();
+            http_error_panel(
+                tab_id,
+                error,
+                sent_request.as_ref(),
+                &request.url,
+                response_section,
+                &code_snippets,
+                code_kind,
+                code_input.as_ref(),
+                &script_logs,
                 colors,
                 cx,
             )
@@ -6175,17 +7600,228 @@ fn http_request_content(
         )
 }
 
+/// 响应区标签按钮；成功与失败态共用，选中态由 `current` 决定。
+fn http_response_section_tab(
+    tab_id: TabId,
+    current: HttpResponseSection,
+    target: HttpResponseSection,
+    label: SharedString,
+    selector: &'static str,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> gpui::AnyElement {
+    let debug_selector = format!("http-response-section:{selector}:{}", tab_id.0);
+    div()
+        .id((selector, tab_id.0))
+        .debug_selector(move || debug_selector)
+        .h_full()
+        .px_3()
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .border_b_2()
+        .text_size(ui_text_size(12.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .when(current == target, |this| {
+            this.border_color(colors.info).text_color(colors.text)
+        })
+        .when(current != target, |this| {
+            this.border_color(gpui::transparent_black())
+                .text_color(colors.muted)
+                .hover(move |style| style.text_color(colors.text))
+        })
+        .child(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.http_response_section.insert(tab_id, target);
+                cx.stop_propagation();
+            }),
+        )
+        .into_any_element()
+}
+
+/// 请求/响应头表格；成功态展示响应头，失败态展示实际发出的请求头。
+fn http_headers_table(headers: &[(String, String)], colors: UiColors) -> gpui::AnyElement {
+    div()
+        .debug_selector(|| "http-headers-table".to_string())
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scrollbar()
+        .p_3()
+        .flex()
+        .flex_col()
+        .rounded(colors.radius)
+        .border_1()
+        .border_color(colors.border_soft)
+        .child(
+            div()
+                .h(px(30.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(colors.border_soft)
+                .bg(colors.panel_alt)
+                .text_size(ui_text_size(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.muted)
+                .child(
+                    div()
+                        .w(px(180.))
+                        .flex_none()
+                        .px_2()
+                        .child(tr("app.http.header_key")),
+                )
+                .child(div().px_2().child(tr("app.http.header_value"))),
+        )
+        .children(headers.iter().enumerate().map(|(index, (name, value))| {
+            div()
+                .min_h(px(30.))
+                .flex()
+                .items_start()
+                .border_b_1()
+                .border_color(colors.border_soft)
+                .text_size(ui_text_size(12.))
+                .child(
+                    div()
+                        .w(px(180.))
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .text_color(colors.info)
+                        .child(
+                            SelectableStyledText::new(("http-header-name", index), name.clone())
+                                .document_order(index as u64 * 2),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .px_2()
+                        .py_1()
+                        .text_color(colors.muted)
+                        .child(
+                            SelectableStyledText::new(("http-header-value", index), value.clone())
+                                .document_order(index as u64 * 2 + 1),
+                        ),
+                )
+        }))
+        .into_any_element()
+}
+
+/// 代码片段分区：切换语言、复制当前片段。成功与失败态共用。
+fn http_code_panel(
+    tab_id: TabId,
+    code_snippets: &[HttpCodeSnippet],
+    code_kind: HttpCodeSnippetKind,
+    code_input: Option<&Entity<EditorState>>,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> gpui::AnyElement {
+    let active = code_snippets
+        .iter()
+        .find(|snippet| snippet.kind == code_kind)
+        .or_else(|| code_snippets.first());
+    let copy_text = active.map(|snippet| snippet.code.clone()).unwrap_or_default();
+    let mut tab_bar = div()
+        .flex_none()
+        .h(px(34.))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_1()
+        .border_b_1()
+        .border_color(colors.border_soft);
+    for (index, snippet) in code_snippets.iter().enumerate() {
+        let kind = snippet.kind;
+        let selected = Some(kind) == active.map(|snippet| snippet.kind);
+        tab_bar = tab_bar.child(
+            div()
+                .id(("http-code-tab", tab_id.0 * 100 + index as u64))
+                .debug_selector({
+                    let selector = format!("http-code-tab:{index}");
+                    move || selector.clone()
+                })
+                .px_2()
+                .py_1()
+                .rounded(colors.radius)
+                .cursor_pointer()
+                .text_size(ui_text_size(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when(selected, |this| {
+                    this.bg(colors.tree_selected).text_color(colors.text)
+                })
+                .when(!selected, |this| {
+                    this.text_color(colors.muted)
+                        .hover(move |style| style.bg(colors.hover).text_color(colors.text))
+                })
+                .child(kind.label())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.http_code_snippet_kind.insert(tab_id, kind);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                ),
+        );
+    }
+    tab_bar = tab_bar.child(div().flex_1()).child(
+        Button::new(("http-code-copy", tab_id.0))
+            .debug_selector(move || format!("http-code-copy:{}", tab_id.0))
+            .label(tr("app.http.copy_response"))
+            .xsmall()
+            .ghost()
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+            }),
+    );
+    let body = match (active, code_input) {
+        (Some(_), Some(input)) => div()
+            .id(("http-code-view", tab_id.0))
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_hidden()
+            .child(
+                Editor::new(input)
+                    .readonly(true)
+                    .appearance(false)
+                    .bordered(false)
+                    .h_full(),
+            )
+            .into_any_element(),
+        (Some(_), None) => div().flex_1().into_any_element(),
+        (None, _) => div().flex_1().into_any_element(),
+    };
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .flex()
+        .flex_col()
+        .child(tab_bar)
+        .child(body)
+        .into_any_element()
+}
+
 fn http_response_panel(
     tab_id: TabId,
     response: &HttpResponseState,
+    error: Option<&UserFacingError>,
+    sent: Option<&HttpSentRequest>,
     request_url: &str,
     section: HttpResponseSection,
     effective_format: HttpResponseBodyFormat,
+    preview_kind: Option<HttpResponsePreviewKind>,
+    preview_active: bool,
     body_input: &Entity<EditorState>,
     search_bar: Option<&HttpResponseSearchBar>,
     cookie_rows: &[HttpResponseCookieRow],
-    tests_input: &Entity<TextareaState>,
-    test_results: &[(String, bool)],
+    code_snippets: &[HttpCodeSnippet],
+    code_kind: HttpCodeSnippetKind,
+    code_input: Option<&Entity<EditorState>>,
+    script_logs: &[HttpScriptLogEntry],
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -6204,122 +7840,59 @@ fn http_response_panel(
         status_label.clone()
     };
 
-    let body_tab = div()
-        .id(("http-response-section-body", tab_id.0))
-        .debug_selector(move || format!("http-response-section:body:{}", tab_id.0))
-        .h_full()
-        .px_3()
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .border_b_2()
-        .text_size(ui_text_size(12.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .when(section == HttpResponseSection::Body, |this| {
-            this.border_color(colors.info).text_color(colors.text)
-        })
-        .when(section != HttpResponseSection::Body, |this| {
-            this.border_color(gpui::transparent_black())
-                .text_color(colors.muted)
-                .hover(move |style| style.text_color(colors.text))
-        })
-        .child(tr("app.http.response_body"))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_response_section
-                    .insert(tab_id, HttpResponseSection::Body);
-                cx.stop_propagation();
-            }),
-        );
-    let cookies_tab = div()
-        .id(("http-response-section-cookies", tab_id.0))
-        .debug_selector(move || format!("http-response-section:cookies:{}", tab_id.0))
-        .h_full()
-        .px_3()
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .border_b_2()
-        .text_size(ui_text_size(12.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .when(section == HttpResponseSection::Cookies, |this| {
-            this.border_color(colors.info).text_color(colors.text)
-        })
-        .when(section != HttpResponseSection::Cookies, |this| {
-            this.border_color(gpui::transparent_black())
-                .text_color(colors.muted)
-                .hover(move |style| style.text_color(colors.text))
-        })
-        .child(if cookie_rows.is_empty() {
-            tr("app.http.cookies").to_string()
+    let body_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Body,
+        tr("app.http.response_body"),
+        "body",
+        colors,
+        cx,
+    );
+    let cookies_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Cookies,
+        if cookie_rows.is_empty() {
+            tr("app.http.cookies")
         } else {
-            format!("{} {}", tr("app.http.cookies"), cookie_rows.len())
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_response_section
-                    .insert(tab_id, HttpResponseSection::Cookies);
-                cx.stop_propagation();
-            }),
-        );
-    let headers_tab = div()
-        .id(("http-response-section-headers", tab_id.0))
-        .debug_selector(move || format!("http-response-section:headers:{}", tab_id.0))
-        .h_full()
-        .px_3()
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .border_b_2()
-        .text_size(ui_text_size(12.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .when(section == HttpResponseSection::Headers, |this| {
-            this.border_color(colors.info).text_color(colors.text)
-        })
-        .when(section != HttpResponseSection::Headers, |this| {
-            this.border_color(gpui::transparent_black())
-                .text_color(colors.muted)
-                .hover(move |style| style.text_color(colors.text))
-        })
-        .child(tr("app.http.response_headers"))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_response_section
-                    .insert(tab_id, HttpResponseSection::Headers);
-                cx.stop_propagation();
-            }),
-        );
-    let tests_tab = div()
-        .id(("http-response-section-tests", tab_id.0))
-        .debug_selector(move || format!("http-response-section:tests:{}", tab_id.0))
-        .h_full()
-        .px_3()
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .border_b_2()
-        .text_size(ui_text_size(12.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .when(section == HttpResponseSection::Tests, |this| {
-            this.border_color(colors.info).text_color(colors.text)
-        })
-        .when(section != HttpResponseSection::Tests, |this| {
-            this.border_color(gpui::transparent_black())
-                .text_color(colors.muted)
-                .hover(move |style| style.text_color(colors.text))
-        })
-        .child(tr("app.http.tests"))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_response_section
-                    .insert(tab_id, HttpResponseSection::Tests);
-                cx.stop_propagation();
-            }),
-        );
+            format!("{} {}", tr("app.http.cookies"), cookie_rows.len()).into()
+        },
+        "cookies",
+        colors,
+        cx,
+    );
+    let headers_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Headers,
+        tr("app.http.response_headers"),
+        "headers",
+        colors,
+        cx,
+    );
+    let code_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Code,
+        tr("app.http.code"),
+        "code",
+        colors,
+        cx,
+    );
+    let console_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Console,
+        if script_logs.is_empty() {
+            tr("app.http.console")
+        } else {
+            format!("{} {}", tr("app.http.console"), script_logs.len()).into()
+        },
+        "console",
+        colors,
+        cx,
+    );
 
     // 状态、耗时、大小放在分区标签行右侧，不再单独占一行。
     let status_summary = div()
@@ -6400,6 +7973,18 @@ fn http_response_panel(
             )
         });
 
+    // 响应已收到但后续失败（如 SSE 中断）时，额外给一个异常分区。
+    let error_tab = error.map(|_| {
+        http_response_section_tab(
+            tab_id,
+            section,
+            HttpResponseSection::Error,
+            tr("app.http.response_error"),
+            "error",
+            colors,
+            cx,
+        )
+    });
     let section_bar = div()
         .h(px(36.))
         .flex_none()
@@ -6411,7 +7996,26 @@ fn http_response_panel(
         .child(body_tab)
         .child(cookies_tab)
         .child(headers_tab)
-        .child(tests_tab)
+        .child(code_tab)
+        .child(console_tab)
+        .when_some(error_tab, |bar, tab| bar.child(tab))
+        .when(section == HttpResponseSection::Console, |bar| {
+            bar.child(http_console_clear_button(tab_id, cx))
+        })
+        .when(section == HttpResponseSection::Cookies, |bar| {
+            bar.child(
+                Button::new(("http-cookie-manage", tab_id.0))
+                    .debug_selector(move || format!("http-cookie-manage:{}", tab_id.0))
+                    .label(tr("app.http.cookie_manage"))
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.http_env_manager_open_modal(window, cx);
+                        this.http_env_sidebar = HttpEnvSidebarSection::Cookies;
+                        cx.notify();
+                    })),
+            )
+        })
         .child(div().flex_1())
         .child(status_summary)
         .child(
@@ -6423,6 +8027,17 @@ fn http_response_panel(
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(body_for_copy.clone()));
                 }),
+        )
+        .child(
+            Button::new(("http-response-save", tab_id.0))
+                .debug_selector(move || format!("http-response-save:{}", tab_id.0))
+                .label(tr("app.http.save_response"))
+                .xsmall()
+                .ghost()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.save_http_response(tab_id, cx);
+                    cx.stop_propagation();
+                })),
         );
 
     let content = match section {
@@ -6589,65 +8204,7 @@ fn http_response_panel(
             }
             table.into_any_element()
         }
-        HttpResponseSection::Headers => div()
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scrollbar()
-            .p_3()
-            .flex()
-            .flex_col()
-            .rounded(colors.radius)
-            .border_1()
-            .border_color(colors.border_soft)
-            .child(
-                div()
-                    .h(px(30.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(colors.border_soft)
-                    .bg(colors.panel_alt)
-                    .text_size(ui_text_size(11.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(colors.muted)
-                    .child(
-                        div()
-                            .w(px(180.))
-                            .flex_none()
-                            .px_2()
-                            .child(tr("app.http.header_key")),
-                    )
-                    .child(div().px_2().child(tr("app.http.header_value"))),
-            )
-            .children(response.headers.iter().map(|(name, value)| {
-                div()
-                    .min_h(px(30.))
-                    .flex()
-                    .items_start()
-                    .border_b_1()
-                    .border_color(colors.border_soft)
-                    .text_size(ui_text_size(12.))
-                    .child(
-                        div()
-                            .w(px(180.))
-                            .flex_none()
-                            .px_2()
-                            .py_1()
-                            .text_color(colors.info)
-                            .child(name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .px_2()
-                            .py_1()
-                            .text_color(colors.muted)
-                            .child(value.clone()),
-                    )
-            }))
-            .into_any_element(),
+        HttpResponseSection::Headers => http_headers_table(&response.headers, colors),
         HttpResponseSection::Body => {
             let owner = cx.entity();
             let format_trigger = Button::new(("http-response-format", tab_id.0))
@@ -6813,6 +8370,28 @@ fn http_response_panel(
                             },
                         ))
                         .child(format_trigger)
+                        .when_some(preview_kind, |this, _| {
+                            this.child(
+                                Button::new(("http-response-preview-toggle", tab_id.0))
+                                    .debug_selector(move || {
+                                        format!("http-response-preview-toggle:{}", tab_id.0)
+                                    })
+                                    .label(if preview_active {
+                                        tr("app.http.preview_source")
+                                    } else {
+                                        tr("app.http.preview")
+                                    })
+                                    .xsmall()
+                                    .ghost()
+                                    .selected(preview_active)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.http_response_preview.remove(&tab_id) {
+                                            this.http_response_preview.insert(tab_id);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(div().flex_1())
                         .when_some(search_controls, |this, controls| this.child(controls))
                         .child(
@@ -6828,96 +8407,40 @@ fn http_response_panel(
                                 })),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_hidden()
-                        .on_action(cx.listener(
-                            move |this, _: &gpui_component::input::Search, window, cx| {
-                                this.http_response_search_show(tab_id, window, cx);
-                                cx.stop_propagation();
-                            },
-                        ))
-                        .child(
-                            Editor::new(body_input)
-                                .readonly(true)
-                                .appearance(false)
-                                .bordered(false)
-                                .h_full(),
-                        ),
-                )
+                .when(!preview_active, |this| {
+                    this.child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_hidden()
+                            .on_action(cx.listener(
+                                move |this, _: &gpui_component::input::Search, window, cx| {
+                                    this.http_response_search_show(tab_id, window, cx);
+                                    cx.stop_propagation();
+                                },
+                            ))
+                            .child(
+                                Editor::new(body_input)
+                                    .readonly(true)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .h_full(),
+                            ),
+                    )
+                })
+                .when_some(preview_kind.filter(|_| preview_active), |this, kind| {
+                    this.child(http_response_preview(kind, response, tab_id, colors))
+                })
                 .into_any_element()
         }
-        HttpResponseSection::Tests => {
-            let editor_input = tests_input.clone();
-            let mut rows = div().flex().flex_col().gap_1();
-            for (label, passed) in test_results {
-                let icon = if *passed { "✓" } else { "✕" };
-                let color = if *passed {
-                    colors.success
-                } else {
-                    colors.danger
-                };
-                rows = rows.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(ui_text_size(12.))
-                        .child(div().w(px(16.)).text_color(color).child(icon))
-                        .child(div().text_color(color).child(label.clone())),
-                );
-            }
-            if test_results.is_empty() {
-                rows = rows.child(
-                    div()
-                        .text_size(ui_text_size(11.))
-                        .text_color(colors.muted)
-                        .child(tr("app.http.tests_empty")),
-                );
-            }
-            div()
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scrollbar()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .h(px(140.))
-                        .flex_none()
-                        .rounded(colors.radius)
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.input_bg)
-                        .p_2()
-                        .font_family(crate::PLATFORM_MONOSPACE_FONT)
-                        .child(Textarea::new(&editor_input).h_full()),
-                )
-                .child(
-                    div().flex().child(
-                        Button::new(("http-tests-run", tab_id.0))
-                            .debug_selector(move || format!("http-tests-run:{}", tab_id.0))
-                            .label(tr("app.http.tests_run"))
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run_http_tests(tab_id, cx);
-                            })),
-                    ),
-                )
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(colors.border_soft)
-                        .pt_2()
-                        .child(rows),
-                )
-                .into_any_element()
+        HttpResponseSection::Console => http_console_panel(tab_id, script_logs, colors),
+        HttpResponseSection::Code => {
+            http_code_panel(tab_id, code_snippets, code_kind, code_input, colors, cx)
         }
+        // 响应中途失败时也允许切到异常分区查看原因。
+        HttpResponseSection::Error => error
+            .map(|error| http_error_content(error, sent, request_url, colors))
+            .unwrap_or_else(|| div().flex_1().into_any_element()),
     };
 
     div()
@@ -6928,6 +8451,295 @@ fn http_response_panel(
         .bg(colors.panel_bg)
         .child(section_bar)
         .child(content)
+}
+
+/// 控制台清空按钮：与 Cookies 管理按钮同层级，放在分区标签行。
+fn http_console_clear_button(tab_id: TabId, cx: &mut Context<NavicatMain>) -> Button {
+    Button::new(("http-script-console-clear", tab_id.0))
+        .debug_selector(move || format!("http-script-console-clear:{}", tab_id.0))
+        .label(tr("app.http.console_clear"))
+        .xsmall()
+        .ghost()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.http_script_logs.remove(&tab_id);
+            cx.notify();
+        }))
+}
+
+/// 脚本控制台分区：日志列表。清空动作放在分区标签行，避免独占一行。
+fn http_console_panel(
+    tab_id: TabId,
+    script_logs: &[HttpScriptLogEntry],
+    colors: UiColors,
+) -> gpui::AnyElement {
+    http_script_console_list(tab_id, script_logs, colors)
+}
+
+/// 失败详情：标题、具体原因、实际请求行与底层错误原文。
+fn http_error_content(
+    error: &UserFacingError,
+    sent: Option<&HttpSentRequest>,
+    request_url: &str,
+    colors: UiColors,
+) -> gpui::AnyElement {
+    let url = sent.map(|sent| sent.url.as_str()).unwrap_or(request_url);
+    let request_line = match sent {
+        Some(sent) => format!("{} {}", sent.method, url),
+        None => url.to_string(),
+    };
+    let mut content = div()
+        .id("http-error-content")
+        .debug_selector(|| "http-error-content".to_string())
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(app_icon_box(AppIcon::TriangleAlert, 18., 14., colors.danger))
+                .child(
+                    div()
+                        .text_size(ui_text_size(13.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(colors.danger)
+                        .child(tr("app.http.error_title")),
+                ),
+        )
+        .child(
+            div()
+                .text_size(ui_text_size(13.))
+                .text_color(colors.text)
+                .child(error.message.clone()),
+        )
+        .child(
+            div()
+                .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(request_line),
+        );
+    if let Some(detail) = &error.detail {
+        content = content.child(
+            div()
+                .mt_1()
+                .p_2()
+                .rounded(colors.radius)
+                .border_1()
+                .border_color(colors.border_soft)
+                .bg(colors.panel_alt)
+                .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(detail.clone()),
+        );
+    }
+    content.into_any_element()
+}
+
+/// 传输层失败时的响应区：没有响应体，只保留异常、实际请求头、代码与控制台。
+#[allow(clippy::too_many_arguments)]
+fn http_error_panel(
+    tab_id: TabId,
+    error: &UserFacingError,
+    sent: Option<&HttpSentRequest>,
+    request_url: &str,
+    section: HttpResponseSection,
+    code_snippets: &[HttpCodeSnippet],
+    code_kind: HttpCodeSnippetKind,
+    code_input: Option<&Entity<EditorState>>,
+    script_logs: &[HttpScriptLogEntry],
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let error_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Error,
+        tr("app.http.response_error"),
+        "error",
+        colors,
+        cx,
+    );
+    let headers_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Headers,
+        tr("app.http.request_headers"),
+        "headers",
+        colors,
+        cx,
+    );
+    let code_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Code,
+        tr("app.http.code"),
+        "code",
+        colors,
+        cx,
+    );
+    let console_tab = http_response_section_tab(
+        tab_id,
+        section,
+        HttpResponseSection::Console,
+        if script_logs.is_empty() {
+            tr("app.http.console")
+        } else {
+            format!("{} {}", tr("app.http.console"), script_logs.len()).into()
+        },
+        "console",
+        colors,
+        cx,
+    );
+
+    let section_bar = div()
+        .h(px(36.))
+        .flex_none()
+        .px_2()
+        .flex()
+        .items_center()
+        .border_b_1()
+        .border_color(colors.border_soft)
+        .child(error_tab)
+        .child(headers_tab)
+        .child(code_tab)
+        .child(console_tab)
+        .when(section == HttpResponseSection::Console, |bar| {
+            bar.child(http_console_clear_button(tab_id, cx))
+        })
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(colors.danger)
+                        .border_1()
+                        .border_color(colors.danger.opacity(0.35)),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text_size(12.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(colors.danger)
+                        .child(tr("app.http.error_status")),
+                ),
+        );
+
+    let content = match section {
+        HttpResponseSection::Headers => match sent {
+            Some(sent) => http_headers_table(&parse_http_header_lines(&sent.headers), colors),
+            None => div()
+                .p_3()
+                .text_size(ui_text_size(12.))
+                .text_color(colors.muted)
+                .child(tr("app.http.console_empty"))
+                .into_any_element(),
+        },
+        HttpResponseSection::Code => {
+            http_code_panel(tab_id, code_snippets, code_kind, code_input, colors, cx)
+        }
+        HttpResponseSection::Console => http_console_panel(tab_id, script_logs, colors),
+        _ => http_error_content(error, sent, request_url, colors),
+    };
+
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .flex()
+        .flex_col()
+        .bg(colors.panel_bg)
+        .child(section_bar)
+        .child(content)
+}
+
+/// 脚本控制台列表；前置与后置按执行顺序混排，空列表给出提示。
+fn http_script_console_list(
+    tab_id: TabId,
+    logs: &[HttpScriptLogEntry],
+    colors: UiColors,
+) -> gpui::AnyElement {
+    let mut list = div()
+        .id(("http-script-console", tab_id.0))
+        .debug_selector(move || format!("http-script-console:{}", tab_id.0))
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .p_2()
+        .flex()
+        .flex_col()
+        .gap_1();
+    if logs.is_empty() {
+        return list
+            .child(
+                div()
+                    .p_3()
+                    .text_size(ui_text_size(12.))
+                    .text_color(colors.muted)
+                    .child(tr("app.http.console_empty")),
+            )
+            .into_any_element();
+    }
+    for entry in logs {
+        list = list.child(http_script_console_row(entry, colors));
+    }
+    list.into_any_element()
+}
+
+fn http_script_console_row(entry: &HttpScriptLogEntry, colors: UiColors) -> Div {
+    let level_color = match entry.level.to_ascii_lowercase().as_str() {
+        "error" => colors.danger,
+        "warn" | "warning" => colors.warning,
+        "debug" => colors.muted,
+        _ => colors.text,
+    };
+    let phase = if entry.post {
+        tr("app.http.console_post")
+    } else {
+        tr("app.http.console_pre")
+    };
+    div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .child(
+            div()
+                .w(px(52.))
+                .flex_none()
+                .text_size(ui_text_size(10.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.muted)
+                .child(phase.to_string()),
+        )
+        .child(
+            div()
+                .w(px(44.))
+                .flex_none()
+                .text_size(ui_text_size(10.))
+                .text_color(level_color)
+                .child(entry.level.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                .text_size(ui_text_size(11.))
+                .text_color(colors.text)
+                .child(entry.message.clone()),
+        )
 }
 
 fn parse_http_param_bulk(
@@ -7240,6 +9052,7 @@ impl NavicatMain {
         };
         if let Ok(formatted) = formatted {
             body.update(cx, |body, cx| body.set_value(formatted, window, cx));
+            self.http_mark_dirty(tab_id, cx);
             self.http_validate_body_json(tab_id, cx);
         }
     }
@@ -7256,16 +9069,66 @@ impl NavicatMain {
             self.http_body_enabled
                 .entry((tab_id, index))
                 .or_insert(true);
-            self.http_body_name_inputs
+            self.http_body_is_file
+                .entry((tab_id, index))
+                .or_insert(false);
+            let name = self
+                .http_body_name_inputs
                 .entry((tab_id, index))
                 .or_insert_with(|| {
                     cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.http.param_key")))
-                });
-            self.http_body_value_inputs
+                })
+                .clone();
+            let value = self
+                .http_body_value_inputs
                 .entry((tab_id, index))
                 .or_insert_with(|| {
                     cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.http.param_value")))
-                });
+                })
+                .clone();
+            let content_type = self
+                .http_body_content_type_inputs
+                .entry((tab_id, index))
+                .or_insert_with(|| {
+                    cx.new(|cx| {
+                        InputState::new(window, cx).placeholder(tr("app.http.body_content_type_hint"))
+                    })
+                })
+                .clone();
+            if let std::collections::btree_map::Entry::Vacant(entry) = self
+                .http_body_content_type_subscriptions
+                .entry((tab_id, index))
+            {
+                let subscription = cx.subscribe_in(
+                    &content_type,
+                    window,
+                    move |this: &mut NavicatMain, _input, event: &InputEvent, _window, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.http_mark_dirty(tab_id, cx);
+                        }
+                    },
+                );
+                entry.insert(subscription);
+            }
+            for (is_value, input) in [(false, name), (true, value)] {
+                if self
+                    .http_body_row_subscriptions
+                    .contains_key(&(tab_id, index, is_value))
+                {
+                    continue;
+                }
+                let subscription = cx.subscribe_in(
+                    &input,
+                    window,
+                    move |this: &mut NavicatMain, _input, event: &InputEvent, _window, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.http_mark_dirty(tab_id, cx);
+                        }
+                    },
+                );
+                self.http_body_row_subscriptions
+                    .insert((tab_id, index, is_value), subscription);
+            }
         }
         count
     }
@@ -7499,17 +9362,104 @@ impl NavicatMain {
                     .get(&(tab_id, index))
                     .copied()
                     .unwrap_or(true);
+                let content_type = self
+                    .http_body_content_type_inputs
+                    .get(&(tab_id, index))
+                    .map(|input| input.read(cx).value().trim().to_string())
+                    .unwrap_or_default();
                 Some(fluxdb_core::HttpBodyField {
                     name,
                     value,
                     enabled,
+                    is_file: self
+                        .http_body_is_file
+                        .get(&(tab_id, index))
+                        .copied()
+                        .unwrap_or(false),
+                    content_type,
                 })
             })
             .collect()
     }
 
+    /// 选择本地文件：路径写入 form-data 行或二进制正文编辑器。
+    fn http_pick_body_file(
+        &mut self,
+        tab_id: TabId,
+        target: HttpFileTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("app.http.body_choose_file").into()),
+        });
+        self._file_picker_task = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = receiver.await;
+            let _ = cx.update(|window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(path) = paths.into_iter().next() {
+                                let path = path.display().to_string();
+                                match target {
+                                    HttpFileTarget::BodyField(index) => {
+                                        if let Some(input) = this
+                                            .http_body_value_inputs
+                                            .get(&(tab_id, index))
+                                            .cloned()
+                                        {
+                                            input.update(cx, |input, cx| {
+                                                input.set_value(path, window, cx);
+                                            });
+                                        }
+                                        this.http_body_is_file.insert((tab_id, index), true);
+                                    }
+                                    HttpFileTarget::BinaryBody => {
+                                        if let Some(editor) =
+                                            this.http_body_inputs.get(&tab_id).cloned()
+                                        {
+                                            editor.update(cx, |editor, cx| {
+                                                editor.set_value(path, window, cx);
+                                            });
+                                        }
+                                    }
+                                }
+                                this.http_mark_dirty(tab_id, cx);
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        Ok(Err(error)) => {
+                            this.show_message(
+                                tr("app.http.file_picker_failed")
+                                    .replace("%{error}", &error.to_string()),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            this.show_message(
+                                tr("app.http.file_picker_failed")
+                                    .replace("%{error}", &error.to_string()),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        }));
+    }
+
     fn http_add_body_row(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         *self.http_body_row_counts.entry(tab_id).or_insert(0) += 1;
+        self.http_mark_dirty(tab_id, cx);
         cx.notify();
     }
 
@@ -7529,17 +9479,57 @@ impl NavicatMain {
                 self.http_body_value_inputs
                     .insert((tab_id, position), input);
             }
+            if let Some(input) = self
+                .http_body_content_type_inputs
+                .remove(&(tab_id, next))
+            {
+                self.http_body_content_type_inputs
+                    .insert((tab_id, position), input);
+            }
+            if let Some(subscription) = self
+                .http_body_content_type_subscriptions
+                .remove(&(tab_id, next))
+            {
+                self.http_body_content_type_subscriptions
+                    .remove(&(tab_id, position));
+                self.http_body_content_type_subscriptions
+                    .insert((tab_id, position), subscription);
+            }
             let enabled = self
                 .http_body_enabled
                 .remove(&(tab_id, next))
                 .unwrap_or(true);
             self.http_body_enabled.insert((tab_id, position), enabled);
+            let is_file = self
+                .http_body_is_file
+                .remove(&(tab_id, next))
+                .unwrap_or(false);
+            self.http_body_is_file.insert((tab_id, position), is_file);
+            for is_value in [false, true] {
+                if let Some(subscription) = self
+                    .http_body_row_subscriptions
+                    .remove(&(tab_id, next, is_value))
+                {
+                    self.http_body_row_subscriptions
+                        .remove(&(tab_id, position, is_value));
+                    self.http_body_row_subscriptions
+                        .insert((tab_id, position, is_value), subscription);
+                }
+            }
         }
         let last = count - 1;
         self.http_body_name_inputs.remove(&(tab_id, last));
         self.http_body_value_inputs.remove(&(tab_id, last));
         self.http_body_enabled.remove(&(tab_id, last));
+        self.http_body_is_file.remove(&(tab_id, last));
+        self.http_body_content_type_inputs
+            .remove(&(tab_id, last));
+        self.http_body_content_type_subscriptions
+            .remove(&(tab_id, last));
+        self.http_body_row_subscriptions
+            .retain(|(owner, row, _), _| !(*owner == tab_id && *row == last));
         self.http_body_row_counts.insert(tab_id, last);
+        self.http_mark_dirty(tab_id, cx);
         cx.notify();
     }
 
@@ -7555,6 +9545,8 @@ impl NavicatMain {
         for (index, field) in fields.iter().enumerate() {
             self.http_body_enabled
                 .insert((tab_id, index), field.enabled);
+            self.http_body_is_file
+                .insert((tab_id, index), field.is_file);
             let name = self
                 .http_body_name_inputs
                 .entry((tab_id, index))
@@ -7565,11 +9557,19 @@ impl NavicatMain {
                 .entry((tab_id, index))
                 .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
                 .clone();
+            let content_type = self
+                .http_body_content_type_inputs
+                .entry((tab_id, index))
+                .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
+                .clone();
             name.update(cx, |input, cx| {
                 input.set_value(field.name.clone(), window, cx)
             });
             value.update(cx, |input, cx| {
                 input.set_value(field.value.clone(), window, cx)
+            });
+            content_type.update(cx, |input, cx| {
+                input.set_value(field.content_type.clone(), window, cx)
             });
         }
     }
@@ -7644,6 +9644,32 @@ impl NavicatMain {
         map.get(&tab_id).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// 保存时读取脚本库条目：恢复后尚未操作过脚本分区时回落到已保存记录，
+    /// 避免一次普通保存把原有的脚本引用清空。
+    fn http_script_selections_for_save(
+        &self,
+        tab_id: TabId,
+        is_post: bool,
+    ) -> Vec<fluxdb_core::HttpScriptSelection> {
+        let map = if is_post {
+            &self.http_post_script_selections
+        } else {
+            &self.http_pre_script_selections
+        };
+        if let Some(selections) = map.get(&tab_id) {
+            return selections.clone();
+        }
+        self.http_linked_saved_request(tab_id)
+            .map(|saved| {
+                if is_post {
+                    saved.post_response_scripts.clone()
+                } else {
+                    saved.pre_request_scripts.clone()
+                }
+            })
+            .unwrap_or_default()
+    }
+
     fn http_script_selections_mut(
         &mut self,
         tab_id: TabId,
@@ -7675,6 +9701,69 @@ impl NavicatMain {
             script_id,
             enabled: true,
         });
+        self.http_mark_dirty(tab_id, cx);
+        cx.notify();
+    }
+
+    /// 添加自定义脚本条目并展开编辑器；源码仍存 `pre/post_request_source`。
+    fn http_script_add_inline(
+        &mut self,
+        tab_id: TabId,
+        is_post: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selections = self.http_script_selections_mut(tab_id, is_post);
+        if !selections
+            .iter()
+            .any(|selection| selection.script_id.is_empty())
+        {
+            selections.push(fluxdb_core::HttpScriptSelection {
+                script_id: String::new(),
+                enabled: true,
+            });
+        }
+        self.http_script_row_expanded
+            .insert((tab_id, is_post, String::new()));
+        self.http_script_editor(tab_id, is_post, window, cx);
+        self.http_mark_dirty(tab_id, cx);
+        cx.notify();
+    }
+
+    /// 清空自定义脚本：移除顺序条目并清空源码，避免只删条目后旧源码仍被执行。
+    fn http_script_clear_inline(
+        &mut self,
+        tab_id: TabId,
+        is_post: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.http_script_selections_mut(tab_id, is_post)
+            .retain(|selection| !selection.script_id.is_empty());
+        self.http_script_row_expanded
+            .remove(&(tab_id, is_post, String::new()));
+        self.http_script_editor(tab_id, is_post, window, cx)
+            .update(cx, |editor, cx| editor.set_value("", window, cx));
+        self.http_mark_dirty(tab_id, cx);
+        cx.notify();
+    }
+
+    /// 把一条脚本移到目标下标；顺序即执行顺序。
+    fn http_script_move(
+        &mut self,
+        tab_id: TabId,
+        is_post: bool,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let selections = self.http_script_selections_mut(tab_id, is_post);
+        if from >= selections.len() || to >= selections.len() || from == to {
+            return;
+        }
+        let selection = selections.remove(from);
+        selections.insert(to.min(selections.len()), selection);
+        self.http_mark_dirty(tab_id, cx);
         cx.notify();
     }
 
@@ -7684,29 +9773,46 @@ impl NavicatMain {
         is_post: bool,
         index: usize,
         enabled: bool,
+        cx: &mut Context<Self>,
     ) {
         if let Some(selection) = self
             .http_script_selections_mut(tab_id, is_post)
             .get_mut(index)
         {
             selection.enabled = enabled;
+            self.http_mark_dirty(tab_id, cx);
         }
     }
 
-    fn http_script_remove(&mut self, tab_id: TabId, is_post: bool, index: usize) {
+    fn http_script_remove(
+        &mut self,
+        tab_id: TabId,
+        is_post: bool,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
         let selections = self.http_script_selections_mut(tab_id, is_post);
         if index < selections.len() {
             selections.remove(index);
+            self.http_mark_dirty(tab_id, cx);
         }
     }
 
-    /// 折叠/展开整个前置或后置区块。
-    fn http_script_toggle_section(&mut self, tab_id: TabId, is_post: bool, cx: &mut Context<Self>) {
-        let key = (tab_id, is_post);
-        if !self.http_script_section_collapsed.remove(&key) {
-            self.http_script_section_collapsed.insert(key);
-        }
+    /// 切换脚本分区显示前置还是后置。
+    fn http_script_set_active_phase(
+        &mut self,
+        tab_id: TabId,
+        is_post: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.http_script_active_phase.insert(tab_id, is_post);
         cx.notify();
+    }
+
+    /// 该阶段是否有内联脚本或已选脚本库条目，用于左侧状态点。
+    fn http_script_phase_has_content(&self, tab_id: TabId, is_post: bool, cx: &App) -> bool {
+        !self.http_script_selections(tab_id, is_post).is_empty()
+            || !self.http_script_source(tab_id, is_post, cx).trim().is_empty()
     }
 
     /// 折叠/展开一条脚本行。
@@ -7743,26 +9849,141 @@ impl NavicatMain {
         }
         if let Some(selection) = selections.get_mut(index) {
             selection.script_id = script_id;
+            self.http_mark_dirty(tab_id, cx);
             cx.notify();
         }
     }
 
-    /// 请求内联脚本编辑器 + 选中脚本库条目的行列表；脚本库正文在弹框里编辑。
-    fn http_script_section(
+    /// 脚本分区：左侧前置/后置切换，右侧当前阶段的脚本库条目与内联编辑器。
+    fn http_scripts_panel(
+        &mut self,
+        tab_id: TabId,
+        colors: UiColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let active_post = *self.http_script_active_phase.get(&tab_id).unwrap_or(&false);
+        let pre_tab = self.http_script_phase_tab(tab_id, false, active_post, colors, cx);
+        let post_tab = self.http_script_phase_tab(tab_id, true, active_post, colors, cx);
+        let content = self.http_script_phase_content(tab_id, active_post, colors, window, cx);
+        div()
+            .p_4()
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .rounded(colors.radius_lg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_bg)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(150.))
+                            .p_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .border_r_1()
+                            .border_color(colors.border)
+                            .bg(colors.panel_alt)
+                            .child(pre_tab)
+                            .child(post_tab),
+                    )
+                    .child(content),
+            )
+    }
+
+    /// 左侧阶段入口；有内联脚本或已选脚本库条目时显示绿点。
+    fn http_script_phase_tab(
+        &self,
+        tab_id: TabId,
+        is_post: bool,
+        active_post: bool,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let phase = if is_post { "post" } else { "pre" };
+        let active = active_post == is_post;
+        let has_content = self.http_script_phase_has_content(tab_id, is_post, cx);
+        let label = if is_post {
+            tr("app.http.scripts_post")
+        } else {
+            tr("app.http.scripts_pre")
+        };
+        div()
+            .id(SharedString::from(format!(
+                "http-script-phase-{phase}-{}",
+                tab_id.0
+            )))
+            .debug_selector({
+                let selector = format!("http-script-phase-tab:{phase}:{}", tab_id.0);
+                move || selector.clone()
+            })
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded(colors.radius)
+            .cursor_pointer()
+            .when(active, |this| this.bg(colors.panel_bg))
+            .hover(move |style| style.bg(colors.hover))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(ui_text_size(12.))
+                    .when(active, |this| {
+                        this.text_color(colors.text)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    })
+                    .when(!active, |this| this.text_color(colors.muted))
+                    .child(label),
+            )
+            .when(has_content, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .w(px(6.))
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(colors.success),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.http_script_set_active_phase(tab_id, is_post, cx);
+            }))
+    }
+
+    /// 当前阶段按顺序排列的脚本：自定义脚本与脚本库条目共用一套拖拽排序。
+    fn http_script_phase_content(
         &mut self,
         tab_id: TabId,
         is_post: bool,
-        title: gpui::SharedString,
         colors: UiColors,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let phase = if is_post { "post" } else { "pre" };
         let inline_editor = self.http_script_editor(tab_id, is_post, window, cx);
-        let collapsed = self
-            .http_script_section_collapsed
-            .contains(&(tab_id, is_post));
+        let inline_source = self.http_script_source(tab_id, is_post, cx);
+        let inline_summary = inline_source
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(|line| {
+                let line = line.trim();
+                if line.chars().count() > 60 {
+                    format!("{}…", line.chars().take(60).collect::<String>())
+                } else {
+                    line.to_string()
+                }
+            })
+            .unwrap_or_else(|| tr("app.http.script_custom_empty").to_string());
         let selections = self.http_script_selections(tab_id, is_post).to_vec();
+        let has_inline = selections
+            .iter()
+            .any(|selection| selection.script_id.is_empty());
         let all_scripts: Vec<(String, String)> = self
             .http_scripts
             .iter()
@@ -7770,8 +9991,15 @@ impl NavicatMain {
             .collect();
         let mut cards = div().flex().flex_col().gap_2();
         for (index, selection) in selections.iter().enumerate() {
+            let inline = selection.script_id.is_empty();
             let script_id = selection.script_id.clone();
-            let missing = all_scripts.iter().all(|(id, _)| *id != selection.script_id);
+            let element_key = if inline {
+                "__inline__".to_string()
+            } else {
+                script_id.clone()
+            };
+            let missing =
+                !inline && all_scripts.iter().all(|(id, _)| *id != selection.script_id);
             let name = all_scripts
                 .iter()
                 .find(|(id, _)| *id == selection.script_id)
@@ -7782,16 +10010,19 @@ impl NavicatMain {
                 self.http_script_row_expanded
                     .contains(&(tab_id, is_post, script_id.clone()));
             let enabled_selector =
-                format!("http-script-row-enabled:{phase}:{}:{script_id}", tab_id.0);
+                format!("http-script-row-enabled:{phase}:{}:{element_key}", tab_id.0);
             let toggle_selector =
-                format!("http-script-row-toggle:{phase}:{}:{script_id}", tab_id.0);
-            let more_selector = format!("http-script-row-more:{phase}:{}:{script_id}", tab_id.0);
-            let row_selector = format!("http-script-row:{phase}:{}:{script_id}", tab_id.0);
+                format!("http-script-row-toggle:{phase}:{}:{element_key}", tab_id.0);
+            let more_selector = format!("http-script-row-more:{phase}:{}:{element_key}", tab_id.0);
+            let row_selector = format!("http-script-row:{phase}:{}:{element_key}", tab_id.0);
+            let owner = cx.entity();
+            let can_move_up = index > 0;
+            let can_move_down = index + 1 < selections.len();
 
-            // 头部：拖柄 | 状态圆点 | 脚本库 | 名称 …… 开关  更多  折叠
+            // 头部：拖柄 | 启用状态 | 类型/名称 …… 开关  更多  折叠
             let header = div()
                 .id(SharedString::from(format!(
-                    "http-script-row-{phase}-{}-{script_id}",
+                    "http-script-row-{phase}-{}-{element_key}",
                     tab_id.0
                 )))
                 .debug_selector(move || row_selector)
@@ -7800,11 +10031,31 @@ impl NavicatMain {
                 .gap_2()
                 .px_3()
                 .py_2()
-                .child(app_icon_box(AppIcon::GripVertical, 16., 12., colors.muted))
                 .child(
                     div()
                         .id(SharedString::from(format!(
-                            "http-script-row-check-{phase}-{}-{script_id}",
+                            "http-script-grip-{phase}-{}-{element_key}",
+                            tab_id.0
+                        )))
+                        .flex_none()
+                        .cursor_pointer()
+                        .on_drag(
+                            DraggedHttpScript {
+                                tab_id,
+                                is_post,
+                                index,
+                            },
+                            |drag, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.new(|_| *drag)
+                            },
+                        )
+                        .child(app_icon_box(AppIcon::GripVertical, 16., 12., colors.muted)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "http-script-row-check-{phase}-{}-{element_key}",
                             tab_id.0
                         )))
                         .flex_none()
@@ -7826,7 +10077,7 @@ impl NavicatMain {
                             },
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.http_script_set_enabled(tab_id, is_post, index, !enabled);
+                            this.http_script_set_enabled(tab_id, is_post, index, !enabled, cx);
                             cx.notify();
                         })),
                 )
@@ -7834,7 +10085,11 @@ impl NavicatMain {
                     div()
                         .text_size(ui_text_size(11.))
                         .text_color(colors.muted)
-                        .child(tr("app.http.script_library_button")),
+                        .child(if inline {
+                            tr("app.http.script_custom")
+                        } else {
+                            tr("app.http.script_library_button")
+                        }),
                 )
                 .child(
                     div()
@@ -7846,14 +10101,19 @@ impl NavicatMain {
                     div()
                         .flex_1()
                         .text_size(ui_text_size(12.))
+                        .when(inline, |this| this.text_color(colors.muted))
                         .when(missing, |this| this.text_color(colors.danger))
                         .when(!enabled, |this| this.text_color(colors.muted))
-                        .child(name.clone()),
+                        .child(if inline {
+                            inline_summary.clone()
+                        } else {
+                            name.clone()
+                        }),
                 )
                 .child(
                     div().flex_none().child(
                         Switch::new(SharedString::from(format!(
-                            "http-script-row-switch-{phase}-{}-{script_id}",
+                            "http-script-row-switch-{phase}-{}-{element_key}",
                             tab_id.0
                         )))
                         .small()
@@ -7861,7 +10121,7 @@ impl NavicatMain {
                         .color(colors.success)
                         .on_click(cx.listener(
                             move |this, checked, _, cx| {
-                                this.http_script_set_enabled(tab_id, is_post, index, *checked);
+                                this.http_script_set_enabled(tab_id, is_post, index, *checked, cx);
                                 cx.notify();
                             },
                         )),
@@ -7869,32 +10129,112 @@ impl NavicatMain {
                 )
                 .child(
                     Button::new(SharedString::from(format!(
-                        "http-script-row-more-{phase}-{}-{script_id}",
+                        "http-script-row-more-{phase}-{}-{element_key}",
                         tab_id.0
                     )))
                     .debug_selector(move || more_selector)
                     .label("···")
                     .small()
                     .ghost()
-                    .dropdown_menu_with_anchor(Anchor::BottomRight, {
-                        let owner = cx.entity();
+                    .dropdown_menu_with_anchor(Anchor::TopRight, {
+                        let owner = owner.clone();
+                        let element_key = element_key.clone();
                         move |menu, _, _| {
                             let owner = owner.clone();
-                            menu.item(PopupMenuItem::new(tr("app.http.script_remove")).on_click(
-                                move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.http_script_remove(tab_id, is_post, index);
-                                        cx.notify();
-                                    });
-                                },
-                            ))
+                            let move_up_selector = format!(
+                                "http-script-move-up:{phase}:{}:{element_key}",
+                                tab_id.0
+                            );
+                            let move_down_selector = format!(
+                                "http-script-move-down:{phase}:{}:{element_key}",
+                                tab_id.0
+                            );
+                            menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div()
+                                        .debug_selector({
+                                            let selector = move_up_selector.clone();
+                                            move || selector.clone()
+                                        })
+                                        .px_2()
+                                        .py_1()
+                                        .text_size(ui_text_size(12.))
+                                        .child(tr("app.http.script_move_up"))
+                                })
+                                .disabled(!can_move_up)
+                                .on_click({
+                                    let owner = owner.clone();
+                                    move |_, _, cx| {
+                                        owner.update(cx, |this, cx| {
+                                            this.http_script_move(
+                                                tab_id,
+                                                is_post,
+                                                index,
+                                                index - 1,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                            )
+                            .item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div()
+                                        .debug_selector({
+                                            let selector = move_down_selector.clone();
+                                            move || selector.clone()
+                                        })
+                                        .px_2()
+                                        .py_1()
+                                        .text_size(ui_text_size(12.))
+                                        .child(tr("app.http.script_move_down"))
+                                })
+                                .disabled(!can_move_down)
+                                .on_click({
+                                    let owner = owner.clone();
+                                    move |_, _, cx| {
+                                        owner.update(cx, |this, cx| {
+                                            this.http_script_move(
+                                                tab_id,
+                                                is_post,
+                                                index,
+                                                index + 1,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                            )
+                            .separator()
+                            .item(if inline {
+                                PopupMenuItem::new(tr("app.http.script_clear")).on_click({
+                                    let owner = owner.clone();
+                                    move |_, window, cx| {
+                                        owner.update(cx, |this, cx| {
+                                            this.http_script_clear_inline(
+                                                tab_id, is_post, window, cx,
+                                            );
+                                        });
+                                    }
+                                })
+                            } else {
+                                PopupMenuItem::new(tr("app.http.script_remove")).on_click({
+                                    let owner = owner.clone();
+                                    move |_, _, cx| {
+                                        owner.update(cx, |this, cx| {
+                                            this.http_script_remove(tab_id, is_post, index, cx);
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                            })
                         }
                     }),
                 )
                 .child(
                     div()
                         .id(SharedString::from(format!(
-                            "http-script-row-toggle-{phase}-{}-{script_id}",
+                            "http-script-row-toggle-{phase}-{}-{element_key}",
                             tab_id.0
                         )))
                         .debug_selector(move || toggle_selector)
@@ -7924,83 +10264,111 @@ impl NavicatMain {
                         })),
                 );
 
-            // 展开区：当前脚本下拉（可换一条）+ 管理脚本库。
+            // 展开区：自定义脚本直接编辑；脚本库条目可替换或打开脚本库。
             let expanded_panel = expanded.then(|| {
-                let swap_selector = format!("http-script-swap:{phase}:{}:{script_id}", tab_id.0);
-                let swap_entries = all_scripts.clone();
-                let owner = cx.entity();
-                let swap_button = Button::new(SharedString::from(format!(
-                    "http-script-swap-{phase}-{}-{script_id}",
-                    tab_id.0
-                )))
-                .debug_selector(move || swap_selector)
-                .label(name.clone())
-                .small()
-                .outline()
-                .w(px(220.))
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                    let mut menu = menu.min_w(px(240.));
-                    for (id, script_name) in &swap_entries {
-                        let owner = owner.clone();
-                        let id = id.clone();
-                        let script_name = script_name.clone();
-                        let item_selector =
-                            format!("http-script-swap-item:{phase}:{}:{id}", tab_id.0);
-                        menu = menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                div()
-                                    .debug_selector({
-                                        let selector = item_selector.clone();
-                                        move || selector.clone()
-                                    })
-                                    .px_2()
-                                    .py_1()
-                                    .text_size(ui_text_size(12.))
-                                    .child(script_name.clone())
-                            })
-                            .on_click(move |_, _, cx| {
-                                let id = id.clone();
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.http_script_replace(tab_id, is_post, index, id, cx);
-                                });
-                            }),
-                        );
-                    }
-                    menu
-                });
-                div()
-                    .px_3()
-                    .pb_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(swap_button)
-                    .child(
-                        Button::new(SharedString::from(format!(
-                            "http-script-manage-{phase}-{}",
-                            tab_id.0
-                        )))
-                        .debug_selector({
-                            let selector = format!("http-script-manage:{phase}:{}", tab_id.0);
-                            move || selector.clone()
-                        })
-                        .label(tr("app.http.script_library_manage"))
-                        .small()
-                        .ghost()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.http_script_library_open_modal(window, cx);
-                        })),
+                if inline {
+                    div().px_3().pb_3().child(
+                        div()
+                            .h(px(240.))
+                            .rounded(colors.radius)
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.input_bg)
+                            .p_2()
+                            .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                            .child(Editor::new(&inline_editor).h_full()),
                     )
+                } else {
+                    let swap_selector =
+                        format!("http-script-swap:{phase}:{}:{script_id}", tab_id.0);
+                    let swap_entries = all_scripts.clone();
+                    let owner = cx.entity();
+                    let swap_button = Button::new(SharedString::from(format!(
+                        "http-script-swap-{phase}-{}-{script_id}",
+                        tab_id.0
+                    )))
+                    .debug_selector(move || swap_selector)
+                    .label(name.clone())
+                    .small()
+                    .outline()
+                    .w(px(220.))
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                        let mut menu = menu.min_w(px(240.));
+                        for (id, script_name) in &swap_entries {
+                            let owner = owner.clone();
+                            let id = id.clone();
+                            let script_name = script_name.clone();
+                            let item_selector =
+                                format!("http-script-swap-item:{phase}:{}:{id}", tab_id.0);
+                            menu = menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div()
+                                        .debug_selector({
+                                            let selector = item_selector.clone();
+                                            move || selector.clone()
+                                        })
+                                        .px_2()
+                                        .py_1()
+                                        .text_size(ui_text_size(12.))
+                                        .child(script_name.clone())
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let id = id.clone();
+                                    owner.update(cx, |this, cx| {
+                                        this.http_script_replace(
+                                            tab_id, is_post, index, id, cx,
+                                        );
+                                    });
+                                }),
+                            );
+                        }
+                        menu
+                    });
+                    div()
+                        .px_3()
+                        .pb_3()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(swap_button)
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "http-script-manage-{phase}-{}",
+                                tab_id.0
+                            )))
+                            .debug_selector({
+                                let selector = format!("http-script-manage:{phase}:{}", tab_id.0);
+                                move || selector.clone()
+                            })
+                            .label(tr("app.http.script_library_manage"))
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.http_script_library_open_modal(window, cx);
+                            })),
+                        )
+                }
             });
 
             cards = cards.child(
                 div()
+                    .id(SharedString::from(format!(
+                        "http-script-card-{phase}-{}-{element_key}",
+                        tab_id.0
+                    )))
                     .flex()
                     .flex_col()
                     .rounded(colors.radius)
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.panel_alt)
+                    .drag_over::<DraggedHttpScript>(move |style, _, _, _| style.bg(colors.hover))
+                    .on_drop(cx.listener(move |this, drag: &DraggedHttpScript, _, cx| {
+                        if drag.tab_id == tab_id && drag.is_post == is_post {
+                            this.http_script_move(tab_id, is_post, drag.index, index, cx);
+                        }
+                        cx.stop_propagation();
+                    }))
                     .child(header)
                     .when_some(expanded_panel, |this, panel| this.child(panel)),
             );
@@ -8018,7 +10386,7 @@ impl NavicatMain {
         let has_entries = !entries.is_empty();
         let owner = cx.entity();
         let add_selector = format!("http-script-add:{phase}:{}", tab_id.0);
-        // 紧凑虚线「添加」按钮；下拉里列脚本，末尾固定「管理脚本库」入口。
+        // 工具栏的「添加」按钮；下拉里列脚本库条目，末尾固定「管理脚本库」入口。
         let add_button = Button::new(SharedString::from(format!(
             "http-script-add-{phase}-{}",
             tab_id.0
@@ -8036,11 +10404,7 @@ impl NavicatMain {
             })
         ))
         .small()
-        .ghost()
-        .border_1()
-        .border_dashed()
-        .border_color(colors.border)
-        .rounded(colors.radius)
+        .outline()
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
             let mut menu = menu.min_w(px(240.));
             for (script_id, name) in &entries {
@@ -8067,7 +10431,7 @@ impl NavicatMain {
                     })
                     .on_click(move |_, _, cx| {
                         let script_id = script_id.clone();
-                        let _ = owner.update(cx, |this, cx| {
+                        owner.update(cx, |this, cx| {
                             this.http_script_add(tab_id, is_post, script_id, cx);
                         });
                     }),
@@ -8092,6 +10456,36 @@ impl NavicatMain {
                         )
                 }));
             }
+            if !has_inline {
+                let owner = owner.clone();
+                let custom_selector = format!("http-script-add-custom:{phase}:{}", tab_id.0);
+                menu = menu.separator().item(
+                    PopupMenuItem::element(move |_, _| {
+                        div()
+                            .debug_selector({
+                                let selector = custom_selector.clone();
+                                move || selector.clone()
+                            })
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_2()
+                            .child(app_icon_box(AppIcon::FileSql, 14., 11., colors.muted))
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(12.))
+                                    .child(tr("app.http.script_custom")),
+                            )
+                    })
+                    .on_click(move |_, window, cx| {
+                        owner.update(cx, |this, cx| {
+                            this.http_script_add_inline(tab_id, is_post, window, cx);
+                        });
+                    }),
+                );
+            }
             menu.separator().item(
                 PopupMenuItem::element(move |_, _| {
                     div()
@@ -8111,157 +10505,102 @@ impl NavicatMain {
                 .on_click({
                     let owner = owner.clone();
                     move |_, window, cx| {
-                        let _ = owner.update(cx, |this, cx| {
+                        owner.update(cx, |this, cx| {
                             this.http_script_library_open_modal(window, cx);
                         });
                     }
                 }),
             )
         });
-        // 分组卡片：标题栏 + 内容区；空态给一行浅提示，避免只剩按钮悬空。
-        let add_row = div()
+        let library_button = Button::new(SharedString::from(format!(
+            "http-script-library-{phase}-{}",
+            tab_id.0
+        )))
+        .debug_selector({
+            let selector = if is_post {
+                format!("http-script-library-open:post:{}", tab_id.0)
+            } else {
+                "http-script-library-open".to_string()
+            };
+            move || selector.clone()
+        })
+        .label(tr("app.http.script_library_button"))
+        .small()
+        .ghost()
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.http_script_library_open_modal(window, cx);
+        }));
+        // 顶部工具栏：添加脚本、脚本库入口；下方是按执行顺序排列的条目。
+        let toolbar = div()
             .flex()
             .items_center()
             .gap_3()
-            .child(div().flex().child(add_button))
-            .when(selections.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_size(ui_text_size(11.))
-                        .text_color(colors.muted)
-                        .child(tr("app.http.scripts_none")),
-                )
-            });
-        let inline_block = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_size(ui_text_size(11.))
-                    .text_color(colors.muted)
-                    .child(tr("app.http.script_inline_label")),
-            )
-            .child(
-                div()
-                    .debug_selector({
-                        let selector = format!("http-script-inline:{phase}:{}", tab_id.0);
-                        move || selector.clone()
-                    })
-                    .h(px(200.))
-                    .flex_none()
-                    .rounded(colors.radius)
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.input_bg)
-                    .p_2()
-                    .font_family(crate::PLATFORM_MONOSPACE_FONT)
-                    .child(Editor::new(&inline_editor).h_full()),
-            );
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .rounded(colors.radius_lg)
-            .border_1()
+            .px_3()
+            .py_2()
+            .border_b_1()
             .border_color(colors.border)
-            .bg(colors.panel_bg)
-            .child(
-                div()
-                    .id(SharedString::from(format!(
-                        "http-script-section-header-{phase}-{}",
+            .child(add_button)
+            .child(div().flex_1())
+            .child(library_button);
+        let empty_state = selections.is_empty().then(|| {
+            div()
+                .py_6()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(ui_text_size(12.))
+                        .text_color(colors.muted)
+                        .child(tr("app.http.script_empty_hint")),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "http-script-empty-custom-{phase}-{}",
                         tab_id.0
                     )))
-                    .debug_selector({
-                        let selector = format!("http-script-section-header:{phase}:{}", tab_id.0);
-                        move || selector.clone()
-                    })
-                    .px_3()
-                    .py_2p5()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(colors.border)
-                    .justify_between()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.http_script_toggle_section(tab_id, is_post, cx);
-                    }))
-                    .child(
-                        div()
-                            .text_size(ui_text_size(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "http-script-library-open-{phase}-{}",
-                                        tab_id.0
-                                    )))
-                                    .debug_selector({
-                                        let selector = if is_post {
-                                            format!("http-script-library-open:post:{}", tab_id.0)
-                                        } else {
-                                            "http-script-library-open".to_string()
-                                        };
-                                        move || selector.clone()
-                                    })
-                                    .px_1p5()
-                                    .rounded(colors.radius)
-                                    .cursor_pointer()
-                                    .hover(move |style| style.bg(colors.hover))
-                                    .text_size(ui_text_size(11.))
-                                    .text_color(colors.muted)
-                                    .child(tr("app.http.script_library_button"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.http_script_library_open_modal(window, cx);
-                                    })),
-                            )
-                            .child(
-                                // 只是折叠状态指示；点击整条标题栏都会切换。
-                                div()
-                                    .debug_selector({
-                                        let selector = format!(
-                                            "http-script-section-toggle:{phase}:{}",
-                                            tab_id.0
-                                        );
-                                        move || selector.clone()
-                                    })
-                                    .child(app_icon_box(
-                                        if collapsed {
-                                            AppIcon::ChevronRight
-                                        } else {
-                                            AppIcon::ChevronDown
-                                        },
-                                        16.,
-                                        12.,
-                                        colors.muted,
-                                    )),
-                            ),
-                    ),
-            )
-            .when(!collapsed, |this| {
-                this.child(
-                    div()
-                        .p_3()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .when(!selections.is_empty(), |this| this.child(cards))
-                        .child(add_row)
-                        .child(inline_block),
+                    .label(tr("app.http.script_add_custom"))
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.http_script_add_inline(tab_id, is_post, window, cx);
+                    })),
                 )
-            })
+        });
+        let folder_hint = (!self
+            .http_folder_script_sources(tab_id, is_post)
+            .is_empty())
+        .then(|| {
+            div()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(tr("app.http.script_folder_precedes"))
+        });
+        let order_hint = (!selections.is_empty()).then(|| {
+            div()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(tr("app.http.script_order_hint"))
+        });
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .child(
+                div()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when_some(empty_state, |this, state| this.child(state))
+                    .when(!selections.is_empty(), |this| this.child(cards))
+                    .when_some(folder_hint, |this, hint| this.child(hint))
+                    .when_some(order_hint, |this, hint| this.child(hint)),
+            )
     }
-
     /// 当前环境的前置 URL；未选环境或未填写时为空串。
     fn http_env_base_url(&self, id: Option<&str>) -> String {
         id.and_then(|id| {
@@ -8410,6 +10749,50 @@ impl NavicatMain {
             }
         }
         (input, effective)
+    }
+
+    /// 把当前片段同步进「代码」分区的只读编辑器；片段或类型没变时不重复设置。
+    ///
+    /// 用编辑器而不是静态文本，是为了获得原生的拖选、复制与 ⌘A；行号也由编辑器绘制。
+    fn http_code_input(
+        &mut self,
+        tab_id: TabId,
+        snippets: &[HttpCodeSnippet],
+        kind: HttpCodeSnippetKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        let code = snippets
+            .iter()
+            .find(|snippet| snippet.kind == kind)
+            .or_else(|| snippets.first())
+            .map(|snippet| snippet.code.as_str())
+            .unwrap_or_default();
+        let mut hasher = DefaultHasher::new();
+        code.hash(&mut hasher);
+        let sync_key = (kind, hasher.finish());
+        let input = self
+            .http_code_inputs
+            .entry(tab_id)
+            .or_insert_with(|| {
+                cx.new(|cx| {
+                    let mut state = EditorState::new(window, cx)
+                        .language(http_code_language(kind))
+                        .line_number(true)
+                        .searchable(false);
+                    state.set_highlighter_factory(http_code_highlighter_factory(), cx);
+                    state
+                })
+            })
+            .clone();
+        if self.http_code_input_sync.get(&tab_id) != Some(&sync_key) {
+            input.update(cx, |state, cx| {
+                state.set_highlighter(http_code_language(kind), cx);
+                state.set_value(code, window, cx);
+            });
+            self.http_code_input_sync.insert(tab_id, sync_key);
+        }
+        input
     }
 
     /// 响应体查找条渲染快照；未展开时返回 None。
@@ -8572,7 +10955,6 @@ impl NavicatMain {
         Entity<InputState>,
         Entity<TextareaState>,
         Entity<EditorState>,
-        Entity<TextareaState>,
     ) {
         let url = self
             .http_url_inputs
@@ -8587,7 +10969,7 @@ impl NavicatMain {
             .clone();
         // 未聚焦时惰性装 chip，覆盖载入历史 / 程序化改值等没有 Blur 事件的路径。
         if !url.read(cx).focus_handle(cx).is_focused(window) {
-            http_tokenize_input(&url, window, cx);
+            http_tokenize_url_input(&url, window, cx);
         }
         // 参数是默认分区：首次渲染就从 URL 建行，不能等用户点一次 tab。
         if !self.http_param_row_counts.contains_key(&tab_id) {
@@ -8606,10 +10988,11 @@ impl NavicatMain {
                     }
                     InputEvent::Blur => {
                         this.http_var_completion = None;
-                        http_tokenize_input(input, window, cx);
+                        http_tokenize_url_input(input, window, cx);
                         cx.notify();
                     }
                     InputEvent::Change => {
+                        this.http_mark_dirty(tab_id, cx);
                         this.http_update_var_completion(
                             tab_id,
                             HttpCompletionTarget::Url,
@@ -8635,6 +11018,19 @@ impl NavicatMain {
                 })
             })
             .clone();
+        if !self.http_headers_subscriptions.contains_key(&tab_id) {
+            let subscription = cx.subscribe_in(
+                &headers,
+                window,
+                move |this: &mut NavicatMain, _input, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.http_mark_dirty(tab_id, cx);
+                        cx.notify();
+                    }
+                },
+            );
+            self.http_headers_subscriptions.insert(tab_id, subscription);
+        }
         // 请求体用代码编辑器：JSON/HTML/JS 有语法高亮和行号。
         let body_language = *self.http_body_languages.entry(tab_id).or_default();
         let body = self
@@ -8661,6 +11057,7 @@ impl NavicatMain {
                 window,
                 move |this: &mut NavicatMain, _editor, event: &InputEvent, _window, cx| {
                     if matches!(event, InputEvent::Change) {
+                        this.http_mark_dirty(tab_id, cx);
                         this.http_validate_body_json(tab_id, cx);
                     }
                 },
@@ -8670,51 +11067,10 @@ impl NavicatMain {
             // default_value 不触发 Change，首次挂载要主动校验一次。
             self.http_validate_body_json(tab_id, cx);
         }
-        let tests = self
-            .http_response_test_inputs
-            .entry(tab_id)
-            .or_insert_with(|| {
-                cx.new(|cx| {
-                    TextareaState::new(window, cx)
-                        .rows(6)
-                        .placeholder(tr("app.http.tests_placeholder"))
-                })
-            })
-            .clone();
         // 内联脚本与请求一起渲染/保存；提前建实体，避免用户没打开脚本分区时保存丢源码。
         self.http_script_editor(tab_id, false, window, cx);
         self.http_script_editor(tab_id, true, window, cx);
-        (url, headers, body, tests)
-    }
-
-    fn run_http_tests(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
-        let source = self
-            .http_response_test_inputs
-            .get(&tab_id)
-            .map(|input| input.read(cx).value().to_string())
-            .unwrap_or_default();
-        let response = self
-            .controller
-            .state()
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .and_then(|tab| match &tab.kind {
-                TabKind::HttpRequest(request) => request.response.clone(),
-                _ => None,
-            });
-        let results = response
-            .map(|response| {
-                crate::evaluate_http_tests(
-                    &source,
-                    response.status,
-                    &response.headers,
-                    &response.body,
-                )
-            })
-            .unwrap_or_default();
-        self.http_response_test_results.insert(tab_id, results);
-        cx.notify();
+        (url, headers, body)
     }
 
     fn http_draft(
@@ -8730,6 +11086,195 @@ impl NavicatMain {
             headers.read(cx).value().to_string(),
             body.read(cx).value().to_string(),
         )
+    }
+
+    /// 当前请求所在文件夹（已保存请求优先，新建草稿读待保存位置）。
+    fn http_tab_folder_id(&self, tab_id: TabId) -> Option<String> {
+        self.http_tab_saved_id
+            .get(&tab_id)
+            .and_then(|id| {
+                self.http_saved_requests
+                    .iter()
+                    .find(|request| &request.id == id)
+            })
+            .and_then(|request| request.folder_id.clone())
+            .or_else(|| self.http_pending_folders.get(&tab_id).cloned().flatten())
+    }
+
+    /// 请求所属文件夹链，从最外层到当前文件夹；继承按这个顺序逐层覆盖。
+    fn http_tab_folder_chain(&self, tab_id: TabId) -> Vec<String> {
+        let Some(folder) = self.http_tab_folder_id(tab_id) else {
+            return Vec::new();
+        };
+        http_folder_chain(&self.http_folders, Some(&folder))
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// 继承链：集合根级共享配置在最外层，后面是请求所在文件夹链。
+    fn http_tab_inheritance_chain(&self, tab_id: TabId) -> Vec<String> {
+        let mut ids = vec![HTTP_ROOT_SETTINGS_ID.to_string()];
+        ids.extend(self.http_tab_folder_chain(tab_id));
+        ids
+    }
+
+    /// 父级共享变量：越靠近请求的文件夹覆盖越外层；环境变量随后覆盖全部。
+    fn http_inherited_folder_variables(&self, tab_id: TabId) -> BTreeMap<String, String> {
+        let mut vars = BTreeMap::new();
+        for folder_id in self.http_tab_inheritance_chain(tab_id) {
+            let Some(settings) = self.http_folder_settings.get(&folder_id) else {
+                continue;
+            };
+            for (name, value) in parse_http_variable_lines(&settings.variables) {
+                vars.insert(name, value);
+            }
+        }
+        vars
+    }
+
+    /// 合并父级共享请求头：请求自身同名头优先，子文件夹覆盖父文件夹。
+    fn http_inherited_headers(&self, tab_id: TabId, headers: &str) -> String {
+        let request_headers = parse_http_header_lines(headers);
+        let mut inherited: Vec<(String, String)> = Vec::new();
+        for folder_id in self.http_tab_inheritance_chain(tab_id) {
+            let Some(settings) = self.http_folder_settings.get(&folder_id) else {
+                continue;
+            };
+            for (name, value) in parse_http_header_lines(&settings.headers) {
+                if let Some(existing) = inherited
+                    .iter_mut()
+                    .find(|(current, _)| current.eq_ignore_ascii_case(&name))
+                {
+                    *existing = (name, value);
+                } else {
+                    inherited.push((name, value));
+                }
+            }
+        }
+        inherited.retain(|(name, _)| {
+            !request_headers
+                .iter()
+                .any(|(current, _)| current.eq_ignore_ascii_case(name))
+        });
+        if inherited.is_empty() {
+            return headers.to_string();
+        }
+        let mut merged = headers.trim_end().to_string();
+        for (name, value) in inherited {
+            if !merged.is_empty() {
+                merged.push('\n');
+            }
+            merged.push_str(&name);
+            merged.push_str(": ");
+            merged.push_str(&value);
+        }
+        merged
+    }
+
+    /// 生成代码片段：优先用本次实际发送的请求（含脚本改写），否则用编辑区内容。
+    fn http_code_snippets_for_request(
+        &mut self,
+        tab_id: TabId,
+        request: &HttpRequestState,
+        sent: Option<&HttpSentRequest>,
+        url: &Entity<InputState>,
+        headers: &Entity<TextareaState>,
+        body: &Entity<EditorState>,
+        cx: &App,
+    ) -> Vec<HttpCodeSnippet> {
+        // 已发送过：代码分区展示线上真实请求，脚本新增/改写的头与正文都要出现。
+        if let Some(sent) = sent {
+            let method = HttpMethod::parse(&sent.method).unwrap_or(request.method);
+            let headers = parse_http_header_lines(&sent.headers);
+            return http_code_snippets(method, &sent.url, &headers, &sent.body);
+        }
+        let raw_url = url.read(cx).value().to_string();
+        let full_url = if http_url_is_absolute(&raw_url) {
+            raw_url
+        } else {
+            let host = self
+                .http_host_inputs
+                .get(&tab_id)
+                .map(|input| input.read(cx).value().trim().to_string())
+                .or_else(|| request.host_override.clone())
+                .unwrap_or_default();
+            if host.is_empty() {
+                raw_url
+            } else {
+                http_join_host_path(&host, &raw_url)
+            }
+        };
+        let body_kind = *self.http_body_kinds.entry(tab_id).or_default();
+        let body_language = *self.http_body_languages.entry(tab_id).or_default();
+        let body_fields = self.http_body_field_values(tab_id, cx);
+        let body_text = body.read(cx).value().to_string();
+        let (body, content_type) =
+            http_body_payload(body_kind, body_language, &body_text, &body_fields);
+        let body = if request.method.supports_body() {
+            body
+        } else {
+            String::new()
+        };
+        let mut header_pairs = parse_http_header_lines(&headers.read(cx).value());
+        // 与发送路径一致：只有 POST/PUT/PATCH 自动补 Content-Type。
+        if !body.is_empty()
+            && matches!(
+                request.method,
+                HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
+            )
+            && !header_pairs
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            && let Some(content_type) = content_type
+        {
+            header_pairs.push(("Content-Type".to_string(), content_type));
+        }
+        let env_vars = match self.http_active_environment.clone() {
+            Some(id) => self.http_env_values_for_send(&id),
+            None => BTreeMap::new(),
+        };
+        let script_vars = BTreeMap::new();
+        let vars = self.http_variable_values_for_send(tab_id, env_vars, &script_vars);
+        let resolve = |text: &str| resolve_http_env_template_lossy(text, &vars);
+        let url = resolve(&full_url);
+        let headers: Vec<(String, String)> = header_pairs
+            .into_iter()
+            .map(|(name, value)| (resolve(&name), resolve(&value)))
+            .collect();
+        let body = resolve(&body);
+        http_code_snippets(request.method, &url, &headers, &body)
+    }
+
+    /// 请求内容变化后标记未保存；已标记时不重复 dispatch。
+    fn http_mark_dirty(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let dirty = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_some_and(|tab| tab.dirty);
+        if dirty {
+            return;
+        }
+        let event = self.dispatch(AppCommand::SetTabDirty { tab_id, dirty: true }, cx);
+        self.apply_app_event(&event, cx);
+    }
+
+    fn http_clear_dirty(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let dirty = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_some_and(|tab| tab.dirty);
+        if !dirty {
+            return;
+        }
+        let event = self.dispatch(AppCommand::SetTabDirty { tab_id, dirty: false }, cx);
+        self.apply_app_event(&event, cx);
     }
 
     fn http_update_request(
@@ -8762,7 +11307,9 @@ impl NavicatMain {
         env_vars: BTreeMap<String, String>,
         script_vars: &std::collections::BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
-        let mut vars = env_vars;
+        // 变量优先级：父级文件夹 < 环境 < 本请求已写入的脚本变量。
+        let mut vars = self.http_inherited_folder_variables(tab_id);
+        vars.extend(env_vars);
         vars.extend(
             self.http_script_variables
                 .get(&tab_id)
@@ -8780,15 +11327,41 @@ impl NavicatMain {
         headers: &str,
         body: &str,
         script_vars: &std::collections::BTreeMap<String, String>,
-    ) -> ResolvedHttpSend {
+    ) -> ResolvedHttpSendResult {
         let env_vars = match self.http_active_environment.clone() {
             Some(id) => self.http_env_values_for_send(&id),
             None => BTreeMap::new(),
         };
         let vars = self.http_variable_values_for_send(tab_id, env_vars, script_vars);
+        // 动态变量在同一请求内共享缓存：URL、路径值、正文里的 `{{$guid}}` 取同一个值。
+        let mut dynamic_cache = std::collections::BTreeMap::new();
         // 未定义变量保留 `{{name}}` 字面量继续发送，界面已用红色提示。
-        let resolve = |text: &str| resolve_http_env_template_lossy(text, &vars);
-        (resolve(url), resolve(headers), resolve(body), vars)
+        let mut resolve = |text: &str| {
+            let env_resolved = resolve_http_env_template_lossy(text, &vars);
+            fluxdb_app::resolve_http_dynamic_variables(&env_resolved, &mut dynamic_cache)
+        };
+        // 路径变量必须显式填写：空白时提示而不是把 `:name` 原样发出去。
+        let names = http_path_variable_names(url);
+        let mut path_values = std::collections::BTreeMap::new();
+        let mut missing = Vec::new();
+        for name in &names {
+            let value = self
+                .http_path_param_values
+                .get(&(tab_id, name.clone()))
+                .map(|param| param.value.clone())
+                .unwrap_or_default();
+            if value.trim().is_empty() {
+                missing.push(name.clone());
+                continue;
+            }
+            // 先整体解析值（允许 `{{env}}` / `{{$guid}}`），再按单个路径段编码。
+            path_values.insert(name.clone(), http_encode_path_segment(&resolve(&value)));
+        }
+        if !missing.is_empty() {
+            return Err(missing);
+        }
+        let url = http_apply_path_variables(url, &path_values);
+        Ok((resolve(&url), resolve(headers), resolve(body), vars))
     }
 
     /// 解析 URL 查询串为参数行；不解析 URL 主体，模板 URL 也能工作。
@@ -8864,6 +11437,7 @@ impl NavicatMain {
                             cx.notify();
                         }
                         InputEvent::Change if is_value => {
+                            this.http_mark_dirty(tab_id, cx);
                             this.http_update_var_completion(
                                 tab_id,
                                 HttpCompletionTarget::Param(index),
@@ -8874,6 +11448,7 @@ impl NavicatMain {
                             cx.notify();
                         }
                         InputEvent::Change => {
+                            this.http_mark_dirty(tab_id, cx);
                             this.http_sync_params_to_url(tab_id, window, cx);
                             cx.notify();
                         }
@@ -8960,6 +11535,127 @@ impl NavicatMain {
                     .value()
                     .to_string();
                 Some((key, value))
+            })
+            .collect()
+    }
+
+    /// 路径变量输入框：按 URL 里出现的 `:name` 惰性创建，值/说明写回内存表。
+    fn http_path_param_rows(
+        &mut self,
+        tab_id: TabId,
+        names: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, Entity<InputState>, Entity<InputState>)> {
+        let mut rows = Vec::with_capacity(names.len());
+        for name in names {
+            let entry = self
+                .http_path_param_values
+                .entry((tab_id, name.clone()))
+                .or_insert_with(|| fluxdb_core::HttpPathParam {
+                    name: name.clone(),
+                    value: String::new(),
+                    description: String::new(),
+                });
+            entry.name = name.clone();
+            let default_value = entry.value.clone();
+            let default_description = entry.description.clone();
+            let (value, description) = self
+                .http_path_param_inputs
+                .entry((tab_id, name.clone()))
+                .or_insert_with(|| {
+                    let value = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(tr("app.http.path_value_placeholder"))
+                            .default_value(default_value)
+                    });
+                    let description = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(tr("app.http.param_description"))
+                            .default_value(default_description)
+                    });
+                    (value, description)
+                })
+                .clone();
+            if !value.read(cx).focus_handle(cx).is_focused(window) {
+                http_tokenize_input(&value, window, cx);
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) = self
+                .http_path_param_subscriptions
+                .entry((tab_id, name.clone(), true))
+            {
+                let name_for_value = name.clone();
+                let subscription = cx.subscribe_in(
+                    &value,
+                    window,
+                    move |this: &mut NavicatMain, input, event: &InputEvent, window, cx| {
+                        match event {
+                            InputEvent::Focus => http_plain_input(input, window, cx),
+                            InputEvent::Blur => http_tokenize_input(input, window, cx),
+                            InputEvent::Change => {
+                                let text = input.read(cx).value().to_string();
+                                if let Some(param) = this
+                                    .http_path_param_values
+                                    .get_mut(&(tab_id, name_for_value.clone()))
+                                {
+                                    param.value = text;
+                                }
+                                this.http_mark_dirty(tab_id, cx);
+                            }
+                            _ => {}
+                        }
+                        cx.notify();
+                    },
+                );
+                slot.insert(subscription);
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) = self
+                .http_path_param_subscriptions
+                .entry((tab_id, name.clone(), false))
+            {
+                let name_for_description = name.clone();
+                let subscription = cx.subscribe_in(
+                    &description,
+                    window,
+                    move |this: &mut NavicatMain, input, event: &InputEvent, _window, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let text = input.read(cx).value().to_string();
+                            if let Some(param) = this
+                                .http_path_param_values
+                                .get_mut(&(tab_id, name_for_description.clone()))
+                            {
+                                param.description = text;
+                            }
+                            this.http_mark_dirty(tab_id, cx);
+                            cx.notify();
+                        }
+                    },
+                );
+                slot.insert(subscription);
+            }
+            rows.push((name.clone(), value, description));
+        }
+        rows
+    }
+
+    /// 当前 URL 需要的路径变量值；只保存 URL 里仍存在的 `:name`。
+    fn http_path_params_for_save(
+        &self,
+        tab_id: TabId,
+        url: &str,
+        _cx: &App,
+    ) -> Vec<fluxdb_core::HttpPathParam> {
+        http_path_variable_names(url)
+            .into_iter()
+            .map(|name| {
+                self.http_path_param_values
+                    .get(&(tab_id, name.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| fluxdb_core::HttpPathParam {
+                        name,
+                        value: String::new(),
+                        description: String::new(),
+                    })
             })
             .collect()
     }
@@ -9089,7 +11785,9 @@ impl NavicatMain {
             .into_iter()
             .filter_map(|segment| {
                 let name = segment.name?;
-                Some((name, (segment.text, segment.missing)))
+                // 动态变量由发送层生成，界面不预先伪造值，也不标红。
+                let missing = segment.missing && !fluxdb_app::http_is_dynamic_variable(&name);
+                Some((name, (segment.text, missing)))
             })
             .collect()
     }
@@ -9485,6 +12183,2544 @@ impl NavicatMain {
             )
     }
 
+    /// 打开文件夹共享配置：请求头、变量、鉴权与前后置脚本。
+    fn http_folder_settings_open(
+        &mut self,
+        folder_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = self
+            .http_folder_settings
+            .get(&folder_id)
+            .cloned()
+            .unwrap_or_default();
+        let auth_kind = http_folder_auth_kind(&settings);
+        let mut auth_fields = BTreeMap::new();
+        for spec in http_auth_field_specs(auth_kind) {
+            let value = settings
+                .auth_fields
+                .get(spec.key)
+                .cloned()
+                .unwrap_or_else(|| spec.default.to_string());
+            let label = tr(spec.label);
+            let entity = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(if spec.multiline { 4 } else { 2 })
+                    .placeholder(label)
+                    .default_value(value)
+            });
+            auth_fields.insert(spec.key, entity);
+        }
+        let header_rows = Self::http_folder_settings_rows(
+            Self::http_parse_header_rows(&settings.headers),
+            HttpFolderSettingsTab::Headers,
+            window,
+            cx,
+        );
+        let variable_rows = Self::http_folder_settings_rows(
+            parse_http_variable_rows(&settings.variables),
+            HttpFolderSettingsTab::Variables,
+            window,
+            cx,
+        );
+        self.http_folder_settings_modal = Some(HttpFolderSettingsDraft {
+            folder_id,
+            active_tab: HttpFolderSettingsTab::Headers,
+            headers: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(5)
+                    .placeholder(tr("app.http.folder_headers_placeholder"))
+                    .default_value(settings.headers)
+            }),
+            variables: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(5)
+                    .placeholder(tr("app.http.folder_variables_placeholder"))
+                    .default_value(settings.variables)
+            }),
+            header_rows,
+            variable_rows,
+            headers_raw: false,
+            variables_raw: false,
+            pre_source: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(5)
+                    .placeholder(tr("app.http.folder_scripts_placeholder"))
+                    .default_value(settings.pre_request_source)
+            }),
+            post_source: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(5)
+                    .placeholder(tr("app.http.folder_scripts_placeholder"))
+                    .default_value(settings.post_response_source)
+            }),
+            script_post: false,
+            auth_kind,
+            auth_fields,
+        });
+        cx.notify();
+    }
+
+    /// 表格行输入框；占位文案按请求头 / 变量区分。
+    fn http_folder_settings_row(
+        key: String,
+        value: String,
+        enabled: bool,
+        tab: HttpFolderSettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HttpFolderSettingsRow {
+        let (key_placeholder, value_placeholder) = match tab {
+            HttpFolderSettingsTab::Headers => (
+                "app.http.header_key_placeholder",
+                "app.http.header_value_placeholder",
+            ),
+            _ => (
+                "app.http.var_name_placeholder",
+                "app.http.var_value_placeholder",
+            ),
+        };
+        HttpFolderSettingsRow {
+            enabled,
+            key: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr(key_placeholder))
+                    .default_value(key)
+            }),
+            value: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr(value_placeholder))
+                    .default_value(value)
+            }),
+        }
+    }
+
+    fn http_folder_settings_rows(
+        parsed: Vec<(String, String, bool)>,
+        tab: HttpFolderSettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<HttpFolderSettingsRow> {
+        parsed
+            .into_iter()
+            .map(|(key, value, enabled)| {
+                Self::http_folder_settings_row(key, value, enabled, tab, window, cx)
+            })
+            .collect()
+    }
+
+    /// 表格行写回原始文本；停用行用 `#` 前缀，发送解析会跳过。
+    fn http_folder_settings_rows_text(
+        rows: &[HttpFolderSettingsRow],
+        headers: bool,
+        cx: &App,
+    ) -> String {
+        let mut lines = Vec::new();
+        for row in rows {
+            let key = row.key.read(cx).value().trim().to_string();
+            if key.is_empty() {
+                continue;
+            }
+            let value = row.value.read(cx).value().to_string();
+            let line = if headers {
+                format!("{key}: {value}")
+            } else {
+                format!("{key}={value}")
+            };
+            lines.push(if row.enabled {
+                line
+            } else {
+                format!("# {line}")
+            });
+        }
+        lines.join("\n")
+    }
+
+    fn http_folder_settings_add_row(
+        &mut self,
+        tab: HttpFolderSettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = Self::http_folder_settings_row(
+            String::new(),
+            String::new(),
+            true,
+            tab,
+            window,
+            cx,
+        );
+        let Some(draft) = self.http_folder_settings_modal.as_mut() else {
+            return;
+        };
+        match tab {
+            HttpFolderSettingsTab::Headers => draft.header_rows.push(row),
+            HttpFolderSettingsTab::Variables => draft.variable_rows.push(row),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn http_folder_settings_remove_row(
+        &mut self,
+        tab: HttpFolderSettingsTab,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.http_folder_settings_modal.as_mut() else {
+            return;
+        };
+        match tab {
+            HttpFolderSettingsTab::Headers if index < draft.header_rows.len() => {
+                draft.header_rows.remove(index);
+            }
+            HttpFolderSettingsTab::Variables if index < draft.variable_rows.len() => {
+                draft.variable_rows.remove(index);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// 表格 / 批量文本互切；进入批量态前先把当前行写回文本。
+    fn http_folder_settings_toggle_raw(
+        &mut self,
+        tab: HttpFolderSettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut draft) = self.http_folder_settings_modal.clone() else {
+            return;
+        };
+        match tab {
+            HttpFolderSettingsTab::Headers => {
+                if draft.headers_raw {
+                    let text = draft.headers.read(cx).value().to_string();
+                    draft.header_rows = Self::http_folder_settings_rows(
+                        Self::http_parse_header_rows(&text),
+                        tab,
+                        window,
+                        cx,
+                    );
+                    draft.headers_raw = false;
+                } else {
+                    let text = Self::http_folder_settings_rows_text(&draft.header_rows, true, cx);
+                    draft
+                        .headers
+                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                    draft.headers_raw = true;
+                }
+            }
+            HttpFolderSettingsTab::Variables => {
+                if draft.variables_raw {
+                    let text = draft.variables.read(cx).value().to_string();
+                    draft.variable_rows = Self::http_folder_settings_rows(
+                        parse_http_variable_rows(&text),
+                        tab,
+                        window,
+                        cx,
+                    );
+                    draft.variables_raw = false;
+                } else {
+                    let text = Self::http_folder_settings_rows_text(&draft.variable_rows, false, cx);
+                    draft
+                        .variables
+                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                    draft.variables_raw = true;
+                }
+            }
+            _ => return,
+        }
+        self.http_folder_settings_modal = Some(draft);
+        cx.notify();
+    }
+
+    fn http_folder_settings_tab(
+        &self,
+        tab: HttpFolderSettingsTab,
+        label: SharedString,
+        count: Option<String>,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self
+            .http_folder_settings_modal
+            .as_ref()
+            .is_some_and(|draft| draft.active_tab == tab);
+        div()
+            .id(SharedString::from(format!(
+                "http-folder-settings-tab-{}",
+                tab.as_str()
+            )))
+            .debug_selector({
+                let selector = format!("http-folder-settings-tab:{}", tab.as_str());
+                move || selector.clone()
+            })
+            .h(px(30.))
+            .px_3()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .border_b_2()
+            .text_size(ui_text_size(12.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .when(active, |this| {
+                this.border_color(colors.info).text_color(colors.text)
+            })
+            .when(!active, |this| {
+                this.border_color(gpui::transparent_black())
+                    .text_color(colors.muted)
+                    .hover(move |style| style.text_color(colors.text))
+            })
+            .child(label)
+            .when_some(count, |this, count| {
+                this.child(
+                    div()
+                        .ml_1()
+                        .min_w(px(18.))
+                        .h(px(18.))
+                        .px_1()
+                        .rounded_full()
+                        .bg(colors.panel_alt)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(ui_text_size(10.))
+                        .text_color(colors.muted)
+                        .child(SharedString::from(count)),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(draft) = this.http_folder_settings_modal.as_mut() {
+                        draft.active_tab = tab;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// 把脚本库源码追加到当前阶段的共享脚本末尾；已有内容时用空行分隔。
+    fn http_folder_settings_insert_script(
+        &mut self,
+        post: bool,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.http_folder_settings_modal.as_ref() else {
+            return;
+        };
+        let editor = if post {
+            draft.post_source.clone()
+        } else {
+            draft.pre_source.clone()
+        };
+        let current = editor.read(cx).value().to_string();
+        let next = if current.trim().is_empty() {
+            source
+        } else {
+            format!("{}\n\n{}", current.trim_end(), source)
+        };
+        editor.update(cx, |state, cx| state.set_value(next, window, cx));
+        cx.notify();
+    }
+
+    /// 文件夹设置表格行：启用开关、键、值、删除。
+    fn http_folder_settings_table_row(
+        &self,
+        tab: HttpFolderSettingsTab,
+        index: usize,
+        row: &HttpFolderSettingsRow,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let tab_key = tab.as_str();
+        let row_selector = format!("http-folder-settings-row:{tab_key}:{index}");
+        let key_selector = format!("http-folder-settings-key:{tab_key}:{index}");
+        let value_selector = format!("http-folder-settings-value:{tab_key}:{index}");
+        let remove_selector = format!("http-folder-settings-remove:{tab_key}:{index}");
+        let dim = !row.enabled;
+        div()
+            .id(SharedString::from(format!(
+                "http-folder-settings-row-{tab_key}-{index}"
+            )))
+            .debug_selector(move || row_selector.clone())
+            .h(px(34.))
+            .flex()
+            .items_center()
+            .border_t_1()
+            .border_color(colors.border_soft)
+            .bg(colors.input_bg)
+            .hover(move |style| style.bg(colors.hover))
+            .child(
+                div()
+                    .w(px(34.))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_r_1()
+                    .border_color(colors.border_soft)
+                    .child(
+                        Checkbox::new(SharedString::from(format!(
+                            "http-folder-settings-check-{tab_key}-{index}"
+                        )))
+                        .checked(row.enabled)
+                        .on_click(cx.listener(move |this, checked, _, cx| {
+                            if let Some(modal) = this.http_folder_settings_modal.as_mut() {
+                                let rows = match tab {
+                                    HttpFolderSettingsTab::Headers => &mut modal.header_rows,
+                                    HttpFolderSettingsTab::Variables => &mut modal.variable_rows,
+                                    _ => return,
+                                };
+                                if let Some(row) = rows.get_mut(index) {
+                                    row.enabled = *checked;
+                                }
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(200.))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .border_r_1()
+                    .border_color(colors.border_soft)
+                    .when(dim, |this| this.opacity(0.55))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .debug_selector(move || key_selector.clone())
+                            .child(
+                                Input::new(&row.key)
+                                    .h(px(28.))
+                                    .border_0()
+                                    .bg(gpui::transparent_black()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .border_r_1()
+                    .border_color(colors.border_soft)
+                    .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                    .when(dim, |this| this.opacity(0.55))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .debug_selector(move || value_selector.clone())
+                            .child(
+                                Input::new(&row.value)
+                                    .h(px(28.))
+                                    .border_0()
+                                    .bg(gpui::transparent_black()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(74.))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "http-folder-settings-remove-{tab_key}-{index}"
+                        )))
+                        .debug_selector(move || remove_selector.clone())
+                        .xsmall()
+                        .ghost()
+                        .tooltip(tr("app.http.delete"))
+                        .child(app_icon(AppIcon::Trash, 13., colors.muted))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.http_folder_settings_remove_row(tab, index, cx);
+                        })),
+                    ),
+            )
+    }
+
+    /// 请求头 / 变量表格：表头、数据行、底部添加行。
+    fn http_folder_settings_table(
+        &self,
+        tab: HttpFolderSettingsTab,
+        rows: &[HttpFolderSettingsRow],
+        key_label: SharedString,
+        add_label: SharedString,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let tab_key = tab.as_str();
+        let bulk = Button::new(SharedString::from(format!(
+            "http-folder-settings-bulk-{tab_key}"
+        )))
+        .debug_selector(move || format!("http-folder-settings-bulk:{tab_key}"))
+        .xsmall()
+        .ghost()
+        .tooltip(tr("app.http.raw"))
+        .child(app_icon(AppIcon::AlignLeft, 13., colors.muted))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.http_folder_settings_toggle_raw(tab, window, cx);
+        }));
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .rounded(colors.radius)
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.input_bg)
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .bg(colors.panel_alt)
+                    .text_size(ui_text_size(11.))
+                    .text_color(colors.muted)
+                    .child(
+                        div()
+                            .w(px(34.))
+                            .flex_none()
+                            .h_full()
+                            .border_r_1()
+                            .border_color(colors.border_soft),
+                    )
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .flex_none()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .px_2()
+                            .border_r_1()
+                            .border_color(colors.border_soft)
+                            .child(key_label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .px_2()
+                            .border_r_1()
+                            .border_color(colors.border_soft)
+                            .child(tr("app.http.header_value")),
+                    )
+                    .child(
+                        div()
+                            .w(px(74.))
+                            .flex_none()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(bulk),
+                    ),
+            );
+        for (index, row) in rows.iter().enumerate() {
+            table = table.child(self.http_folder_settings_table_row(tab, index, row, colors, cx));
+        }
+        let add_selector = format!("http-folder-settings-add:{tab_key}");
+        table.child(
+            div()
+                .id(SharedString::from(format!(
+                    "http-folder-settings-add-{tab_key}"
+                )))
+                .debug_selector(move || add_selector.clone())
+                .h(px(34.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .border_t_1()
+                .border_color(colors.border_soft)
+                .cursor_pointer()
+                .text_size(ui_text_size(11.5))
+                .text_color(colors.muted)
+                .hover(move |style| style.bg(colors.hover).text_color(colors.text))
+                .child(app_icon(AppIcon::Plus, 13., colors.muted))
+                .child(add_label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.http_folder_settings_add_row(tab, window, cx);
+                    }),
+                ),
+        )
+    }
+
+    /// 脚本阶段导航项：请求前 / 响应后。
+    fn http_folder_settings_phase(
+        &self,
+        post: bool,
+        label: SharedString,
+        filled: bool,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self
+            .http_folder_settings_modal
+            .as_ref()
+            .is_some_and(|draft| draft.script_post == post);
+        let phase = if post { "post" } else { "pre" };
+        let selector = format!("http-folder-settings-phase:{phase}");
+        div()
+            .id(SharedString::from(format!(
+                "http-folder-settings-phase-{phase}"
+            )))
+            .debug_selector(move || selector.clone())
+            .h(px(32.))
+            .px_2()
+            .rounded(colors.radius)
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .text_size(ui_text_size(12.))
+            .when(active, |this| {
+                this.bg(colors.panel_bg)
+                    .text_color(colors.text)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
+            .when(!active, |this| {
+                this.text_color(colors.muted)
+                    .hover(move |style| style.bg(colors.hover))
+            })
+            .child(label)
+            .when(filled, |this| {
+                this.child(
+                    div()
+                        .ml_auto()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(colors.success),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(draft) = this.http_folder_settings_modal.as_mut() {
+                        draft.script_post = post;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn http_folder_settings_cancel(&mut self, cx: &mut Context<Self>) {
+        self.http_folder_settings_modal = None;
+        cx.notify();
+    }
+
+    fn http_folder_settings_save(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.http_folder_settings_modal.clone() else {
+            return;
+        };
+        let headers = if modal.headers_raw {
+            modal.headers.read(cx).value().to_string()
+        } else {
+            Self::http_folder_settings_rows_text(&modal.header_rows, true, cx)
+        };
+        let variables = if modal.variables_raw {
+            modal.variables.read(cx).value().to_string()
+        } else {
+            Self::http_folder_settings_rows_text(&modal.variable_rows, false, cx)
+        };
+        let settings = fluxdb_core::HttpFolderSettings {
+            headers,
+            variables,
+            auth_kind: modal.auth_kind.as_str().to_string(),
+            // 只保存当前鉴权类型的字段，切换后旧类型的凭据不再写入存储。
+            auth_fields: http_auth_field_specs(modal.auth_kind)
+                .iter()
+                .filter_map(|spec| {
+                    modal
+                        .auth_fields
+                        .get(spec.key)
+                        .map(|input| (spec.key.to_string(), input.read(cx).value().to_string()))
+                })
+                .collect(),
+            pre_request_source: modal.pre_source.read(cx).value().to_string(),
+            post_response_source: modal.post_source.read(cx).value().to_string(),
+        };
+        if let Err(error) = self
+            .storage
+            .save_http_folder_settings(&modal.folder_id, &settings)
+        {
+            self.show_message(tr("app.http.save_failed"), AppMessageKind::Error, cx);
+            tracing::warn!(error = %error, "保存 API 文件夹设置失败");
+            return;
+        }
+        self.http_folder_settings
+            .insert(modal.folder_id, settings);
+        self.http_folder_settings_modal = None;
+        self.show_message(tr("app.http.folder_settings_saved"), AppMessageKind::Info, cx);
+        cx.notify();
+    }
+
+    fn http_folder_settings_modal(
+        &mut self,
+        colors: UiColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // 切换鉴权类型后按需补建字段输入框；已填写的同名字段保留。
+        let Some(mut draft) = self.http_folder_settings_modal.clone() else {
+            return div();
+        };
+        for spec in http_auth_field_specs(draft.auth_kind) {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                draft.auth_fields.entry(spec.key)
+            {
+                let value = self
+                    .http_folder_settings
+                    .get(&draft.folder_id)
+                    .and_then(|settings| settings.auth_fields.get(spec.key))
+                    .cloned()
+                    .unwrap_or_else(|| spec.default.to_string());
+                let label = tr(spec.label);
+                entry.insert(cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .rows(if spec.multiline { 4 } else { 2 })
+                        .placeholder(label)
+                        .default_value(value)
+                }));
+            }
+        }
+        self.http_folder_settings_modal = Some(draft.clone());
+
+        let current_label = http_auth_kinds()
+            .iter()
+            .find(|(value, _)| *value == draft.auth_kind)
+            .map(|(_, label)| tr(label))
+            .unwrap_or_default();
+        let owner = cx.entity();
+        let auth_trigger = Button::new("http-folder-auth-kind-trigger")
+            .debug_selector(|| "http-folder-auth-kind-trigger".to_string())
+            .label(current_label)
+            .dropdown_caret(true)
+            .small()
+            .outline()
+            .w_full()
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                let mut menu = menu.min_w(px(240.));
+                for (value, label) in http_auth_kinds() {
+                    let value = *value;
+                    let label = tr(label);
+                    let owner = owner.clone();
+                    let selected = value == draft.auth_kind;
+                    let item_selector = format!("http-folder-auth-kind:{}", value.as_str());
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .debug_selector({
+                                    let item_selector = item_selector.clone();
+                                    move || item_selector.clone()
+                                })
+                                .w_full()
+                                .px_2()
+                                .py_1p5()
+                                .text_size(ui_text_size(12.))
+                                .when(selected, |this| {
+                                    this.font_weight(gpui::FontWeight::SEMIBOLD)
+                                })
+                                .child(label.clone())
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                if let Some(modal) = this.http_folder_settings_modal.as_mut() {
+                                    modal.auth_kind = value;
+                                }
+                                cx.notify();
+                            });
+                        }),
+                    );
+                }
+                menu
+            });
+        let hint = |text: SharedString| {
+            div()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(text)
+        };
+        let field = |entity: &Entity<TextareaState>, height: f32| {
+            div()
+                .rounded(colors.radius)
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.input_bg)
+                .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                .child(Textarea::new(entity).h(px(height)))
+        };
+
+        let title = if draft.folder_id == HTTP_ROOT_SETTINGS_ID {
+            tr("app.http.collection_settings")
+        } else {
+            tr("app.http.folder_settings")
+        };
+        let path = if draft.folder_id == HTTP_ROOT_SETTINGS_ID {
+            String::new()
+        } else {
+            http_folder_path(&self.http_folders, Some(&draft.folder_id))
+        };
+
+        let header_count = draft
+            .header_rows
+            .iter()
+            .filter(|row| row.enabled && !row.key.read(cx).value().trim().is_empty())
+            .count();
+        let variable_count = draft
+            .variable_rows
+            .iter()
+            .filter(|row| row.enabled && !row.key.read(cx).value().trim().is_empty())
+            .count();
+        let pre_filled = !draft.pre_source.read(cx).value().trim().is_empty();
+        let post_filled = !draft.post_source.read(cx).value().trim().is_empty();
+        let script_count = usize::from(pre_filled) + usize::from(post_filled);
+
+        let headers_table = Self::http_folder_settings_table(
+            self,
+            HttpFolderSettingsTab::Headers,
+            &draft.header_rows,
+            tr("app.http.header_name"),
+            tr("app.http.header_add"),
+            colors,
+            cx,
+        );
+        let variables_table = Self::http_folder_settings_table(
+            self,
+            HttpFolderSettingsTab::Variables,
+            &draft.variable_rows,
+            tr("app.http.var_name"),
+            tr("app.http.var_add"),
+            colors,
+            cx,
+        );
+
+        let headers_panel = if draft.headers_raw {
+            let table_button = Button::new("http-folder-settings-table-headers")
+                .debug_selector(|| "http-folder-settings-table:headers".to_string())
+                .xsmall()
+                .ghost()
+                .label(tr("app.http.header_table"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.http_folder_settings_toggle_raw(
+                        HttpFolderSettingsTab::Headers,
+                        window,
+                        cx,
+                    );
+                }));
+            div()
+                .debug_selector(|| "http-folder-settings-headers".to_string())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .h_full()
+                .min_h(px(0.))
+                .child(
+                    div()
+                        .h(px(30.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(hint(tr("app.http.folder_headers_hint")))
+                        .child(table_button),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .rounded(colors.radius)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.input_bg)
+                        .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                        .child(Textarea::new(&draft.headers).h_full()),
+                )
+        } else {
+            div()
+                .debug_selector(|| "http-folder-settings-headers".to_string())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .h_full()
+                .min_h(px(0.))
+                .child(
+                    div()
+                        .id("http-folder-settings-headers-scroll")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .child(headers_table),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ui_text_size(10.5))
+                        .text_color(colors.muted)
+                        .child(tr("app.http.headers_note")),
+                )
+        };
+        let variables_panel = if draft.variables_raw {
+            let table_button = Button::new("http-folder-settings-table-variables")
+                .debug_selector(|| "http-folder-settings-table:variables".to_string())
+                .xsmall()
+                .ghost()
+                .label(tr("app.http.header_table"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.http_folder_settings_toggle_raw(
+                        HttpFolderSettingsTab::Variables,
+                        window,
+                        cx,
+                    );
+                }));
+            div()
+                .debug_selector(|| "http-folder-settings-variables".to_string())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .h_full()
+                .min_h(px(0.))
+                .child(
+                    div()
+                        .h(px(30.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(hint(tr("app.http.folder_variables_hint")))
+                        .child(table_button),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .rounded(colors.radius)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.input_bg)
+                        .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                        .child(Textarea::new(&draft.variables).h_full()),
+                )
+        } else {
+            div()
+                .debug_selector(|| "http-folder-settings-variables".to_string())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .h_full()
+                .min_h(px(0.))
+                .child(
+                    div()
+                        .id("http-folder-settings-variables-scroll")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .child(variables_table),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ui_text_size(10.5))
+                        .text_color(colors.muted)
+                        .child(tr("app.http.variables_note")),
+                )
+        };
+
+        let auth_is_inherit = draft.auth_kind == HttpAuthKind::Inherit;
+        let auth_is_none = draft.auth_kind == HttpAuthKind::None;
+        let auth_right = if auth_is_inherit || auth_is_none {
+            let (empty_title, empty_text) = if auth_is_inherit {
+                (
+                    tr("app.http.auth.inherit"),
+                    tr("app.http.auth.help_inherit"),
+                )
+            } else {
+                (
+                    tr("app.http.auth.none_title"),
+                    tr("app.http.auth.none_hint"),
+                )
+            };
+            div()
+                .id("http-folder-settings-auth-empty")
+                .flex_1()
+                .min_w(px(0.))
+                .border_l_1()
+                .border_color(colors.border)
+                .p_6()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w(px(360.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .size(px(56.))
+                                .rounded(colors.radius_lg)
+                                .bg(colors.panel_alt)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(app_icon(AppIcon::Key, 24., colors.muted)),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_text_size(14.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(empty_title),
+                        )
+                        .child(hint(empty_text)),
+                )
+        } else {
+            let mut form = div().w_full().max_w(px(520.)).flex().flex_col().gap_3();
+            for spec in http_auth_field_specs(draft.auth_kind) {
+                let Some(input) = draft.auth_fields.get(spec.key) else {
+                    continue;
+                };
+                let field_selector = format!("http-folder-auth-field:{}", spec.key);
+                form = form.child(
+                    div()
+                        .debug_selector(move || field_selector.clone())
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(hint(tr(spec.label)))
+                        .child(field(input, if spec.multiline { 90. } else { 44. })),
+                );
+            }
+            div()
+                .id("http-folder-settings-auth-scroll")
+                .flex_1()
+                .min_w(px(0.))
+                .border_l_1()
+                .border_color(colors.border)
+                .p_6()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(form)
+        };
+        let auth_panel = div()
+            .debug_selector(|| "http-folder-settings-auth".to_string())
+            .h_full()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.input_bg)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w(px(280.))
+                            .flex_none()
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(12.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(tr("app.http.auth.type")),
+                            )
+                            .child(auth_trigger)
+                            .child(hint(tr(http_auth_help_key(draft.auth_kind)))),
+                    )
+                    .child(auth_right),
+            );
+
+        let script_entries: Vec<(String, String, String)> = self
+            .http_scripts
+            .iter()
+            .map(|script| {
+                (
+                    script.id.clone(),
+                    script.name.clone(),
+                    script.source.clone(),
+                )
+            })
+            .collect();
+        let has_script_entries = !script_entries.is_empty();
+        let script_phase = if draft.script_post { "post" } else { "pre" };
+        let script_owner = cx.entity();
+        let library_button = Button::new("http-folder-settings-script-library")
+            .debug_selector(|| "http-folder-settings-script-library".to_string())
+            .label(tr("app.http.script_library_button"))
+            .small()
+            .ghost()
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                let mut menu = menu.min_w(px(240.));
+                for (script_id, name, source) in &script_entries {
+                    let owner = script_owner.clone();
+                    let script_id = script_id.clone();
+                    let source = source.clone();
+                    let name = name.clone();
+                    let item_selector =
+                        format!("http-folder-settings-script:{script_phase}:{script_id}");
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .debug_selector({
+                                    let selector = item_selector.clone();
+                                    move || selector.clone()
+                                })
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_2()
+                                .child(app_icon_box(AppIcon::FileSql, 14., 11., colors.muted))
+                                .child(div().text_size(ui_text_size(12.)).child(name.clone()))
+                        })
+                        .on_click(move |_, window, cx| {
+                            let source = source.clone();
+                            owner.update(cx, |this, cx| {
+                                this.http_folder_settings_insert_script(
+                                    script_phase == "post",
+                                    source,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                    );
+                }
+                if !has_script_entries {
+                    menu = menu.item(PopupMenuItem::element(move |_, _| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_2()
+                            .child(app_icon_box(AppIcon::FileSql, 14., 11., colors.muted))
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(12.))
+                                    .text_color(colors.muted)
+                                    .child(tr("app.http.script_library_none")),
+                            )
+                    }));
+                }
+                menu
+            });
+
+        let scripts_panel = div()
+            .debug_selector(|| "http-folder-settings-scripts".to_string())
+            .h_full()
+            .min_h(px(0.))
+            .flex()
+            .rounded(colors.radius_lg)
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.panel_bg)
+            .overflow_hidden()
+            .child(
+                div()
+                    .w(px(150.))
+                    .flex_none()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .bg(colors.panel_alt)
+                    .border_r_1()
+                    .border_color(colors.border)
+                    .child(Self::http_folder_settings_phase(
+                        self,
+                        false,
+                        tr("app.http.scripts_pre"),
+                        pre_filled,
+                        colors,
+                        cx,
+                    ))
+                    .child(Self::http_folder_settings_phase(
+                        self,
+                        true,
+                        tr("app.http.scripts_post"),
+                        post_filled,
+                        colors,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .h(px(24.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_size(ui_text_size(10.5))
+                                    .text_color(colors.muted)
+                                    .child(div().size(px(6.)).rounded_full().bg(colors.success))
+                                    .child(tr("app.http.scripts_runtime")),
+                            )
+                            .child(div().flex_1())
+                            .child(library_button),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .rounded(colors.radius)
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.input_bg)
+                            .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                            .child(
+                                Textarea::new(if draft.script_post {
+                                    &draft.post_source
+                                } else {
+                                    &draft.pre_source
+                                })
+                                .h_full(),
+                            ),
+                    ),
+            );
+
+        let content = match draft.active_tab {
+            HttpFolderSettingsTab::Headers => headers_panel,
+            HttpFolderSettingsTab::Variables => variables_panel,
+            HttpFolderSettingsTab::Auth => auth_panel,
+            HttpFolderSettingsTab::Scripts => scripts_panel,
+        };
+        let auth_count = (draft.auth_kind == HttpAuthKind::Inherit)
+            .then(|| tr("app.http.auth.inherit_short").to_string());
+        let tabs = div()
+            .h(px(34.))
+            .flex_none()
+            .px_2()
+            .flex()
+            .items_stretch()
+            .border_b_1()
+            .border_color(colors.border)
+            .child(Self::http_folder_settings_tab(
+                self,
+                HttpFolderSettingsTab::Headers,
+                tr("app.http.headers"),
+                Some(header_count.to_string()),
+                colors,
+                cx,
+            ))
+            .child(Self::http_folder_settings_tab(
+                self,
+                HttpFolderSettingsTab::Variables,
+                tr("app.http.variables"),
+                Some(variable_count.to_string()),
+                colors,
+                cx,
+            ))
+            .child(Self::http_folder_settings_tab(
+                self,
+                HttpFolderSettingsTab::Auth,
+                tr("app.http.headers_auth"),
+                auth_count,
+                colors,
+                cx,
+            ))
+            .child(Self::http_folder_settings_tab(
+                self,
+                HttpFolderSettingsTab::Scripts,
+                tr("app.http.scripts"),
+                Some(script_count.to_string()),
+                colors,
+                cx,
+            ));
+        let header = div()
+            .h(px(52.))
+            .flex_none()
+            .px_4()
+            .border_b_1()
+            .border_color(colors.border)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(ui_text_size(14.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when(!path.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .text_color(colors.muted)
+                        .child(SharedString::from(path)),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .debug_selector(|| "http-folder-settings-close".to_string())
+                    .size(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .rounded(colors.radius)
+                    .hover(move |style| style.bg(colors.hover))
+                    .child(app_icon(AppIcon::Close, 14., colors.muted))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.http_folder_settings_cancel(cx)),
+                    ),
+            );
+        let footer = div()
+            .h(px(60.))
+            .flex_none()
+            .px_4()
+            .border_t_1()
+            .border_color(colors.border)
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .child(
+                Button::new("http-folder-settings-cancel")
+                    .label(tr("app.common.cancel"))
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.http_folder_settings_cancel(cx))),
+            )
+            .child(
+                Button::new("http-folder-settings-save")
+                    .debug_selector(|| "http-folder-settings-save".to_string())
+                    .label(tr("app.http.save"))
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.http_folder_settings_save(cx))),
+            );
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(if colors.is_dark {
+                hsla(220. / 360., 0.12, 0.08, 0.54)
+            } else {
+                hsla(210. / 360., 0.20, 0.20, 0.16)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(860.))
+                    .h(px(600.))
+                    .rounded(colors.radius_lg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_bg)
+                    .shadow(vec![box_shadow(
+                        px(0.),
+                        px(18.),
+                        px(42.),
+                        px(0.),
+                        hsla(0., 0., 0., if colors.is_dark { 0.42 } else { 0.18 }),
+                    )])
+                    .overflow_hidden()
+                    .text_color(colors.text)
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(header)
+                    .child(tabs)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .child(content),
+                    )
+                    .child(footer),
+            )
+    }
+
+    fn http_export_modal(
+        &mut self,
+        colors: UiColors,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(draft) = self.http_export_modal.clone() else {
+            return div();
+        };
+        let title = self.http_export_title(draft.folder.as_deref());
+        let query = draft.search.read(cx).value().to_string();
+        let visible = self.http_export_visible_requests(&query);
+        let all_ids: Vec<String> = self
+            .http_saved_requests
+            .iter()
+            .filter(|request| !request.is_websocket())
+            .map(|request| request.id.clone())
+            .collect();
+        let total = all_ids.len();
+        let selected_count = draft.selected.len();
+        let all_selected = total > 0 && all_ids.iter().all(|id| draft.selected.contains(id));
+        let all_partial = selected_count > 0 && !all_selected;
+
+        let format_cards = div()
+            .flex()
+            .gap_2()
+            .child(self.http_export_format_card(
+                HttpExportFormat::OpenApi31,
+                draft.format == HttpExportFormat::OpenApi31,
+                colors,
+                cx,
+            ))
+            .child(self.http_export_format_card(
+                HttpExportFormat::OpenApi30,
+                draft.format == HttpExportFormat::OpenApi30,
+                colors,
+                cx,
+            ))
+            .child(self.http_export_format_card(
+                HttpExportFormat::Swagger2,
+                draft.format == HttpExportFormat::Swagger2,
+                colors,
+                cx,
+            ))
+            .child(self.http_export_format_card(
+                HttpExportFormat::Postman,
+                draft.format == HttpExportFormat::Postman,
+                colors,
+                cx,
+            ))
+            .child(self.http_export_format_card(
+                HttpExportFormat::Html,
+                draft.format == HttpExportFormat::Html,
+                colors,
+                cx,
+            ));
+
+        let scope_label: SharedString = if selected_count == 0 {
+            tr("app.http.export_select_none")
+        } else {
+            tr("app.http.export_selected")
+                .replace("%{count}", &selected_count.to_string())
+                .into()
+        };
+        let scope_trigger = div()
+            .id("http-export-scope-trigger")
+            .debug_selector(|| "http-export-scope-trigger".to_string())
+            .h(px(34.))
+            .w_full()
+            .border_1()
+            .border_color(if draft.dropdown_open {
+                colors.info
+            } else {
+                colors.border
+            })
+            .bg(colors.input_bg)
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .cursor_pointer()
+            .when(draft.dropdown_open, |this| this.rounded_t(colors.radius))
+            .when(!draft.dropdown_open, |this| this.rounded(colors.radius))
+            .child(app_icon(AppIcon::List, 14., colors.muted))
+            .child(div().text_size(ui_text_size(12.)).child(scope_label))
+            .child(div().flex_1())
+            .child(app_icon(
+                if draft.dropdown_open {
+                    AppIcon::ChevronUp
+                } else {
+                    AppIcon::ChevronDown
+                },
+                14.,
+                colors.muted,
+            ))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(draft) = this.http_export_modal.as_mut() {
+                        draft.dropdown_open = !draft.dropdown_open;
+                    }
+                    cx.notify();
+                }),
+            );
+
+        let all_ids_for_toggle = all_ids.clone();
+        let toolbar = div()
+            .h(px(38.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(colors.panel_alt)
+            .border_b_1()
+            .border_color(colors.border_soft)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(26.))
+                    .px_2()
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.input_bg)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(app_icon(AppIcon::Search, 13., colors.muted))
+                    .child(
+                        Input::new(&draft.search)
+                            .h(px(24.))
+                            .border_0()
+                            .bg(gpui::transparent_black()),
+                    ),
+            )
+            .child(http_export_checkbox(
+                "http-export-select-all".to_string(),
+                all_selected,
+                all_partial,
+                colors,
+                cx,
+                move |this, cx| {
+                    if let Some(draft) = this.http_export_modal.as_mut() {
+                        for id in &all_ids_for_toggle {
+                            if all_selected {
+                                draft.selected.remove(id);
+                            } else {
+                                draft.selected.insert(id.clone());
+                            }
+                        }
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(
+                div()
+                    .text_size(ui_text_size(11.))
+                    .child(tr("app.http.export_select_all")),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_size(10.5))
+                    .text_color(colors.muted)
+                    .child(SharedString::from(format!(
+                        "{} / {}",
+                        selected_count, total
+                    ))),
+            );
+
+        let root_ids = all_ids.clone();
+        let root_row = div()
+            .h(px(30.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl(px(8.))
+            .pr_2()
+            .rounded(colors.radius)
+            .child(div().size(px(18.)).flex_none())
+            .child(http_export_checkbox(
+                "http-export-check:root".to_string(),
+                all_selected,
+                all_partial,
+                colors,
+                cx,
+                move |this, cx| {
+                    if let Some(draft) = this.http_export_modal.as_mut() {
+                        for id in &root_ids {
+                            if all_selected {
+                                draft.selected.remove(id);
+                            } else {
+                                draft.selected.insert(id.clone());
+                            }
+                        }
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(app_icon(AppIcon::Folder, 14., colors.muted))
+            .child(
+                div()
+                    .text_size(ui_text_size(12.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(tr("app.http.export_all")),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_size(10.5))
+                    .text_color(colors.muted)
+                    .child(SharedString::from(format!("({total})"))),
+            );
+
+        let mut tree = div()
+            .id("http-export-tree")
+            .max_h(px(252.))
+            .overflow_y_scroll()
+            .py_1()
+            .child(root_row);
+        if visible.is_empty() {
+            tree = tree.child(
+                div()
+                    .py_4()
+                    .text_size(ui_text_size(11.))
+                    .text_color(colors.muted)
+                    .text_center()
+                    .child(tr("app.http.export_empty_search")),
+            );
+        } else {
+            for row in self.http_export_tree_rows(None, &draft, &visible, colors, cx) {
+                tree = tree.child(row);
+            }
+        }
+
+        let scope_panel = draft.dropdown_open.then(|| {
+            div()
+                .border_l_1()
+                .border_r_1()
+                .border_b_1()
+                .border_color(colors.info)
+                .rounded_b(colors.radius)
+                .bg(colors.input_bg)
+                .overflow_hidden()
+                .child(toolbar)
+                .child(tree)
+        });
+
+        let file_section = draft.format.supports_file_format().then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(ui_text_size(12.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(tr("app.http.export_file_format")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .child(
+                            Radio::new("http-export-file:json")
+                                .debug_selector(|| "http-export-file:json".to_string())
+                                .label("JSON")
+                                .checked(draft.file_format == HttpExportFileFormat::Json)
+                                .on_change(cx.listener(|this, checked, _, cx| {
+                                    if *checked
+                                        && let Some(draft) = this.http_export_modal.as_mut()
+                                    {
+                                        draft.file_format = HttpExportFileFormat::Json;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Radio::new("http-export-file:yaml")
+                                .debug_selector(|| "http-export-file:yaml".to_string())
+                                .label("YAML")
+                                .checked(draft.file_format == HttpExportFileFormat::Yaml)
+                                .on_change(cx.listener(|this, checked, _, cx| {
+                                    if *checked
+                                        && let Some(draft) = this.http_export_modal.as_mut()
+                                    {
+                                        draft.file_format = HttpExportFileFormat::Yaml;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+        });
+
+        let format_label = match draft.format {
+            HttpExportFormat::OpenApi31 => "OpenAPI 3.1",
+            HttpExportFormat::OpenApi30 => "OpenAPI 3.0",
+            HttpExportFormat::Swagger2 => "Swagger 2.0",
+            HttpExportFormat::Postman => "Postman",
+            HttpExportFormat::Html => "HTML",
+        };
+        let summary = if draft.format.supports_file_format() {
+            let file = match draft.file_format {
+                HttpExportFileFormat::Json => "JSON",
+                HttpExportFileFormat::Yaml => "YAML",
+            };
+            tr("app.http.export_summary")
+                .replace("%{format}", format_label)
+                .replace("%{file}", file)
+                .replace("%{count}", &selected_count.to_string())
+        } else {
+            tr("app.http.export_summary_plain")
+                .replace("%{format}", format_label)
+                .replace("%{count}", &selected_count.to_string())
+        };
+
+        let header = div()
+            .h(px(52.))
+            .flex_none()
+            .px_4()
+            .border_b_1()
+            .border_color(colors.border)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(ui_text_size(14.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(tr("app.http.export_title")),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_size(11.))
+                    .text_color(colors.muted)
+                    .child(SharedString::from(title)),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .debug_selector(|| "http-export-close".to_string())
+                    .size(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .rounded(colors.radius)
+                    .hover(move |style| style.bg(colors.hover))
+                    .child(app_icon(AppIcon::Close, 14., colors.muted))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.http_export_close(cx)),
+                    ),
+            );
+
+        let footer = div()
+            .h(px(60.))
+            .flex_none()
+            .px_4()
+            .border_t_1()
+            .border_color(colors.border)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(ui_text_size(10.5))
+                    .text_color(colors.muted)
+                    .child(SharedString::from(summary)),
+            )
+            .child(
+                Button::new("http-export-cancel")
+                    .label(tr("app.common.cancel"))
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.http_export_close(cx))),
+            )
+            .child(
+                Button::new("http-export-run")
+                    .debug_selector(|| "http-export-run".to_string())
+                    .label(tr("app.http.export"))
+                    .small()
+                    .primary()
+                    .disabled(selected_count == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.http_export_run(cx))),
+            );
+
+        let mut content = div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(ui_text_size(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(tr("app.http.export_format")),
+                    )
+                    .child(format_cards),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(ui_text_size(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(tr("app.http.export_range")),
+                    )
+                    .child(scope_trigger)
+                    .when_some(scope_panel, |this, panel| this.child(panel)),
+            );
+        if let Some(file_section) = file_section {
+            content = content.child(file_section);
+        }
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .debug_selector(|| "http-export-modal".to_string())
+            .bg(if colors.is_dark {
+                hsla(220. / 360., 0.12, 0.08, 0.54)
+            } else {
+                hsla(210. / 360., 0.20, 0.20, 0.16)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(680.))
+                    .max_h(px(720.))
+                    .rounded(colors.radius_lg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_bg)
+                    .shadow(vec![box_shadow(
+                        px(0.),
+                        px(18.),
+                        px(42.),
+                        px(0.),
+                        hsla(0., 0., 0., if colors.is_dark { 0.42 } else { 0.18 }),
+                    )])
+                    .overflow_hidden()
+                    .text_color(colors.text)
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(header)
+                    .child(content)
+                    .child(footer),
+            )
+    }
+
+    fn http_import_format_card(
+        &self,
+        format: HttpImportFormat,
+        selected: bool,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (icon, icon_color) = format.icon();
+        let selector = format!("http-import-format:{}", format.as_str());
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .flex_1()
+            .min_w(px(0.))
+            .h(px(56.))
+            .relative()
+            .rounded(colors.radius_lg)
+            .border_1()
+            .border_color(if selected { colors.info } else { colors.border })
+            .bg(if selected {
+                colors.panel_alt
+            } else {
+                colors.input_bg
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .cursor_pointer()
+            .hover(move |style| style.border_color(colors.muted))
+            .child(app_icon(icon, 18., icon_color))
+            .child(
+                div()
+                    .text_size(ui_text_size(12.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(format.label()),
+            )
+            .when(selected, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(6.))
+                        .right(px(6.))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(colors.info)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(app_icon(AppIcon::Check, 9., colors.panel_bg)),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(draft) = this.http_import_modal.as_mut() {
+                        draft.format = format;
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn http_import_modal(&mut self, colors: UiColors, cx: &mut Context<Self>) -> Div {
+        let Some(draft) = self.http_import_modal.clone() else {
+            return div();
+        };
+        let mut types = div().flex().flex_col().gap_2();
+        for row in [
+            [
+                HttpImportFormat::OpenApi,
+                HttpImportFormat::Swagger,
+                HttpImportFormat::Postman,
+            ],
+            [
+                HttpImportFormat::Curl,
+                HttpImportFormat::Har,
+                HttpImportFormat::YApi,
+            ],
+        ] {
+            let mut cards = div().flex().gap_2();
+            for format in row {
+                cards = cards.child(self.http_import_format_card(
+                    format,
+                    draft.format == format,
+                    colors,
+                    cx,
+                ));
+            }
+            types = types.child(cards);
+        }
+
+        let file_text = draft
+            .file
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| tr("app.http.import_no_file").to_string());
+        let file_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "http-import-file".to_string())
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(30.))
+                    .px_2()
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.input_bg)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(ui_text_size(11.5))
+                            .text_color(if draft.file.is_some() {
+                                colors.text
+                            } else {
+                                colors.muted
+                            })
+                            .child(SharedString::from(file_text)),
+                    ),
+            )
+            .child(
+                Button::new("http-import-choose")
+                    .debug_selector(|| "http-import-choose".to_string())
+                    .label(tr("app.http.import_choose_file"))
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.http_import_choose_file(cx))),
+            );
+
+        let header = div()
+            .h(px(52.))
+            .flex_none()
+            .px_4()
+            .border_b_1()
+            .border_color(colors.border)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(ui_text_size(14.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(tr("app.http.import_title")),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .debug_selector(|| "http-import-close".to_string())
+                    .size(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .rounded(colors.radius)
+                    .hover(move |style| style.bg(colors.hover))
+                    .child(app_icon(AppIcon::Close, 14., colors.muted))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.http_import_close(cx)),
+                    ),
+            );
+
+        let content = div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(ui_text_size(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(tr("app.http.import_type")),
+                    )
+                    .child(types),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(ui_text_size(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(tr("app.http.import_file")),
+                    )
+                    .child(file_row),
+            );
+
+        let footer = div()
+            .h(px(60.))
+            .flex_none()
+            .px_4()
+            .border_t_1()
+            .border_color(colors.border)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1())
+            .child(
+                Button::new("http-import-cancel")
+                    .label(tr("app.common.cancel"))
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.http_import_close(cx))),
+            )
+            .child(
+                Button::new("http-import-run")
+                    .debug_selector(|| "http-import-run".to_string())
+                    .label(tr("app.http.import"))
+                    .small()
+                    .primary()
+                    .disabled(draft.file.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.http_import_run(cx))),
+            );
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .debug_selector(|| "http-import-modal".to_string())
+            .bg(if colors.is_dark {
+                hsla(220. / 360., 0.12, 0.08, 0.54)
+            } else {
+                hsla(210. / 360., 0.20, 0.20, 0.16)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(560.))
+                    .rounded(colors.radius_lg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_bg)
+                    .shadow(vec![box_shadow(
+                        px(0.),
+                        px(18.),
+                        px(42.),
+                        px(0.),
+                        hsla(0., 0., 0., if colors.is_dark { 0.42 } else { 0.18 }),
+                    )])
+                    .overflow_hidden()
+                    .text_color(colors.text)
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(header)
+                    .child(content)
+                    .child(footer),
+            )
+    }
+
+    fn http_cookie_modal(
+        &mut self,
+        colors: UiColors,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(draft) = self.http_cookie_modal.clone() else {
+            return div();
+        };
+        let title = if draft.editing_id.is_some() {
+            tr("app.http.cookie_edit")
+        } else {
+            tr("app.http.cookie_add")
+        };
+        let field = |label: SharedString, entity: &Entity<InputState>, selector: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .text_color(colors.muted)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || selector.to_string())
+                        .rounded(colors.radius)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.input_bg)
+                        .child(Input::new(entity).h(px(30.)).border_0().bg(gpui::transparent_black())),
+                )
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .debug_selector(|| "http-cookie-modal".to_string())
+            .bg(if colors.is_dark {
+                hsla(220. / 360., 0.12, 0.08, 0.54)
+            } else {
+                hsla(210. / 360., 0.20, 0.20, 0.16)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(520.))
+                    .rounded(colors.radius_lg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_bg)
+                    .shadow(vec![box_shadow(
+                        px(0.),
+                        px(18.),
+                        px(42.),
+                        px(0.),
+                        hsla(0., 0., 0., if colors.is_dark { 0.42 } else { 0.18 }),
+                    )])
+                    .overflow_hidden()
+                    .text_color(colors.text)
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .h(px(52.))
+                            .flex_none()
+                            .px_4()
+                            .border_b_1()
+                            .border_color(colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(14.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "http-cookie-close".to_string())
+                                    .size(px(24.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .rounded(colors.radius)
+                                    .hover(move |style| style.bg(colors.hover))
+                                    .child(app_icon(AppIcon::Close, 14., colors.muted))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                        this.http_cookie_cancel(cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(field(
+                                tr("app.http.cookie_domain"),
+                                &draft.domain,
+                                "http-cookie-domain",
+                            ))
+                            .child(field(
+                                tr("app.http.cookie_path"),
+                                &draft.path,
+                                "http-cookie-path",
+                            ))
+                            .child(field(
+                                tr("app.http.cookie_name"),
+                                &draft.name,
+                                "http-cookie-name",
+                            ))
+                            .child(field(
+                                tr("app.http.cookie_value"),
+                                &draft.value,
+                                "http-cookie-value",
+                            ))
+                            .child(
+                                div()
+                                    .debug_selector(|| "http-cookie-secure".to_string())
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Checkbox::new("http-cookie-secure-checkbox")
+                                            .checked(draft.secure)
+                                            .on_click(cx.listener(|this, checked, _, cx| {
+                                                if let Some(modal) =
+                                                    this.http_cookie_modal.as_mut()
+                                                {
+                                                    modal.secure = *checked;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(ui_text_size(12.))
+                                            .child(tr("app.http.cookie_secure")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(64.))
+                            .flex_none()
+                            .px_4()
+                            .border_t_1()
+                            .border_color(colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("http-cookie-cancel")
+                                    .label(tr("app.common.cancel"))
+                                    .small()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.http_cookie_cancel(cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("http-cookie-save")
+                                    .debug_selector(|| "http-cookie-save".to_string())
+                                    .label(tr("app.http.save"))
+                                    .small()
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.http_cookie_save(cx)
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
+    fn http_case_dialog(&self, colors: UiColors, cx: &mut Context<Self>) -> Div {
+        let Some(dialog) = self.http_case_dialog.clone() else {
+            return div();
+        };
+        let radio = |kind: HttpCaseKind, active: bool, selector: &'static str| {
+            Radio::new(selector)
+                .debug_selector(move || selector.to_string())
+                .label(kind.label())
+                .checked(active)
+                .on_change(cx.listener(move |this, checked, _, cx| {
+                    if *checked {
+                        if let Some(dialog) = this.http_case_dialog.as_mut() {
+                            dialog.kind = kind;
+                        }
+                        cx.notify();
+                    }
+                }))
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .debug_selector(|| "http-case-dialog".to_string())
+            .bg(if colors.is_dark {
+                hsla(220. / 360., 0.12, 0.08, 0.54)
+            } else {
+                hsla(210. / 360., 0.20, 0.20, 0.16)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(480.))
+                    .rounded(colors.radius_lg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_bg)
+                    .shadow(vec![box_shadow(
+                        px(0.),
+                        px(18.),
+                        px(42.),
+                        px(0.),
+                        hsla(0., 0., 0., if colors.is_dark { 0.42 } else { 0.18 }),
+                    )])
+                    .overflow_hidden()
+                    .text_color(colors.text)
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .h(px(52.))
+                            .flex_none()
+                            .px_4()
+                            .border_b_1()
+                            .border_color(colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(14.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(tr("app.http.case_dialog_title")),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "http-case-close".to_string())
+                                    .size(px(24.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .rounded(colors.radius)
+                                    .hover(move |style| style.bg(colors.hover))
+                                    .child(app_icon(AppIcon::Close, 14., colors.muted))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                        this.http_case_dialog_cancel(cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(ui_text_size(11.))
+                                            .text_color(colors.muted)
+                                            .child(tr("app.http.case_name")),
+                                    )
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "http-case-name".to_string())
+                                            .rounded(colors.radius)
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .bg(colors.input_bg)
+                                            .child(
+                                                Input::new(&dialog.name_input)
+                                                    .h(px(32.))
+                                                    .border_0()
+                                                    .bg(gpui::transparent_black()),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(ui_text_size(11.))
+                                            .text_color(colors.muted)
+                                            .child(tr("app.http.case_type")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_4()
+                                            .child(radio(
+                                                HttpCaseKind::Debug,
+                                                dialog.kind == HttpCaseKind::Debug,
+                                                "http-case-type-debug",
+                                            ))
+                                            .child(radio(
+                                                HttpCaseKind::Test,
+                                                dialog.kind == HttpCaseKind::Test,
+                                                "http-case-type-test",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Checkbox::new("http-case-save-response")
+                                            .debug_selector(|| {
+                                                "http-case-save-response".to_string()
+                                            })
+                                            .checked(dialog.save_response)
+                                            .disabled(!dialog.has_response)
+                                            .on_click(cx.listener(
+                                                |this, checked, _, cx| {
+                                                    if let Some(dialog) =
+                                                        this.http_case_dialog.as_mut()
+                                                    {
+                                                        dialog.save_response = *checked;
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(ui_text_size(12.))
+                                            .child(tr("app.http.case_save_response")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(64.))
+                            .flex_none()
+                            .px_4()
+                            .border_t_1()
+                            .border_color(colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("http-case-cancel")
+                                    .label(tr("app.common.cancel"))
+                                    .small()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.http_case_dialog_cancel(cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("http-case-confirm")
+                                    .debug_selector(|| "http-case-confirm".to_string())
+                                    .label(tr("app.http.save"))
+                                    .small()
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.http_case_save(cx)
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
     fn http_add_param_row(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         let count = self.http_param_row_counts.entry(tab_id).or_insert(0);
         *count += 1;
@@ -9555,7 +14791,8 @@ impl NavicatMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        self.http_auth_inputs
+        let input = self
+            .http_auth_inputs
             .entry((tab_id, field))
             .or_insert_with(|| {
                 cx.new(|cx| {
@@ -9564,7 +14801,76 @@ impl NavicatMain {
                         .default_value(default.to_string())
                 })
             })
-            .clone()
+            .clone();
+        if !self
+            .http_auth_value_subscriptions
+            .contains_key(&(tab_id, field))
+        {
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |this: &mut NavicatMain, _input, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.http_oauth2_status.remove(&tab_id);
+                        this.http_mark_dirty(tab_id, cx);
+                    }
+                },
+            );
+            self.http_auth_value_subscriptions
+                .insert((tab_id, field), subscription);
+        }
+        input
+    }
+
+    /// 启动 OAuth 2.0 授权码流程：绑定回调端口、打开系统浏览器，后台等待回调。
+    fn http_oauth2_authorize(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let config = self.http_auth_config(tab_id, cx);
+        let pending = match fluxdb_app::http_oauth2_begin_authorization(&config.fields) {
+            Ok(pending) => pending,
+            Err(message) => {
+                self.show_message(message, AppMessageKind::Error, cx);
+                return;
+            }
+        };
+        let url = pending.authorization_url().to_string();
+        let transport = self
+            .http_request_transport(tab_id)
+            .effective(&self.controller.state().settings.http_network);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Some(previous) = self.http_oauth2_cancel.insert(tab_id, cancel.clone()) {
+            previous.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.http_oauth2_status
+            .insert(tab_id, tr("app.http.auth.oauth2_authorizing").to_string());
+        cx.open_url(&url);
+        let task = self.spawn_background_task(
+            move || fluxdb_app::http_oauth2_finish_authorization(pending, &transport, &cancel),
+            move |this, result, cx| {
+                this.http_oauth2_tasks.remove(&tab_id);
+                this.http_oauth2_cancel.remove(&tab_id);
+                match result {
+                    Ok(()) => {
+                        this.http_oauth2_status.insert(
+                            tab_id,
+                            tr("app.http.auth.oauth2_authorized").to_string(),
+                        );
+                        this.show_message(
+                            tr("app.http.auth.oauth2_authorized"),
+                            AppMessageKind::Success,
+                            cx,
+                        );
+                    }
+                    Err(message) => {
+                        this.http_oauth2_status
+                            .insert(tab_id, tr("app.http.auth.oauth2_failed").to_string());
+                        this.show_message(message, AppMessageKind::Error, cx);
+                    }
+                }
+            },
+            cx,
+        );
+        self.http_oauth2_tasks.insert(tab_id, task);
+        cx.notify();
     }
 
     fn http_auth_textarea(
@@ -9576,7 +14882,8 @@ impl NavicatMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<gpui_component::input::TextareaState> {
-        self.http_auth_textareas
+        let input = self
+            .http_auth_textareas
             .entry((tab_id, field))
             .or_insert_with(|| {
                 cx.new(|cx| {
@@ -9586,7 +14893,25 @@ impl NavicatMain {
                         .default_value(default.to_string())
                 })
             })
-            .clone()
+            .clone();
+        if !self
+            .http_auth_value_subscriptions
+            .contains_key(&(tab_id, field))
+        {
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |this: &mut NavicatMain, _input, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.http_oauth2_status.remove(&tab_id);
+                        this.http_mark_dirty(tab_id, cx);
+                    }
+                },
+            );
+            self.http_auth_value_subscriptions
+                .insert((tab_id, field), subscription);
+        }
+        input
     }
 
     fn http_auth_value(&self, tab_id: TabId, field: HttpAuthField, cx: &App) -> String {
@@ -9600,12 +14925,55 @@ impl NavicatMain {
     }
 
     /// 当前标签页的鉴权配置；发送时交给后台线程换算成请求头。
-    fn http_auth_config(&self, tab_id: TabId, cx: &App) -> HttpAuthConfig {
+    /// 请求自身保存的鉴权配置，不展开父级继承；保存时用它避免把父级凭据复制进请求。
+    fn http_request_auth_config(&self, tab_id: TabId, cx: &App) -> HttpAuthConfig {
         let kind = self
             .http_auth_kind
             .get(&tab_id)
             .copied()
-            .unwrap_or_default();
+            .unwrap_or(HttpAuthKind::Inherit);
+        let mut config = HttpAuthConfig::new(kind);
+        for spec in http_auth_field_specs(kind) {
+            config.fields.insert(
+                spec.key.to_string(),
+                self.http_auth_value(tab_id, spec.key, cx),
+            );
+        }
+        config
+    }
+
+    fn http_auth_config(&self, tab_id: TabId, cx: &App) -> HttpAuthConfig {
+        // 新草稿与旧记录（未存 auth_kind）默认继承父级。
+        let kind = self
+            .http_auth_kind
+            .get(&tab_id)
+            .copied()
+            .unwrap_or(HttpAuthKind::Inherit);
+        // 本请求选了「继承」时，从最近到最外层找第一个明确配置的文件夹鉴权。
+        if kind == HttpAuthKind::Inherit {
+            for folder_id in self.http_tab_inheritance_chain(tab_id).iter().rev() {
+                let Some(settings) = self.http_folder_settings.get(folder_id) else {
+                    continue;
+                };
+                let folder_kind = http_folder_auth_kind(settings);
+                if folder_kind == HttpAuthKind::Inherit {
+                    continue;
+                }
+                let mut config = HttpAuthConfig::new(folder_kind);
+                for spec in http_auth_field_specs(folder_kind) {
+                    config.fields.insert(
+                        spec.key.to_string(),
+                        settings
+                            .auth_fields
+                            .get(spec.key)
+                            .cloned()
+                            .unwrap_or_else(|| spec.default.to_string()),
+                    );
+                }
+                return config;
+            }
+            return HttpAuthConfig::new(HttpAuthKind::None);
+        }
         let mut config = HttpAuthConfig::new(kind);
         for spec in http_auth_field_specs(kind) {
             config.fields.insert(
@@ -9753,18 +15121,23 @@ impl NavicatMain {
                     short
                 }
             });
-        let pre_scripts = self.http_script_selections(tab_id, false).to_vec();
-        let post_scripts = self.http_script_selections(tab_id, true).to_vec();
+        let mut pre_scripts = self.http_script_selections_for_save(tab_id, false);
+        let mut post_scripts = self.http_script_selections_for_save(tab_id, true);
         let pre_source = self.http_script_source(tab_id, false, cx);
         let post_source = self.http_script_source(tab_id, true, cx);
+        // 顺序条目与源码一起落盘；旧数据首次保存时补上内联脚本条目。
+        normalize_http_script_selections(&mut pre_scripts, &pre_source);
+        normalize_http_script_selections(&mut post_scripts, &post_source);
         let body_kind = *self.http_body_kinds.entry(tab_id).or_default();
         let body_language = *self.http_body_languages.entry(tab_id).or_default();
         let body_fields = self.http_body_all_fields(tab_id, cx);
-        let auth = self.http_auth_config(tab_id, cx);
+        let auth = self.http_request_auth_config(tab_id, cx);
         let transport = self.http_request_transport(tab_id);
+        let path_params = self.http_path_params_for_save(tab_id, &url_text, cx);
         let saved = fluxdb_core::SavedHttpRequest {
             id: id.clone(),
             name,
+            kind: String::new(),
             collection,
             folder_id: folder_id.clone(),
             sort_order,
@@ -9776,6 +15149,7 @@ impl NavicatMain {
             body_kind: body_kind.as_str().to_string(),
             body_language: body_language.as_str().to_string(),
             body_fields,
+            path_params,
             environment_id: self.http_active_environment.clone(),
             pre_request_scripts: pre_scripts,
             post_response_scripts: post_scripts,
@@ -9833,6 +15207,7 @@ impl NavicatMain {
         }
         // 同步头部表格状态：请求头文本可能来自 Raw 分区的编辑。
         self.http_reload_header_rows(tab_id, headers, window, cx);
+        self.http_clear_dirty(tab_id, cx);
         cx.notify();
     }
 
@@ -9903,6 +15278,22 @@ impl NavicatMain {
         cx.notify();
     }
 
+    /// 在指定文件夹（`None` = 最外层）新建 WebSocket 草稿；首次保存时才落树。
+    fn open_websocket_in_folder(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
+        let event = self.dispatch(AppCommand::OpenWebSocket, cx);
+        if let AppEvent::TabOpened(tab_id) = &event {
+            self.http_pending_folders.insert(*tab_id, folder.clone());
+            if let Some(folder) = &folder {
+                self.http_folder_collapsed.remove(folder);
+                self.http_collections_open = true;
+            }
+            self.http_focus_folder = folder;
+        }
+        self.apply_app_event(&event, cx);
+        self.show_connection_browser = true;
+        cx.notify();
+    }
+
     /// 在指定文件夹（`None` = 最外层）新建请求草稿；树里不新增行，保存后才落树。
     fn open_http_request_in_folder(
         &mut self,
@@ -9936,8 +15327,63 @@ impl NavicatMain {
             cx,
         );
         self.apply_app_event(&event, cx);
+        self.http_clear_dirty(tab_id, cx);
         self.show_connection_browser = true;
         cx.notify();
+    }
+
+    /// 用已保存记录补齐空白标签；只填核心请求状态，输入实体在首次渲染时按状态创建。
+    fn fill_blank_http_tab_from_saved(
+        &mut self,
+        tab_id: TabId,
+        saved: &fluxdb_core::SavedHttpRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let method = HttpMethod::parse(&saved.method).unwrap_or(HttpMethod::Get);
+        self.dispatch(
+            AppCommand::UpdateHttpRequest {
+                tab_id,
+                method,
+                url: saved.url.clone(),
+                headers: saved.headers.clone(),
+                body: saved.body.clone(),
+            },
+            cx,
+        );
+        self.dispatch(
+            AppCommand::SetHttpRequestName {
+                tab_id,
+                name: Some(saved.name.clone()),
+            },
+            cx,
+        );
+        self.dispatch(
+            AppCommand::SetHttpRequestHost {
+                tab_id,
+                host_override: saved.host_override.clone(),
+            },
+            cx,
+        );
+        self.dispatch(
+            AppCommand::SetHttpTransportSettings {
+                tab_id,
+                transport: saved.transport.clone(),
+            },
+            cx,
+        );
+        self.http_body_kinds
+            .insert(tab_id, HttpBodyKind::parse(&saved.body_kind));
+        self.http_body_languages
+            .insert(tab_id, HttpRawLanguage::parse(&saved.body_language));
+        // 脚本库条目与内联源码随记录保存；空白标签复用时要一并补齐，
+        // 否则脚本分区显示为空，下一次保存还会覆盖已落盘的内容。
+        let mut pre_scripts = saved.pre_request_scripts.clone();
+        let mut post_scripts = saved.post_response_scripts.clone();
+        normalize_http_script_selections(&mut pre_scripts, &saved.pre_request_source);
+        normalize_http_script_selections(&mut post_scripts, &saved.post_response_source);
+        self.http_pre_script_selections.insert(tab_id, pre_scripts);
+        self.http_post_script_selections.insert(tab_id, post_scripts);
+        self.http_clear_dirty(tab_id, cx);
     }
 
     /// 从加密存储里打开一条已保存请求：已有标签则激活，否则新建并回填。
@@ -9955,12 +15401,33 @@ impl NavicatMain {
         else {
             return;
         };
+        // WebSocket 记录复用同一张加密表与侧边栏，打开时走各自的工作台。
+        if saved.is_websocket() {
+            self.open_websocket_saved_request(&saved, cx);
+            return;
+        }
         if let Some(tab_id) = self
             .http_tab_saved_id
             .iter()
             .find(|(_, id)| id.as_str() == saved_id)
             .map(|(tab_id, _)| *tab_id)
         {
+            let blank = self
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .is_some_and(|tab| {
+                    matches!(
+                        &tab.kind,
+                        TabKind::HttpRequest(request) if http_request_is_blank(request)
+                    )
+                });
+            if blank {
+                self.fill_blank_http_tab_from_saved(tab_id, &saved, cx);
+                self.save_workspace_snapshot();
+            }
             self.dispatch(AppCommand::ActivateTab(tab_id), cx);
             self.http_focus_folder = saved.folder_id.clone();
             self.show_connection_browser = true;
@@ -9972,6 +15439,11 @@ impl NavicatMain {
         let AppEvent::TabOpened(tab_id) = event else {
             return;
         };
+        // 先回填路径变量，首次渲染时表格输入框直接带保存的值。
+        for param in &saved.path_params {
+            self.http_path_param_values
+                .insert((tab_id, param.name.clone()), param.clone());
+        }
         let method = HttpMethod::parse(&saved.method).unwrap_or(HttpMethod::Get);
         let update = AppCommand::UpdateHttpRequest {
             tab_id,
@@ -10000,9 +15472,11 @@ impl NavicatMain {
         self.apply_app_event(&event, cx);
         self.http_tab_saved_id.insert(tab_id, saved.id.clone());
         self.http_focus_folder = saved.folder_id.clone();
-        self.set_http_active_environment(saved.environment_id.clone(), window, cx);
-        let pre_scripts = saved.pre_request_scripts.clone();
-        let post_scripts = saved.post_response_scripts.clone();
+        // 环境是全局选择：打开请求不静默切换，脚本与请求始终使用用户当前看到的环境。
+        let mut pre_scripts = saved.pre_request_scripts.clone();
+        let mut post_scripts = saved.post_response_scripts.clone();
+        normalize_http_script_selections(&mut pre_scripts, &saved.pre_request_source);
+        normalize_http_script_selections(&mut post_scripts, &saved.post_response_source);
         // 预建输入实体，回填保存时的文本，确保首次渲染即显示请求内容。
         let request = HttpRequestState {
             method,
@@ -10012,7 +15486,7 @@ impl NavicatMain {
             body: saved.body.clone(),
             ..HttpRequestState::new()
         };
-        let (url_input, headers_input, body_input, _) =
+        let (url_input, headers_input, body_input) =
             self.http_request_inputs(tab_id, &request, window, cx);
         url_input.update(cx, |input, cx| {
             input.set_value(request.url.clone(), window, cx)
@@ -10052,13 +15526,20 @@ impl NavicatMain {
                     name: name.into_owned(),
                     value: value.into_owned(),
                     enabled: true,
+                    is_file: false,
+                    content_type: String::new(),
                 })
                 .collect();
         }
         self.http_replace_body_rows(tab_id, &body_fields, window, cx);
         // 鉴权配置随记录加密保存；打开时回填类型与表单值。
-        let auth_kind = HttpAuthKind::from_str(&saved.auth_kind);
+        let auth_kind = if saved.auth_kind.trim().is_empty() {
+            HttpAuthKind::Inherit
+        } else {
+            HttpAuthKind::from_str(&saved.auth_kind)
+        };
         self.http_auth_kind.insert(tab_id, auth_kind);
+        self.http_oauth2_status.remove(&tab_id);
         for spec in http_auth_field_specs(auth_kind) {
             let value = saved
                 .auth_fields
@@ -10087,6 +15568,10 @@ impl NavicatMain {
             editor.set_value(saved.post_response_source.clone(), window, cx);
         });
         self.http_reload_header_rows(tab_id, &headers_input, window, cx);
+        self.http_clear_dirty(tab_id, cx);
+        // 打开标签时 dispatch 已按空标签写过一次快照；回填后立即覆盖，
+        // 否则异常退出后恢复出来的是空「API 请求」标签。
+        self.save_workspace_snapshot();
         self.show_connection_browser = true;
         cx.notify();
     }
@@ -10099,13 +15584,20 @@ impl NavicatMain {
             return;
         }
         self.http_saved_requests.retain(|item| item.id != saved_id);
-        let tab_ids: Vec<TabId> = self
+        let mut tab_ids: Vec<TabId> = self
             .http_tab_saved_id
             .iter()
             .filter(|(_, id)| id.as_str() == saved_id)
             .map(|(tab_id, _)| *tab_id)
             .collect();
+        tab_ids.extend(
+            self.websocket_tab_saved_id
+                .iter()
+                .filter(|(_, id)| id.as_str() == saved_id)
+                .map(|(tab_id, _)| *tab_id),
+        );
         self.http_tab_saved_id.retain(|_, id| id != saved_id);
+        self.websocket_tab_saved_id.retain(|_, id| id != saved_id);
         if !tab_ids.is_empty() {
             self.dispatch(AppCommand::CloseTabs(tab_ids), cx);
         }
@@ -10150,7 +15642,18 @@ impl NavicatMain {
             if let Err(error) = self.storage.delete_http_folder(id) {
                 tracing::warn!(error = %error, "删除 API 文件夹失败");
             }
+            if let Err(error) = self.storage.delete_http_folder_settings(id) {
+                tracing::warn!(error = %error, "删除 API 文件夹设置失败");
+            }
+            self.http_folder_settings.remove(id);
             self.http_folder_collapsed.remove(id);
+        }
+        if self
+            .http_folder_settings_modal
+            .as_ref()
+            .is_some_and(|modal| folder_ids.contains(&modal.folder_id))
+        {
+            self.http_folder_settings_modal = None;
         }
         self.http_saved_requests
             .retain(|request| !request_ids.contains(&request.id));
@@ -10315,6 +15818,17 @@ impl NavicatMain {
             .map(|position| position + 1)
             .unwrap_or(order.len());
         order.insert(insert_at, HttpTreeEntry::Folder(new_root.clone()));
+        // 共享配置随文件夹一起复制，凭据仍只留在加密存储。
+        for (old_id, new_id) in &id_map {
+            let Some(settings) = self.http_folder_settings.get(old_id).cloned() else {
+                continue;
+            };
+            if let Err(error) = self.storage.save_http_folder_settings(new_id, &settings) {
+                tracing::warn!(error = %error, "复制 API 文件夹设置失败");
+                continue;
+            }
+            self.http_folder_settings.insert(new_id.clone(), settings);
+        }
         self.http_folders.extend(new_folders);
         self.http_saved_requests.extend(new_requests);
         if let Err(error) = self.http_apply_sibling_order(&order) {
@@ -10548,14 +16062,22 @@ impl NavicatMain {
         cx.notify();
     }
 
-    /// 第一次点「清空」进入确认态，第二次点才真的清库。
-    fn arm_or_clear_http_history(&mut self, cx: &mut Context<Self>) {
-        if !self.http_history_clear_armed {
-            self.http_history_clear_armed = true;
+    /// 打开清空历史确认弹框；真正删除只由确认按钮触发。
+    fn request_clear_http_history(&mut self, cx: &mut Context<Self>) {
+        if !self.http_history.is_empty() {
+            self.http_history_clear_confirm = true;
             cx.notify();
-            return;
         }
+    }
+
+    fn cancel_clear_http_history(&mut self, cx: &mut Context<Self>) {
+        self.http_history_clear_confirm = false;
+        cx.notify();
+    }
+
+    fn confirm_clear_http_history(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = self.storage.clear_http_history() {
+            // 删除失败时保留弹框，让用户能看到错误并重试。
             self.show_message(
                 tr("app.http.history_clear_failed"),
                 AppMessageKind::Error,
@@ -10565,12 +16087,260 @@ impl NavicatMain {
             return;
         }
         self.http_history.clear();
-        self.http_history_clear_armed = false;
+        self.http_history_clear_confirm = false;
         self.show_message(tr("app.http.history_cleared"), AppMessageKind::Info, cx);
         cx.notify();
     }
 
+    fn http_history_clear_modal(&self, colors: UiColors, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(if colors.is_dark {
+                hsla(220. / 360., 0.12, 0.08, 0.54)
+            } else {
+                hsla(210. / 360., 0.20, 0.20, 0.16)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.cancel_clear_http_history(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(420.))
+                    .rounded(colors.radius_lg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_bg)
+                    .shadow(vec![box_shadow(
+                        px(0.),
+                        px(18.),
+                        px(42.),
+                        px(0.),
+                        hsla(0., 0., 0., if colors.is_dark { 0.42 } else { 0.18 }),
+                    )])
+                    .overflow_hidden()
+                    .text_color(colors.text)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px_5()
+                            .pt_4()
+                            .pb_3()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(17.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(tr("app.http.history_clear_title")),
+                            )
+                            .child(
+                                div()
+                                    .size(px(28.))
+                                    .rounded(colors.radius)
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(move |style| style.bg(colors.hover))
+                                    .child(app_icon(AppIcon::Close, 15., colors.muted))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.cancel_clear_http_history(cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_5()
+                            .pb_4()
+                            .text_size(ui_text_size(13.))
+                            .text_color(colors.muted)
+                            .child(tr("app.http.history_clear_message")),
+                    )
+                    .child(div().h(px(1.)).bg(colors.border_soft))
+                    .child(
+                        div()
+                            .h(px(58.))
+                            .px_5()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("http-history-clear-cancel")
+                                    .debug_selector(|| "http-history-clear-cancel".into())
+                                    .label(tr("app.common.cancel"))
+                                    .w(px(78.))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_clear_http_history(cx);
+                                        cx.stop_propagation();
+                                    })),
+                            )
+                            .child(
+                                Button::new("http-history-clear-confirm")
+                                    .debug_selector(|| "http-history-clear-confirm".into())
+                                    .label(tr("app.http.history_clear_confirm"))
+                                    .danger()
+                                    .w(px(96.))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_clear_http_history(cx);
+                                        cx.stop_propagation();
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
+    /// 打开新增/编辑 Cookie 弹框；编辑时保留原过期时间与 secure 标记。
+    fn http_cookie_edit_open(
+        &mut self,
+        cookie: Option<fluxdb_core::HttpCookie>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 任何增删改都会改变列表，先取消可能残留的清空确认。
+        self.http_cookies_clear_armed = false;
+        let (editing_id, domain, path, name, value, secure, expires_at_ms) = match cookie {
+            Some(cookie) => (
+                Some(cookie.id),
+                cookie.domain,
+                cookie.path,
+                cookie.name,
+                cookie.value,
+                cookie.secure,
+                cookie.expires_at_ms,
+            ),
+            None => (
+                None,
+                String::new(),
+                "/".to_string(),
+                String::new(),
+                String::new(),
+                false,
+                0,
+            ),
+        };
+        self.http_cookie_modal = Some(HttpCookieDraft {
+            editing_id,
+            expires_at_ms,
+            secure,
+            domain: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr("app.http.cookie_domain_hint"))
+            }),
+            path: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr("app.http.cookie_path_hint"))
+            }),
+            name: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr("app.http.cookie_name_hint"))
+            }),
+            value: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr("app.http.cookie_value_hint"))
+            }),
+        });
+        let Some(draft) = self.http_cookie_modal.as_ref() else {
+            return;
+        };
+        draft
+            .domain
+            .update(cx, |input, cx| input.set_value(domain, window, cx));
+        draft
+            .path
+            .update(cx, |input, cx| input.set_value(path, window, cx));
+        draft
+            .name
+            .update(cx, |input, cx| input.set_value(name, window, cx));
+        draft
+            .value
+            .update(cx, |input, cx| input.set_value(value, window, cx));
+        cx.notify();
+    }
+
+    fn http_cookie_cancel(&mut self, cx: &mut Context<Self>) {
+        self.http_cookie_modal = None;
+        cx.notify();
+    }
+
+    fn http_cookie_save(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.http_cookie_modal.clone() else {
+            return;
+        };
+        let domain = draft
+            .domain
+            .read(cx)
+            .value()
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let name = draft.name.read(cx).value().trim().to_string();
+        let value = draft.value.read(cx).value().to_string();
+        let mut path = draft.path.read(cx).value().trim().to_string();
+        if path.is_empty() {
+            path = "/".to_string();
+        }
+        if !path.starts_with('/') {
+            path.insert(0, '/');
+        }
+        // 空域名/名字无法匹配请求；换行会破坏 Cookie 请求头。
+        if domain.is_empty()
+            || name.is_empty()
+            || [&domain, &name, &value, &path]
+                .iter()
+                .any(|part| part.contains(['\r', '\n']))
+        {
+            self.show_message(
+                tr("app.http.cookie_invalid"),
+                AppMessageKind::Error,
+                cx,
+            );
+            return;
+        }
+        let cookie = fluxdb_core::HttpCookie {
+            id: format!("{domain}|{path}|{name}"),
+            domain,
+            path,
+            name,
+            value,
+            expires_at_ms: draft.expires_at_ms,
+            secure: draft.secure,
+        };
+        if let Err(error) = self.storage.save_http_cookie(&cookie) {
+            self.show_message(tr("app.http.save_failed"), AppMessageKind::Error, cx);
+            tracing::warn!(error = %error, "保存 HTTP Cookie 失败");
+            return;
+        }
+        if let Some(old_id) = draft.editing_id.as_deref()
+            && old_id != cookie.id
+        {
+            if let Err(error) = self.storage.delete_http_cookie(old_id) {
+                tracing::warn!(error = %error, "删除被重命名的 HTTP Cookie 失败");
+            }
+            self.http_cookies.retain(|item| item.id != old_id);
+        }
+        self.http_cookies.retain(|item| item.id != cookie.id);
+        self.http_cookies.push(cookie);
+        self.http_cookies.sort_by(|left, right| left.id.cmp(&right.id));
+        self.http_cookie_modal = None;
+        self.show_message(tr("app.http.cookie_saved"), AppMessageKind::Info, cx);
+        cx.notify();
+    }
+
     fn delete_http_cookie(&mut self, cookie_id: &str, cx: &mut Context<Self>) {
+        self.http_cookies_clear_armed = false;
         if let Err(error) = self.storage.delete_http_cookie(cookie_id) {
             tracing::warn!(error = %error, "删除 HTTP Cookie 失败");
             return;
@@ -10579,91 +16349,639 @@ impl NavicatMain {
         cx.notify();
     }
 
-    fn http_export_requests(&mut self, cx: &mut Context<Self>) {
-        // 递归导出全部文件夹路径；请求只带名称与脱敏后的头名。
-        let mut folders = Vec::new();
-        for folder in &self.http_folders {
-            folders.push(HttpRedactedFolder {
-                path: http_folder_path(&self.http_folders, Some(folder.id.as_str()))
-                    .split('/')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-                order: folder.sort_order,
-            });
-        }
-        let requests = self
-            .http_saved_requests
-            .iter()
-            .map(|saved| HttpRedactedRequest {
-                name: saved.name.clone(),
-                method: saved.method.clone(),
-                url: saved.url.clone(),
-                host_override: saved.host_override.clone(),
-                folder: http_folder_path(&self.http_folders, saved.folder_id.as_deref())
-                    .split('/')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-                order: saved.sort_order,
-                collection: saved.collection.clone(),
-                headers: saved
-                    .headers
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
-                    .filter_map(|line| line.split_once(':'))
-                    .map(|(name, _)| name.trim().to_string())
-                    .filter(|name| !name.is_empty())
-                    .collect(),
-                body_redacted: !saved.body.trim().is_empty(),
-            })
-            .collect();
-        let payload = HttpRedactedExport {
-            kind: HTTP_EXPORT_KIND.to_string(),
-            version: 1,
-            exported_at: chrono::Utc::now().to_rfc3339(),
-            folders,
-            requests,
-            scopes: Vec::new(),
+    /// 打开导出弹框；集合菜单默认勾选全部 HTTP 请求，
+    /// 文件夹菜单只默认勾选该文件夹（含子文件夹）下的请求。
+    fn http_export_open(
+        &mut self,
+        window: &mut Window,
+        folder: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("app.http.export_search_placeholder"))
+        });
+        self._http_export_search_subscription = Some(cx.subscribe(
+            &search,
+            |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        let selected: BTreeSet<String> = match folder {
+            Some(folder_id) => self
+                .http_export_folder_request_ids(folder_id)
+                .into_iter()
+                .collect(),
+            None => self
+                .http_saved_requests
+                .iter()
+                .filter(|request| !request.is_websocket())
+                .map(|request| request.id.clone())
+                .collect(),
         };
-        let json = serde_json::to_string_pretty(&payload).unwrap_or_default();
-        cx.write_to_clipboard(ClipboardItem::new_string(json));
-        self.show_message(tr("app.http.exported"), AppMessageKind::Info, cx);
+        // 文件夹导出时展开其祖先链，让默认勾选项直接可见。
+        let expanded = folder
+            .map(|folder_id| {
+                http_folder_chain(&self.http_folders, Some(folder_id))
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.http_export_modal = Some(HttpExportDraft {
+            format: HttpExportFormat::OpenApi31,
+            file_format: HttpExportFileFormat::Json,
+            folder: folder.map(str::to_string),
+            selected,
+            expanded,
+            dropdown_open: true,
+            search,
+        });
+        cx.notify();
     }
 
-    /// 导入落在新顶层文件夹下；请求头脱敏占位、正文清空，绝不覆盖已有数据。
-    fn http_import_requests(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .filter(|text| !text.trim().is_empty())
-        else {
-            self.show_message(tr("app.http.import_empty"), AppMessageKind::Warning, cx);
+    fn http_export_close(&mut self, cx: &mut Context<Self>) {
+        self.http_export_modal = None;
+        self._http_export_search_subscription = None;
+        cx.notify();
+    }
+
+    /// 按勾选与格式生成文档并写入用户选择的文件；只写结构与参数名，
+    /// 请求头、参数值、正文与鉴权凭据都不会进入文档。
+    fn http_export_run(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.http_export_modal.clone() else {
             return;
         };
-        let export: HttpRedactedExport = match serde_json::from_str(&text) {
-            Ok(export) => export,
-            Err(_) => {
-                self.show_message(tr("app.http.import_invalid"), AppMessageKind::Error, cx);
+        let requests: Vec<fluxdb_core::SavedHttpRequest> = self
+            .http_saved_requests
+            .iter()
+            .filter(|request| !request.is_websocket() && draft.selected.contains(&request.id))
+            .cloned()
+            .collect();
+        if requests.is_empty() {
+            return;
+        }
+        let title = self.http_export_title(draft.folder.as_deref());
+        let mut document = match draft.format {
+            HttpExportFormat::OpenApi31 => export_openapi_31(&self.http_folders, &requests, &title),
+            HttpExportFormat::OpenApi30 => export_openapi_3(&self.http_folders, &requests, &title),
+            HttpExportFormat::Swagger2 => export_swagger_2(&self.http_folders, &requests, &title),
+            HttpExportFormat::Postman => export_postman(&self.http_folders, &requests, &title),
+            HttpExportFormat::Html => export_html(&self.http_folders, &requests, &title),
+        };
+        if draft.format.supports_file_format() && draft.file_format == HttpExportFileFormat::Yaml {
+            document = export_yaml(&document).unwrap_or(document);
+        }
+        let suggested = Self::http_export_suggested_name(&title, draft.format, draft.file_format);
+        let receiver = cx.prompt_for_new_path(&default_data_export_directory(), Some(&suggested));
+        self.http_export_modal = None;
+        self._http_export_search_subscription = None;
+        self._file_picker_task = Some(cx.spawn(async move |view, cx| {
+            let result = receiver.await;
+            cx.update(|cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| match result {
+                    Ok(Ok(Some(path))) => match std::fs::write(&path, document.as_bytes()) {
+                        Ok(()) => this.show_message(
+                            tr("app.http.exported")
+                                .replace("%{path}", &path.display().to_string()),
+                            AppMessageKind::Success,
+                            cx,
+                        ),
+                        Err(error) => {
+                            tracing::warn!(error = %error, "写入 HTTP 导出文件失败");
+                            this.show_message(
+                                tr("app.http.export_failed")
+                                    .replace("%{error}", &error.to_string()),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                    },
+                    // 用户取消：不写文件，安静收尾。
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => {
+                        this.show_message(
+                            tr("app.http.export_failed")
+                                .replace("%{error}", &error.to_string()),
+                            AppMessageKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.show_message(
+                            tr("app.http.export_failed")
+                                .replace("%{error}", &error.to_string()),
+                            AppMessageKind::Error,
+                            cx,
+                        );
+                    }
+                });
+            });
+        }));
+        cx.notify();
+    }
+
+    /// 建议文件名：集合名 + 格式 + 时间戳；HTML 固定 .html，其余按 JSON/YAML。
+    fn http_export_suggested_name(
+        title: &str,
+        format: HttpExportFormat,
+        file_format: HttpExportFileFormat,
+    ) -> String {
+        let extension = if format == HttpExportFormat::Html {
+            "html"
+        } else if format.supports_file_format() && file_format == HttpExportFileFormat::Yaml {
+            "yaml"
+        } else {
+            "json"
+        };
+        let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        format!(
+            "{}-{}-{timestamp}.{extension}",
+            safe_data_export_filename_segment(title),
+            format.as_str()
+        )
+    }
+
+    /// 文档标题：文件夹导出用文件夹名，集合导出用首个顶层文件夹名。
+    fn http_export_title(&self, folder: Option<&str>) -> String {
+        folder
+            .and_then(|folder_id| http_folder_by_id(&self.http_folders, folder_id))
+            .map(|folder| folder.name.clone())
+            .or_else(|| {
+                self.http_folders
+                    .iter()
+                    .find(|folder| folder.parent_id.is_none())
+                    .map(|folder| folder.name.clone())
+            })
+            .unwrap_or_else(|| "FluxDB API".to_string())
+    }
+
+    /// 文件夹（含子文件夹）下的全部 HTTP 请求 id。
+    fn http_export_folder_request_ids(&self, folder_id: &str) -> Vec<String> {
+        self.http_saved_requests
+            .iter()
+            .filter(|request| !request.is_websocket())
+            .filter(|request| {
+                request
+                    .folder_id
+                    .as_deref()
+                    .is_some_and(|id| http_folder_in_subtree(&self.http_folders, folder_id, id))
+            })
+            .map(|request| request.id.clone())
+            .collect()
+    }
+
+    /// 搜索命中的请求；匹配名称、URL 或所在文件夹路径。
+    fn http_export_visible_requests(&self, query: &str) -> BTreeSet<String> {
+        let query = query.trim().to_lowercase();
+        self.http_saved_requests
+            .iter()
+            .filter(|request| !request.is_websocket())
+            .filter(|request| {
+                query.is_empty()
+                    || request.name.to_lowercase().contains(&query)
+                    || request.url.to_lowercase().contains(&query)
+                    || http_folder_path(&self.http_folders, request.folder_id.as_deref())
+                        .to_lowercase()
+                        .contains(&query)
+            })
+            .map(|request| request.id.clone())
+            .collect()
+    }
+
+    fn http_export_tree_rows(
+        &self,
+        level: Option<(&str, usize)>,
+        draft: &HttpExportDraft,
+        visible: &BTreeSet<String>,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let parent = level.map(|(id, _)| id);
+        let depth = level.map_or(1, |(_, depth)| depth);
+        let mut rows = Vec::new();
+        let mut folders: Vec<&fluxdb_core::HttpFolder> = self
+            .http_folders
+            .iter()
+            .filter(|folder| folder.parent_id.as_deref() == parent)
+            .collect();
+        folders.sort_by_key(|folder| folder.sort_order);
+        for folder in folders {
+            let ids = self.http_export_folder_request_ids(&folder.id);
+            if !ids.iter().any(|id| visible.contains(id)) {
+                continue;
+            }
+            let selected_count = ids
+                .iter()
+                .filter(|id| draft.selected.contains(*id))
+                .count();
+            let checked = !ids.is_empty() && selected_count == ids.len();
+            let partial = selected_count > 0 && !checked;
+            let open = draft.expanded.contains(&folder.id);
+            let folder_id = folder.id.clone();
+            let expand_id = folder_id.clone();
+            let toggle_ids = ids.clone();
+            let row_selector = format!("http-export-folder:{}", folder.id);
+            let twisty_selector = format!("http-export-expand:{}", folder.id);
+            let checkbox_selector = format!("http-export-check:folder:{}", folder.id);
+            rows.push(
+                div()
+                    .id(SharedString::from(row_selector.clone()))
+                    .debug_selector(move || row_selector.clone())
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(8. + depth as f32 * 18.))
+                    .pr_2()
+                    .rounded(colors.radius)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(colors.hover))
+                    .child(
+                        div()
+                            .id(SharedString::from(twisty_selector.clone()))
+                            .debug_selector(move || twisty_selector.clone())
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .hover(move |style| style.bg(colors.border_soft))
+                            .child(app_icon(
+                                if open {
+                                    AppIcon::ChevronDown
+                                } else {
+                                    AppIcon::ChevronRight
+                                },
+                                12.,
+                                colors.muted,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(draft) = this.http_export_modal.as_mut()
+                                        && !draft.expanded.remove(&folder_id)
+                                    {
+                                        draft.expanded.insert(folder_id.clone());
+                                    }
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+                    .child(http_export_checkbox(
+                        checkbox_selector,
+                        checked,
+                        partial,
+                        colors,
+                        cx,
+                        move |this, cx| {
+                            if let Some(draft) = this.http_export_modal.as_mut() {
+                                for id in &toggle_ids {
+                                    if checked {
+                                        draft.selected.remove(id);
+                                    } else {
+                                        draft.selected.insert(id.clone());
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        },
+                    ))
+                    .child(app_icon(AppIcon::Folder, 14., colors.muted))
+                    .child(
+                        div()
+                            .text_size(ui_text_size(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(SharedString::from(folder.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_text_size(10.5))
+                            .text_color(colors.muted)
+                            .child(SharedString::from(format!("({})", ids.len()))),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(draft) = this.http_export_modal.as_mut()
+                                && !draft.expanded.remove(&expand_id)
+                            {
+                                draft.expanded.insert(expand_id.clone());
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+            if open {
+                rows.extend(self.http_export_tree_rows(
+                    Some((folder.id.as_str(), depth + 1)),
+                    draft,
+                    visible,
+                    colors,
+                    cx,
+                ));
+            }
+        }
+        let mut requests: Vec<&fluxdb_core::SavedHttpRequest> = self
+            .http_saved_requests
+            .iter()
+            .filter(|request| request.folder_id.as_deref() == parent && !request.is_websocket())
+            .collect();
+        requests.sort_by_key(|request| request.sort_order);
+        for request in requests {
+            if !visible.contains(&request.id) {
+                continue;
+            }
+            let request_id = request.id.clone();
+            let selected = draft.selected.contains(&request_id);
+            let method = request.method.to_ascii_uppercase();
+            let method_color = match method.as_str() {
+                "GET" => colors.success,
+                "POST" | "PATCH" => colors.warning,
+                "PUT" => colors.info,
+                "DELETE" => colors.danger,
+                _ => colors.muted,
+            };
+            let row_selector = format!("http-export-request:{}", request.id);
+            let checkbox_selector = format!("http-export-check:request:{}", request.id);
+            let toggle_id = request_id.clone();
+            let path = http_export_request_path(&request.url);
+            rows.push(
+                div()
+                    .id(SharedString::from(row_selector.clone()))
+                    .debug_selector(move || row_selector.clone())
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(38. + depth as f32 * 18.))
+                    .pr_2()
+                    .rounded(colors.radius)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(colors.hover))
+                    .child(http_export_checkbox(
+                        checkbox_selector,
+                        selected,
+                        false,
+                        colors,
+                        cx,
+                        move |this, cx| {
+                            if let Some(draft) = this.http_export_modal.as_mut() {
+                                if selected {
+                                    draft.selected.remove(&toggle_id);
+                                } else {
+                                    draft.selected.insert(toggle_id.clone());
+                                }
+                            }
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .w(px(42.))
+                            .flex_none()
+                            .text_size(ui_text_size(10.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(method_color)
+                            .child(SharedString::from(method)),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(180.))
+                            .truncate()
+                            .text_size(ui_text_size(12.))
+                            .child(SharedString::from(request.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(ui_text_size(10.5))
+                            .text_color(colors.muted)
+                            .child(SharedString::from(path)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(draft) = this.http_export_modal.as_mut() {
+                                if selected {
+                                    draft.selected.remove(&request_id);
+                                } else {
+                                    draft.selected.insert(request_id.clone());
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        rows
+    }
+
+    fn http_export_format_card(
+        &self,
+        format: HttpExportFormat,
+        selected: bool,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (label, icon, icon_color) = match format {
+            HttpExportFormat::OpenApi31 => ("OpenAPI 3.1", AppIcon::OpenApi, rgb(0x6ba539)),
+            HttpExportFormat::OpenApi30 => ("OpenAPI 3.0", AppIcon::OpenApi, rgb(0x6ba539)),
+            HttpExportFormat::Swagger2 => ("Swagger 2.0", AppIcon::Swagger, rgb(0x79b52b)),
+            HttpExportFormat::Postman => ("Postman", AppIcon::Postman, rgb(0xff6c37)),
+            HttpExportFormat::Html => ("HTML", AppIcon::Html5, rgb(0xe34f26)),
+        };
+        let selector = format!("http-export-format:{}", format.as_str());
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .flex_1()
+            .min_w(px(0.))
+            .h(px(66.))
+            .relative()
+            .rounded(colors.radius_lg)
+            .border_1()
+            .border_color(if selected { colors.info } else { colors.border })
+            .bg(if selected {
+                colors.panel_alt
+            } else {
+                colors.input_bg
+            })
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .cursor_pointer()
+            .hover(move |style| style.border_color(colors.muted))
+            .child(app_icon(icon, 22., icon_color))
+            .child(
+                div()
+                    .text_size(ui_text_size(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(label),
+            )
+            .when(selected, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(6.))
+                        .right(px(6.))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(colors.info)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(app_icon(AppIcon::Check, 9., colors.panel_bg)),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(draft) = this.http_export_modal.as_mut() {
+                        draft.format = format;
+                        if !format.supports_file_format() {
+                            draft.file_format = HttpExportFileFormat::Json;
+                        }
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// 打开导入弹框；文件夹菜单打开时导入内容挂到该文件夹下。
+    fn http_import_open(&mut self, folder: Option<&str>, cx: &mut Context<Self>) {
+        self.http_import_modal = Some(HttpImportDraft {
+            format: HttpImportFormat::OpenApi,
+            folder: folder.map(str::to_string),
+            file: None,
+        });
+        cx.notify();
+    }
+
+    fn http_import_close(&mut self, cx: &mut Context<Self>) {
+        self.http_import_modal = None;
+        cx.notify();
+    }
+
+    /// 选择本地导入文件；解析仍按内容自动识别，类型只影响界面提示。
+    fn http_import_choose_file(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("app.http.import_choose_file")),
+        });
+        self._file_picker_task = Some(cx.spawn(async move |view, cx| {
+            let result = receiver.await;
+            cx.update(|cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(path) = paths.into_iter().next()
+                                && let Some(draft) = this.http_import_modal.as_mut()
+                            {
+                                draft.file = Some(path);
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        Ok(Err(error)) => {
+                            this.show_message(
+                                tr("app.http.import_choose_failed")
+                                    .replace("%{error}", &error.to_string()),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            this.show_message(
+                                tr("app.http.import_choose_failed")
+                                    .replace("%{error}", &error.to_string()),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        }));
+        cx.notify();
+    }
+
+    /// 读取所选文件并导入；成功后关闭弹框，失败保留以便重选。
+    fn http_import_run(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.http_import_modal.clone() else {
+            return;
+        };
+        let Some(path) = draft.file else {
+            return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::warn!(error = %error, "读取 HTTP 导入文件失败");
+                self.show_message(
+                    tr("app.http.import_read_failed")
+                        .replace("%{error}", &error.to_string()),
+                    AppMessageKind::Error,
+                    cx,
+                );
                 return;
             }
         };
-        if export.kind != HTTP_EXPORT_KIND || export.version != 1 {
-            self.show_message(tr("app.http.import_invalid"), AppMessageKind::Error, cx);
-            return;
+        if self.http_import_requests(&text, draft.folder.as_deref(), cx) {
+            self.http_import_modal = None;
+            cx.notify();
         }
-        let mut folder_paths: Vec<Vec<String>> = Vec::new();
-        for folder in &export.folders {
-            for end in 1..=folder.path.len() {
-                folder_paths.push(folder.path[..end].to_vec());
+    }
+
+    /// 自动识别文件内容并导入到新的顶层文件夹下，绝不覆盖已有数据。
+    /// 导入到集合或指定文件夹：文件夹菜单导入时，顶层内容挂到该文件夹下，
+    /// 无路径的请求直接落在该文件夹。返回是否导入成功。
+    fn http_import_requests(
+        &mut self,
+        text: &str,
+        target_folder: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if text.trim().is_empty() {
+            self.show_message(tr("app.http.import_empty"), AppMessageKind::Warning, cx);
+            return false;
+        }
+        let fallback = tr("app.http.import_untitled_folder").to_string();
+        let bundle = match parse_http_import(text, &fallback) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                tracing::warn!(%error, "解析 HTTP 导入内容失败");
+                self.show_message(tr("app.http.import_invalid"), AppMessageKind::Error, cx);
+                return false;
             }
-        }
-        for request in &export.requests {
-            for end in 1..=request.folder.len() {
-                folder_paths.push(request.folder[..end].to_vec());
-            }
-        }
+        };
+        let format = bundle.format.map(|format| format.label()).unwrap_or("HTTP");
+        let mut folder_paths: Vec<Vec<String>> = bundle
+            .folders
+            .iter()
+            .map(|folder| folder.path.clone())
+            .chain(
+                bundle
+                    .requests
+                    .iter()
+                    .map(|request| request.folder_path.clone()),
+            )
+            .filter(|path| !path.is_empty())
+            .collect();
         folder_paths.sort();
         folder_paths.dedup();
         let mut top_names: Vec<String> = Vec::new();
@@ -10675,7 +16993,11 @@ impl NavicatMain {
             }
         }
         if top_names.is_empty() {
-            top_names.push(tr("app.http.import_untitled_folder").to_string());
+            top_names.push(if bundle.root_name.trim().is_empty() {
+                fallback
+            } else {
+                bundle.root_name.clone()
+            });
         }
         let mut created_folders: Vec<fluxdb_core::HttpFolder> = Vec::new();
         let mut created_requests: Vec<fluxdb_core::SavedHttpRequest> = Vec::new();
@@ -10685,12 +17007,12 @@ impl NavicatMain {
             let name = self.http_unique_folder_name(top);
             let root = fluxdb_core::HttpFolder {
                 id: http_new_id("http-folder"),
-                parent_id: None,
+                parent_id: target_folder.map(str::to_string),
                 name,
-                sort_order: self.http_next_sibling_order(None)
+                sort_order: self.http_next_sibling_order(target_folder)
                     + created_folders
                         .iter()
-                        .filter(|folder| folder.parent_id.is_none())
+                        .filter(|folder| folder.parent_id.as_deref() == target_folder)
                         .count() as i64,
             };
             roots.insert(top.clone(), root.id.clone());
@@ -10724,29 +17046,48 @@ impl NavicatMain {
                 created_folders.push(folder);
             }
         }
-        let untitled_root = roots
-            .values()
-            .next()
-            .cloned()
-            .unwrap_or_else(|| http_new_id("http-folder"));
+        let empty_folder_id = match target_folder {
+            Some(target) => target.to_string(),
+            None => roots
+                .values()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| http_new_id("http-folder")),
+        };
         let mut request_orders: BTreeMap<String, i64> = BTreeMap::new();
-        let mut requests = export.requests;
-        requests.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.name.cmp(&b.name)));
+        let mut requests = bundle.requests;
+        requests.sort_by(|a, b| {
+            a.sort_order
+                .cmp(&b.sort_order)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         for request in requests {
-            let folder_id = if request.folder.is_empty() {
-                untitled_root.clone()
+            let folder_id = if request.folder_path.is_empty() {
+                empty_folder_id.clone()
             } else {
-                let key = request.folder.join("/");
+                let key = request.folder_path.join("/");
                 path_ids
                     .get(&key)
                     .cloned()
                     .or_else(|| {
                         request
-                            .folder
+                            .folder_path
                             .first()
                             .and_then(|top| roots.get(top).cloned())
                     })
-                    .unwrap_or_else(|| untitled_root.clone())
+                    .unwrap_or_else(|| empty_folder_id.clone())
+            };
+            let local_path = http_folder_path(&created_folders, Some(folder_id.as_str()));
+            let collection = match target_folder {
+                Some(target) => {
+                    let base = http_folder_path(&self.http_folders, Some(target));
+                    match (base.is_empty(), local_path.is_empty()) {
+                        (true, _) => local_path,
+                        (false, true) => base,
+                        (false, false) => format!("{base}/{local_path}"),
+                    }
+                }
+                None => local_path,
             };
             let order = request_orders.entry(folder_id.clone()).or_insert(0);
             let sort_order = *order;
@@ -10758,20 +17099,22 @@ impl NavicatMain {
                 } else {
                     request.name
                 },
+                kind: String::new(),
                 method: request.method,
                 url: request.url,
-                host_override: request.host_override,
+                host_override: None,
                 headers: request
                     .headers
                     .iter()
-                    .map(|name| format!("# {name}: <redacted>"))
+                    .map(|(name, value)| format!("{name}: {value}"))
                     .collect::<Vec<_>>()
                     .join("\n"),
-                body: String::new(),
-                body_kind: String::new(),
-                body_language: String::new(),
-                body_fields: Vec::new(),
-                collection: http_folder_path(&created_folders, Some(folder_id.as_str())),
+                body: request.body,
+                body_kind: request.body_kind,
+                body_language: request.body_language,
+                body_fields: request.body_fields,
+                path_params: request.path_params,
+                collection,
                 folder_id: Some(folder_id),
                 sort_order,
                 environment_id: None,
@@ -10798,7 +17141,7 @@ impl NavicatMain {
                 tracing::warn!(error = %error, "导入 API 文件夹失败");
                 rollback();
                 self.show_message(tr("app.http.import_failed"), AppMessageKind::Error, cx);
-                return;
+                return false;
             }
         }
         for request in &created_requests {
@@ -10806,14 +17149,22 @@ impl NavicatMain {
                 tracing::warn!(error = %error, "导入 API 请求失败");
                 rollback();
                 self.show_message(tr("app.http.import_failed"), AppMessageKind::Error, cx);
-                return;
+                return false;
             }
         }
+        let imported_count = created_requests.len();
         self.http_folders.extend(created_folders);
         self.http_saved_requests.extend(created_requests);
         self.http_collections_open = true;
-        self.show_message(tr("app.http.imported"), AppMessageKind::Info, cx);
+        self.show_message(
+            tr("app.http.imported")
+                .replace("%{format}", format)
+                .replace("%{count}", &imported_count.to_string()),
+            AppMessageKind::Info,
+            cx,
+        );
         cx.notify();
+        true
     }
 
     /// 导入顶层文件夹重名时追加后缀，不覆盖、不合并。
@@ -10840,6 +17191,324 @@ impl NavicatMain {
             }
         }
         base
+    }
+
+    /// 把响应正文按原始字节另存为本地文件；截断时只写入已保留部分。
+    fn save_http_response(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let Some((bytes, request_url, content_type)) = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.kind {
+                TabKind::HttpRequest(request) => request.response.as_ref().map(|response| {
+                    (
+                        response.body_raw.clone(),
+                        request.url.clone(),
+                        response
+                            .headers
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                            .map(|(_, value)| value.to_ascii_lowercase())
+                            .unwrap_or_default(),
+                    )
+                }),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let extension = if content_type.contains("json") {
+            "json"
+        } else if content_type.contains("html") {
+            "html"
+        } else if content_type.starts_with("text/") {
+            "txt"
+        } else {
+            "bin"
+        };
+        // 文件名取 URL 最后一段；去掉路径分隔符等不适合做文件名的字符。
+        let stem = request_url
+            .split(['?', '#'])
+            .next()
+            .and_then(|url| url.trim_end_matches('/').rsplit('/').next())
+            .map(|segment| {
+                segment
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                            ch
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect::<String>()
+            })
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "response".to_string());
+        let suggested = format!("{stem}.{extension}");
+        let receiver = cx.prompt_for_new_path(&default_data_export_directory(), Some(&suggested));
+        self._file_picker_task = Some(cx.spawn(async move |view, cx| {
+            let result = receiver.await;
+            let _ = cx.update(|cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| match result {
+                    Ok(Ok(Some(path))) => match std::fs::write(&path, &bytes) {
+                        Ok(()) => this.show_message(
+                            tr("app.http.response_saved")
+                                .replace("%{path}", &path.display().to_string()),
+                            AppMessageKind::Success,
+                            cx,
+                        ),
+                        Err(error) => {
+                            tracing::warn!(error = %error, "保存 HTTP 响应失败");
+                            this.show_message(
+                                tr("app.http.response_save_failed")
+                                    .replace("%{error}", &error.to_string()),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                    },
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => {
+                        this.show_message(
+                            tr("app.http.response_save_failed")
+                                .replace("%{error}", &error.to_string()),
+                            AppMessageKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.show_message(
+                            tr("app.http.response_save_failed")
+                                .replace("%{error}", &error.to_string()),
+                            AppMessageKind::Error,
+                            cx,
+                        );
+                    }
+                });
+            });
+        }));
+        cx.notify();
+    }
+
+    fn http_tab_response(&self, tab_id: TabId) -> Option<HttpResponseState> {
+        self.controller
+            .state()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.kind {
+                TabKind::HttpRequest(request) => request.response.clone(),
+                _ => None,
+            })
+    }
+
+    /// 打开保存用例弹框。用例必须挂在已保存请求下，未保存时提示先保存接口。
+    fn http_case_dialog_open(
+        &mut self,
+        tab_id: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.http_tab_saved_id.contains_key(&tab_id) {
+            self.show_message(tr("app.http.case_need_saved"), AppMessageKind::Warning, cx);
+            return;
+        }
+        let has_response = self.http_tab_response(tab_id).is_some();
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("app.http.case_name_placeholder"))
+        });
+        self.http_case_dialog = Some(HttpCaseDialog {
+            tab_id,
+            name_input,
+            kind: HttpCaseKind::Debug,
+            save_response: has_response,
+            has_response,
+        });
+        cx.notify();
+    }
+
+    fn http_case_dialog_cancel(&mut self, cx: &mut Context<Self>) {
+        self.http_case_dialog = None;
+        cx.notify();
+    }
+
+    fn http_case_save(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.http_case_dialog.clone() else {
+            return;
+        };
+        let name = dialog.name_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.show_message(
+                tr("app.http.case_name_required"),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
+        let Some(request_id) = self.http_tab_saved_id.get(&dialog.tab_id).cloned() else {
+            self.show_message(tr("app.http.case_need_saved"), AppMessageKind::Warning, cx);
+            self.http_case_dialog = None;
+            cx.notify();
+            return;
+        };
+        // 未勾选「同时保存响应」时只记录用例元信息，不保留响应正文。
+        let response = dialog
+            .save_response
+            .then(|| self.http_tab_response(dialog.tab_id))
+            .flatten();
+        let example = fluxdb_core::SavedHttpExample {
+            id: http_history_id(),
+            request_id,
+            name,
+            created_at_ms: http_now_ms(),
+            case_kind: dialog.kind.as_str().to_string(),
+            save_response: response.is_some(),
+            status: response.as_ref().map(|response| response.status).unwrap_or(0),
+            reason: response
+                .as_ref()
+                .map(|response| response.reason.clone())
+                .unwrap_or_default(),
+            headers: response
+                .as_ref()
+                .map(|response| response.headers.clone())
+                .unwrap_or_default(),
+            body: response
+                .as_ref()
+                .map(|response| response.body.clone())
+                .unwrap_or_default(),
+            body_bytes: response
+                .as_ref()
+                .map(|response| response.body_bytes)
+                .unwrap_or(0),
+            truncated: response
+                .as_ref()
+                .is_some_and(|response| response.truncated),
+            elapsed_ms: response
+                .as_ref()
+                .map(|response| response.elapsed_ms)
+                .unwrap_or(0),
+        };
+        if let Err(error) = self.storage.save_http_example(&example) {
+            tracing::warn!(error = %error, "保存 HTTP 用例失败");
+            self.show_message(tr("app.http.case_save_failed"), AppMessageKind::Error, cx);
+            return;
+        }
+        self.http_examples.insert(0, example);
+        self.http_case_dialog = None;
+        self.http_example_delete_armed = None;
+        self.show_message(tr("app.http.case_saved"), AppMessageKind::Success, cx);
+        cx.notify();
+    }
+
+    /// 点击侧边栏用例：打开所属请求，有响应快照时恢复响应视图。
+    fn open_http_case(
+        &mut self,
+        case_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(example) = self
+            .http_examples
+            .iter()
+            .find(|example| example.id == case_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.open_http_saved_request(&example.request_id, window, cx);
+        if !example.save_response {
+            return;
+        }
+        let Some(tab_id) = self
+            .http_tab_saved_id
+            .iter()
+            .find(|(_, id)| id.as_str() == example.request_id)
+            .map(|(tab_id, _)| *tab_id)
+        else {
+            return;
+        };
+        self.restore_http_example(tab_id, example.id, cx);
+    }
+
+    /// 把用例保存的响应恢复到当前标签页；只替换响应视图，不改请求内容与历史。
+    fn restore_http_example(
+        &mut self,
+        tab_id: TabId,
+        example_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(example) = self
+            .http_examples
+            .iter()
+            .find(|example| example.id == example_id)
+            .cloned()
+        else {
+            return;
+        };
+        let body_raw = example.body.as_bytes().to_vec();
+        let response = HttpResponseState {
+            status: example.status,
+            reason: example.reason,
+            headers: example.headers,
+            body: example.body,
+            body_raw,
+            body_bytes: example.body_bytes,
+            truncated: example.truncated,
+            elapsed_ms: example.elapsed_ms,
+            ..Default::default()
+        };
+        let event = self.dispatch(
+            AppCommand::FinishHttpRequest {
+                tab_id,
+                outcome: Ok(response),
+            },
+            cx,
+        );
+        self.apply_app_event(&event, cx);
+        self.http_response_section
+            .insert(tab_id, HttpResponseSection::Body);
+        self.http_example_delete_armed = None;
+        cx.notify();
+    }
+
+    /// 删除用例需要点两次：第一次只进入确认态，避免误删唯一快照。
+    fn delete_http_example(&mut self, example_id: String, cx: &mut Context<Self>) {
+        if self.http_example_delete_armed.as_deref() != Some(example_id.as_str()) {
+            self.http_example_delete_armed = Some(example_id);
+            cx.notify();
+            return;
+        }
+        if let Err(error) = self.storage.delete_http_example(&example_id) {
+            tracing::warn!(error = %error, "删除 HTTP 用例失败");
+            self.show_message(tr("app.http.case_delete_failed"), AppMessageKind::Error, cx);
+            return;
+        }
+        self.http_examples
+            .retain(|example| example.id != example_id);
+        self.http_example_delete_armed = None;
+        cx.notify();
+    }
+
+    /// 第一次点击只进入确认态，第二次才真正清空 Cookie jar。
+    fn arm_or_clear_http_cookies(&mut self, cx: &mut Context<Self>) {
+        if self.http_cookies.is_empty() {
+            self.http_cookies_clear_armed = false;
+            cx.notify();
+            return;
+        }
+        if !self.http_cookies_clear_armed {
+            self.http_cookies_clear_armed = true;
+            cx.notify();
+            return;
+        }
+        self.http_cookies_clear_armed = false;
+        self.clear_http_cookies(cx);
     }
 
     fn clear_http_cookies(&mut self, cx: &mut Context<Self>) {
@@ -10893,7 +17562,7 @@ impl NavicatMain {
         let event = self.dispatch(update, cx);
         self.apply_app_event(&event, cx);
         self.http_tab_history_id.insert(tab_id, record.id.clone());
-        self.set_http_active_environment(record.environment_id.clone(), window, cx);
+        // 环境是全局选择：回放历史不改当前环境。
         let request = HttpRequestState {
             method,
             url: record.url.clone(),
@@ -10901,7 +17570,7 @@ impl NavicatMain {
             body: record.body.clone(),
             ..HttpRequestState::new()
         };
-        let (url_input, headers_input, body_input, _) =
+        let (url_input, headers_input, body_input) =
             self.http_request_inputs(tab_id, &request, window, cx);
         url_input.update(cx, |input, cx| {
             input.set_value(request.url.clone(), window, cx)
@@ -10919,6 +17588,7 @@ impl NavicatMain {
                 reason: record.reason.clone(),
                 headers: record.response_headers.clone(),
                 body: record.response_body.clone(),
+                body_raw: record.response_body.as_bytes().to_vec(),
                 body_bytes: record.body_bytes,
                 truncated: record.truncated,
                 elapsed_ms: record.elapsed_ms,
@@ -10934,6 +17604,7 @@ impl NavicatMain {
         };
         let event = self.dispatch(AppCommand::FinishHttpRequest { tab_id, outcome }, cx);
         self.apply_app_event(&event, cx);
+        self.http_clear_dirty(tab_id, cx);
         self.show_connection_browser = true;
         cx.notify();
     }
@@ -11103,6 +17774,20 @@ impl NavicatMain {
                     let event = self.dispatch(
                         AppCommand::SetHttpRequestName {
                             tab_id,
+                            name: Some(name.clone()),
+                        },
+                        cx,
+                    );
+                    self.apply_app_event(&event, cx);
+                } else if let Some(tab_id) = self
+                    .websocket_tab_saved_id
+                    .iter()
+                    .find(|(_, id)| id.as_str() == target.id)
+                    .map(|(tab_id, _)| *tab_id)
+                {
+                    let event = self.dispatch(
+                        AppCommand::SetWebSocketName {
+                            tab_id,
                             name: Some(name),
                         },
                         cx,
@@ -11118,6 +17803,9 @@ impl NavicatMain {
     fn cancel_http_request(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         if self.http_send_tasks.remove(&tab_id).is_none() {
             return;
+        }
+        if let Some(cancel) = self.http_stream_cancel.remove(&tab_id) {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.http_cancelled_requests.insert(tab_id);
         self.http_pending_history.remove(&tab_id);
@@ -11180,7 +17868,7 @@ impl NavicatMain {
             .iter()
             .find(|tab| tab.id == tab_id)
             .and_then(|tab| match &tab.kind {
-                TabKind::HttpRequest(request) => Some(request.transport),
+                TabKind::HttpRequest(request) => Some(request.transport.clone()),
                 _ => None,
             })
             .unwrap_or_default()
@@ -11256,6 +17944,99 @@ impl NavicatMain {
         input
     }
 
+    /// 代理 / 客户端证书路径输入框；失焦或回车写入传输设置。
+    fn http_transport_text_input(
+        &mut self,
+        tab_id: TabId,
+        field: HttpTransportText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let transport = self.http_request_transport(tab_id);
+        let (value, placeholder) = match field {
+            HttpTransportText::ProxyUrl => (
+                transport.proxy_url,
+                tr("app.http.settings_proxy_placeholder"),
+            ),
+            HttpTransportText::ClientCert => (
+                transport.client_cert_path,
+                tr("app.http.settings_client_cert_placeholder"),
+            ),
+            HttpTransportText::ClientKey => (
+                transport.client_key_path,
+                tr("app.http.settings_client_key_placeholder"),
+            ),
+        };
+        let input = self
+            .http_transport_text_inputs
+            .entry((tab_id, field))
+            .or_insert_with(|| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .submit_on_enter(true)
+                        .placeholder(placeholder)
+                        .default_value(value)
+                })
+            })
+            .clone();
+        if !self
+            .http_transport_text_subscriptions
+            .contains_key(&(tab_id, field))
+        {
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |this: &mut NavicatMain, input, event: &InputEvent, window, cx| {
+                    if !matches!(
+                        event,
+                        InputEvent::Change | InputEvent::PressEnter { .. } | InputEvent::Blur
+                    ) {
+                        return;
+                    }
+                    let value = input.read(cx).value().trim().to_string();
+                    this.http_set_transport(
+                        tab_id,
+                        move |transport| match field {
+                            HttpTransportText::ProxyUrl => transport.proxy_url = value,
+                            HttpTransportText::ClientCert => transport.client_cert_path = value,
+                            HttpTransportText::ClientKey => transport.client_key_path = value,
+                        },
+                        cx,
+                    );
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        input.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                },
+            );
+            self.http_transport_text_subscriptions
+                .insert((tab_id, field), subscription);
+        }
+        input
+    }
+
+    /// 追加一次脚本执行的日志；控制台按标签保留最近 500 条，避免脚本循环刷屏。
+    fn push_http_script_logs(
+        &mut self,
+        tab_id: TabId,
+        post: bool,
+        logs: Vec<fluxdb_http_script::ScriptLog>,
+    ) {
+        if logs.is_empty() {
+            return;
+        }
+        const LIMIT: usize = 500;
+        let entries = self.http_script_logs.entry(tab_id).or_default();
+        entries.extend(logs.into_iter().map(|log| HttpScriptLogEntry {
+            post,
+            level: log.level,
+            message: log.message,
+        }));
+        if entries.len() > LIMIT {
+            let excess = entries.len() - LIMIT;
+            entries.drain(..excess);
+        }
+    }
+
     fn send_http_request(
         &mut self,
         tab_id: TabId,
@@ -11273,6 +18054,8 @@ impl NavicatMain {
         else {
             return;
         };
+        // 每次发送重建控制台，前置与后置脚本共享这一次执行顺序。
+        self.http_script_logs.remove(&tab_id);
         let (_url, mut headers, body_text) = self.http_draft(tab_id, url, headers, body, cx);
         let url = target_url;
         let (method, transport) = self
@@ -11282,19 +18065,36 @@ impl NavicatMain {
             .iter()
             .find(|tab| tab.id == tab_id)
             .and_then(|tab| match &tab.kind {
-                TabKind::HttpRequest(request) => Some((request.method, request.transport)),
+                TabKind::HttpRequest(request) => Some((request.method, request.transport.clone())),
                 _ => None,
             })
             .unwrap_or((
                 HttpMethod::Get,
                 fluxdb_core::HttpTransportSettings::default(),
             ));
+        // 请求可继承全局网络配置；这里解析一次，预请求脚本与正式发送共用。
+        let transport =
+            transport.effective(&self.controller.state().settings.http_network);
         // 请求体类型决定真正上线的正文与 Content-Type；GET/HEAD 等不发送正文。
         let body_kind = *self.http_body_kinds.entry(tab_id).or_default();
         let body_language = *self.http_body_languages.entry(tab_id).or_default();
-        let body_fields = self.http_body_field_values(tab_id, cx);
+        let body_fields = self
+            .http_body_all_fields(tab_id, cx)
+            .into_iter()
+            .filter(|field| field.enabled)
+            .collect::<Vec<_>>();
+        let body_pairs = body_fields
+            .iter()
+            .map(|field| (field.name.clone(), field.value.clone()))
+            .collect::<Vec<_>>();
         let (body, content_type) =
-            http_body_payload(body_kind, body_language, &body_text, &body_fields);
+            http_body_payload(body_kind, body_language, &body_text, &body_pairs);
+        // 文件上传需要和预览共用同一个 boundary，后续按同一 boundary 拼字节。
+        let multipart_boundary = content_type.as_deref().and_then(|content_type| {
+            content_type
+                .strip_prefix("multipart/form-data; boundary=")
+                .map(str::to_string)
+        });
         if let Some(content_type) = content_type
             && matches!(
                 method,
@@ -11330,32 +18130,58 @@ impl NavicatMain {
             cx,
         );
         self.apply_app_event(&event, cx);
+        // 父级共享请求头只参与本次发送，不回写编辑区。
+        let headers = self.http_inherited_headers(tab_id, &headers);
         // 预请求脚本：模板替换后运行，脚本看到真实值（加密正文时不能把 `{{var}}` 一起加密）。
         // 后台线程执行：超时上限 2s 时不再卡住 UI。
-        let mut pre_sources: Vec<String> = Vec::new();
-        // 内联脚本先执行，脚本库条目按选择顺序跟在后面。
-        let inline_source = self.http_script_source(tab_id, false, cx);
-        if !inline_source.trim().is_empty() {
-            pre_sources.push(inline_source);
-        }
-        pre_sources.extend(
-            self.http_script_selections(tab_id, false)
-                .iter()
-                .filter(|selection| selection.enabled)
-                .filter_map(|selection| {
-                    self.http_scripts
-                        .iter()
-                        .find(|script| script.id == selection.script_id)
-                        .map(|script| script.source.clone())
-                }),
-        );
-        let (url, headers, body, vars) = self.resolve_http_env_for_send(
+        let mut pre_sources = self.http_folder_script_sources(tab_id, false);
+        // 请求自身的脚本按列表顺序执行：自定义脚本与脚本库条目共用一条顺序。
+        pre_sources.extend(self.http_script_sources(tab_id, false, cx));
+        let (url, headers, body, vars) = match self.resolve_http_env_for_send(
             tab_id,
             &url,
             &headers,
             &body,
             &std::collections::BTreeMap::new(),
-        );
+        ) {
+            Ok(resolved) => resolved,
+            Err(missing) => {
+                self.show_message(
+                    tr("app.http.path_variables_missing")
+                        .replace("%{names}", &missing.join(", ")),
+                    AppMessageKind::Warning,
+                    cx,
+                );
+                return;
+            }
+        };
+        // 表单文件段按原始字节上传；文本字段和发送串使用同一套变量替换结果。
+        let wire_body = if (body_kind == HttpBodyKind::FormData
+            && body_fields.iter().any(|field| field.is_file))
+            || body_kind == HttpBodyKind::Binary
+        {
+            let mut fields = body_fields.clone();
+            for field in &mut fields {
+                if !field.is_file {
+                    field.value = resolve_http_env_template_lossy(&field.value, &vars);
+                }
+            }
+            match http_body_wire_payload(
+                body_kind,
+                body_language,
+                &body,
+                &fields,
+                multipart_boundary.as_deref(),
+            ) {
+                Ok((bytes, _)) => Some(bytes),
+                Err(message) => {
+                    self.show_message(message, AppMessageKind::Error, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let before_headers = parse_http_header_lines(&headers);
         let script_input = fluxdb_http_script::ScriptInput {
             method: method.as_str().to_string(),
@@ -11374,13 +18200,14 @@ impl NavicatMain {
                 body,
                 vars,
                 std::collections::BTreeMap::new(),
+                wire_body,
                 transport,
                 cx,
             );
             return;
         }
         let libraries = self.http_script_libraries();
-        let script_http = http_script_http_executor(transport);
+        let script_http = http_script_http_executor(transport.clone());
         let task = self.spawn_background_task(
             move || {
                 fluxdb_http_script::run_scripts_with_libraries_and_http(
@@ -11391,7 +18218,8 @@ impl NavicatMain {
                 )
             },
             move |this, result, cx| match result {
-                Ok(output) => {
+                Ok(mut output) => {
+                    this.push_http_script_logs(tab_id, false, std::mem::take(&mut output.logs));
                     let headers = apply_http_js_headers(&headers, &before_headers, &output.headers);
                     let mut script_vars = std::collections::BTreeMap::new();
                     for (name, value) in &output.variables {
@@ -11406,14 +18234,22 @@ impl NavicatMain {
                     } else {
                         output.url
                     };
+                    // 脚本改写了正文时无法再把文件段拼回原文，按脚本结果发送。
+                    let script_body = output.body;
+                    let wire_body = if script_body == body {
+                        wire_body
+                    } else {
+                        None
+                    };
                     this.http_send_prepared(
                         tab_id,
                         method,
                         url,
                         headers,
-                        output.body,
+                        script_body,
                         vars,
                         script_vars,
+                        wire_body,
                         transport,
                         cx,
                     );
@@ -11444,6 +18280,7 @@ impl NavicatMain {
         body: String,
         mut vars: std::collections::BTreeMap<String, String>,
         script_vars: std::collections::BTreeMap<String, String>,
+        wire_body: Option<Vec<u8>>,
         transport: fluxdb_core::HttpTransportSettings,
         cx: &mut Context<Self>,
     ) {
@@ -11479,8 +18316,11 @@ impl NavicatMain {
         // 全局参数也支持 `{{变量}}`，与 URL / 请求头 / 请求体同一套变量表。
         let global_params = resolve_http_global_params(&self.http_global_params, &vars);
         // 全局参数最后合并：请求里已有的同名项优先。
+        let body_before_global_params = body.clone();
         let (url, headers, body) =
             fluxdb_app::apply_http_global_params(&url, &headers, &body, &global_params);
+        // 全局参数改写正文后，预先拼好的 multipart 字节不再对应，回退到文本正文。
+        let wire_body = wire_body.filter(|_| body == body_before_global_params);
         let history_record = fluxdb_core::HttpHistoryRecord {
             id: http_history_id(),
             created_at_ms: http_now_ms(),
@@ -11499,36 +18339,199 @@ impl NavicatMain {
             elapsed_ms: 0,
             error: String::new(),
         };
-        self.http_pending_history.insert(tab_id, history_record);
-        let _ = self.dispatch(AppCommand::BeginHttpRequest { tab_id }, cx);
-        let task = self.spawn_controller_command(
-            AppCommand::SendHttpRequest {
-                tab_id,
-                method,
-                url,
-                headers,
-                body,
-                user_agent: HTTP_USER_AGENT.to_string(),
-                disabled_auto_headers: self
-                    .http_auto_header_disabled
-                    .get(&tab_id)
-                    .map(|set| set.iter().cloned().collect())
-                    .unwrap_or_default(),
-                auth: Some(self.http_auth_config(tab_id, cx)),
-                transport,
+        self.http_last_sent_requests.insert(
+            tab_id,
+            HttpSentRequest {
+                method: method.as_str().to_string(),
+                url: url.clone(),
+                headers: headers.clone(),
+                body: body.clone(),
             },
-            move |this, event, cx| {
-                if this.http_cancelled_requests.remove(&tab_id) {
-                    return;
-                }
-                this.apply_app_event(&event, cx);
-            },
-            cx,
         );
-        // 保存任务句柄：替换旧任务会取消上一次发送，同时避免任务被立即 drop。
-        self.http_send_tasks.insert(tab_id, task);
+        self.http_pending_history.insert(tab_id, history_record);
+        let body = wire_body.unwrap_or_else(|| body.into_bytes());
+        let _ = self.dispatch(AppCommand::BeginHttpRequest { tab_id }, cx);
+        let auth = Some(self.http_auth_config(tab_id, cx));
+        self.spawn_http_stream_request(tab_id, method, url, headers, body, auth, transport, cx);
         cx.notify();
     }
+
+    /// 后台流式执行请求：普通响应只在完成时落一次状态；SSE 按约 60ms 批量把增量正文
+    /// 写回标签页，让事件流可见且不阻塞 UI。取消标记在每个正文分片之间检查。
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_http_stream_request(
+        &mut self,
+        tab_id: TabId,
+        method: HttpMethod,
+        url: String,
+        headers: String,
+        body: Vec<u8>,
+        auth: Option<fluxdb_app::HttpAuthConfig>,
+        transport: fluxdb_core::HttpTransportSettings,
+        cx: &mut Context<Self>,
+    ) {
+        let user_agent = HTTP_USER_AGENT.to_string();
+        let disabled_auto_headers: Vec<String> = self
+            .http_auto_header_disabled
+            .get(&tab_id)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.http_stream_cancel.insert(tab_id, cancel.clone());
+
+        let task = cx.spawn(async move |view, cx| {
+            let (tx, rx) = std::sync::mpsc::channel::<HttpStreamMessage>();
+            let thread_tx = tx.clone();
+            let thread_cancel = cancel.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    // 只有 SSE 响应才发送正文增量，普通大响应不占用通道。
+                    let mut sse = false;
+                    let result = fluxdb_app::execute_http_request_streaming(
+                        method,
+                        &url,
+                        &headers,
+                        &body,
+                        &user_agent,
+                        &disabled_auto_headers,
+                        auth.as_ref(),
+                        transport,
+                        &thread_cancel,
+                        &mut |event| {
+                            match &event {
+                                fluxdb_app::HttpStreamEvent::Started {
+                                    headers,
+                                    ..
+                                } => sse = http_headers_are_event_stream(headers),
+                                fluxdb_app::HttpStreamEvent::Chunk(_) if !sse => return,
+                                _ => {}
+                            }
+                            let _ = thread_tx.send(HttpStreamMessage::Event(event));
+                        },
+                    );
+                    let _ = thread_tx.send(HttpStreamMessage::Done(result));
+                })
+                .detach();
+
+            let mut head: Option<(u16, String, Vec<(String, String)>, String)> = None;
+            let mut raw: Vec<u8> = Vec::new();
+            let mut final_response: Option<HttpResponseState> = None;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(60))
+                    .await;
+                let mut dirty = false;
+                let mut done: Option<Result<(), fluxdb_core::UserFacingError>> = None;
+                while let Ok(message) = rx.try_recv() {
+                    match message {
+                        HttpStreamMessage::Event(fluxdb_app::HttpStreamEvent::Started {
+                            status,
+                            reason,
+                            headers,
+                            http_version,
+                        }) => {
+                            if http_headers_are_event_stream(&headers) {
+                                head = Some((status, reason, headers, http_version));
+                                dirty = true;
+                            }
+                        }
+                        HttpStreamMessage::Event(fluxdb_app::HttpStreamEvent::Chunk(chunk)) => {
+                            let remaining =
+                                fluxdb_app::HTTP_RESPONSE_BODY_LIMIT.saturating_sub(raw.len());
+                            if remaining > 0 {
+                                raw.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                                dirty = true;
+                            }
+                        }
+                        HttpStreamMessage::Event(fluxdb_app::HttpStreamEvent::Finished(
+                            response,
+                        )) => final_response = Some(response),
+                        HttpStreamMessage::Done(result) => done = Some(result),
+                    }
+                }
+                if dirty
+                    && let Some((status, reason, headers, http_version)) = &head
+                {
+                    let partial = HttpResponseState {
+                        status: *status,
+                        reason: reason.clone(),
+                        headers: headers.clone(),
+                        body: String::from_utf8_lossy(&raw).into_owned(),
+                        body_raw: raw.clone(),
+                        body_bytes: raw.len(),
+                        truncated: raw.len() >= fluxdb_app::HTTP_RESPONSE_BODY_LIMIT,
+                        http_version: http_version.clone(),
+                        ..Default::default()
+                    };
+                    let _ = cx.update(|cx| {
+                        let Some(view) = view.upgrade() else {
+                            return;
+                        };
+                        view.update(cx, |this, cx| {
+                            if this.http_cancelled_requests.contains(&tab_id) {
+                                return;
+                            }
+                            let event = this.dispatch(
+                                AppCommand::UpdateHttpResponseStream {
+                                    tab_id,
+                                    response: partial,
+                                },
+                                cx,
+                            );
+                            this.apply_app_event(&event, cx);
+                            cx.notify();
+                        });
+                    });
+                }
+                let Some(result) = done else {
+                    continue;
+                };
+                let outcome: Result<HttpResponseState, fluxdb_core::UserFacingError> = match result {
+                    Ok(()) => final_response.ok_or_else(|| {
+                        fluxdb_core::Error::new(
+                            fluxdb_core::ErrorKind::Internal,
+                            "流式请求结束但缺少响应快照",
+                        )
+                        .into()
+                    }),
+                    Err(error) => Err(error),
+                };
+                let _ = cx.update(|cx| {
+                    let Some(view) = view.upgrade() else {
+                        return;
+                    };
+                    view.update(cx, |this, cx| {
+                        this.http_stream_cancel.remove(&tab_id);
+                        if this.http_cancelled_requests.remove(&tab_id) {
+                            return;
+                        }
+                        let event = AppEvent::HttpRequestFinished {
+                            tab_id,
+                            result: outcome,
+                        };
+                        this.apply_app_event(&event, cx);
+                    });
+                });
+                break;
+            }
+        });
+        // 保存任务句柄：替换旧任务会取消上一次发送，同时避免任务被立即 drop。
+        self.http_send_tasks.insert(tab_id, task);
+    }
+}
+
+/// 流式线程回传：协议事件与最终结果分开，最终结果只用一次。
+enum HttpStreamMessage {
+    Event(fluxdb_app::HttpStreamEvent),
+    Done(Result<(), fluxdb_core::UserFacingError>),
+}
+
+/// 响应是否为 SSE；只认 Content-Type，避免把普通文本误当事件流增量刷新。
+fn http_headers_are_event_stream(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type")
+            && value.to_ascii_lowercase().contains("text/event-stream")
+    })
 }
 
 /// 把 raw JSON 正文的 serde_json 解析错误写成编辑器诊断：
@@ -11563,6 +18566,60 @@ fn http_apply_body_diagnostics(
         );
     }
     cx.notify();
+}
+
+#[cfg(test)]
+mod http_multipart_file_tests {
+    use super::*;
+
+    #[test]
+    fn multipart_file_payload_keeps_raw_bytes() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("fluxdb-upload-{nanos}.bin"));
+        let file_bytes = [0xff, 0x00, b'A', b'B'];
+        std::fs::write(&path, file_bytes).expect("write upload file");
+        let fields = vec![
+            fluxdb_core::HttpBodyField {
+                name: "note".into(),
+                value: "hi".into(),
+                enabled: true,
+                is_file: false,
+                content_type: String::new(),
+            },
+            fluxdb_core::HttpBodyField {
+                name: "file".into(),
+                value: path.display().to_string(),
+                enabled: true,
+                is_file: true,
+                content_type: String::new(),
+            },
+        ];
+        let (payload, content_type) = http_body_wire_payload(
+            HttpBodyKind::FormData,
+            HttpRawLanguage::Json,
+            "",
+            &fields,
+            Some("TESTBOUNDARY"),
+        )
+        .expect("payload");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            content_type.as_deref(),
+            Some("multipart/form-data; boundary=TESTBOUNDARY")
+        );
+        assert!(
+            payload
+                .windows(file_bytes.len())
+                .any(|window| window == file_bytes)
+        );
+        let text = String::from_utf8_lossy(&payload);
+        assert!(text.contains("name=\"note\""));
+        assert!(text.contains("filename=\"fluxdb-upload-"));
+        assert!(text.contains("--TESTBOUNDARY--"));
+    }
 }
 
 #[cfg(test)]

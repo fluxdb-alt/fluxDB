@@ -235,7 +235,7 @@ mod http_auth_digest_tests {
             method: "GET",
             url: "http://www.example.com/dir/index.html",
             headers: "",
-            body: "",
+            body: b"",
         };
         let challenge = "Digest realm=\"testrealm@host.com\", \
             nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", \
@@ -264,7 +264,7 @@ mod http_auth_digest_tests {
             method: "GET",
             url: "http://example.com/a/b?x=1&y=2",
             headers: "",
-            body: "",
+            body: b"",
         };
         let challenge = "Digest realm=\"r\", nonce=\"n\", qop=\"auth\", algorithm=\"SHA-256\"";
         let header =
@@ -288,7 +288,7 @@ mod http_auth_digest_tests {
             method: "GET",
             url: "http://example.com/",
             headers: "",
-            body: "",
+            body: b"",
         };
         let challenge = "Digest realm=\"r\", nonce=\"n\", qop=\"auth-int\"";
         let error =
@@ -307,7 +307,7 @@ mod http_auth_digest_tests {
             method: "GET",
             url: "http://example.com/",
             headers: "",
-            body: "",
+            body: b"",
         };
         let error =
             http_auth_digest_response_with_cnonce(&fields, &request, "Digest realm=\"r\"", "c")

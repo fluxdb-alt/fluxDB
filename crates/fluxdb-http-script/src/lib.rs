@@ -392,6 +392,14 @@ const PRELUDE: &str = r##"
     return value === undefined || value === null ? "" : String(value);
   }
 
+  // Postman/Apifox 同时接受 `set("Name", "value")` 与 `upsert({ key, value })`。
+  function headerPair(name, value) {
+    if (name !== null && typeof name === "object") {
+      return [asText(name.key), asText(name.value)];
+    }
+    return [String(name), asText(value)];
+  }
+
   var body = {
     mode: "raw",
     toJSON: function () {
@@ -419,12 +427,13 @@ const PRELUDE: &str = r##"
     },
     has: function (name) { return headerIndex(name) >= 0; },
     add: function (key, value) {
-      state.headers.push([String(key), asText(value)]);
+      state.headers.push(headerPair(key, value));
     },
     set: function (name, value) {
-      var index = headerIndex(name);
-      if (index < 0) state.headers.push([String(name), asText(value)]);
-      else state.headers[index] = [state.headers[index][0], asText(value)];
+      var pair = headerPair(name, value);
+      var index = headerIndex(pair[0]);
+      if (index < 0) state.headers.push(pair);
+      else state.headers[index] = [state.headers[index][0], pair[1]];
     },
     remove: function (name) {
       var lower = String(name).toLowerCase();
@@ -962,6 +971,42 @@ pm.sendRequest({
                 .any(|(name, value)| name == "X-CSRF" && value == "csrf-ok")
         );
         assert_eq!(output.body, r#"{"result":"csrf-ok"}"#);
+    }
+
+    #[test]
+    fn headers_upsert_accepts_key_value_object() {
+        let input = ScriptInput {
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            ..Default::default()
+        };
+        let output = run_ok(
+            r#"
+pm.request.headers.upsert({ key: "X-Auth-CSRF", value: "csrf-token" });
+pm.request.headers.add({ key: "X-Extra", value: 1 });
+"#,
+            &input,
+        );
+        assert!(
+            output
+                .headers
+                .iter()
+                .any(|(name, value)| name == "X-Auth-CSRF" && value == "csrf-token"),
+            "upsert 的对象写法必须写入真实请求头"
+        );
+        assert!(
+            output
+                .headers
+                .iter()
+                .any(|(name, value)| name == "X-Extra" && value == "1"),
+            "add 的对象写法同样生效"
+        );
+        assert!(
+            !output
+                .headers
+                .iter()
+                .any(|(name, _)| name == "[object Object]"),
+            "对象参数不能被当成请求头名"
+        );
     }
 
     #[test]

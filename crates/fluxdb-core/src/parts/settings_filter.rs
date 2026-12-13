@@ -285,6 +285,10 @@ pub struct Settings {
     /// 已保存请求的 `collection` 也会并入树；这里只用于保留空文件夹。
     #[serde(default)]
     pub http_collections: Vec<String>,
+    /// 全局网络配置；请求勾选「使用全局网络配置」时整体替换请求自身的传输设置。
+    /// 只含超时、代理、TLS、Cookie 等传输参数，不含凭据。
+    #[serde(default)]
+    pub http_network: HttpTransportSettings,
 }
 
 /// HTTP 请求工作台的一整套环境变量。
@@ -310,7 +314,21 @@ pub struct HttpEnvironmentVariable {
     pub value: String,
 }
 
-/// 表单类请求体的一行（urlencoded / form-data 文本字段）。
+/// URL 路径变量 `:name` 的值；整个请求记录加密落库。
+/// 不派生 `Debug`：路径值可能含凭据，调试输出不应打印。
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpPathParam {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// 表单类请求体的一行（urlencoded / form-data）。
+///
+/// `is_file` 为 true 时 `value` 保存本地文件路径，发送时读取文件字节并按
+/// multipart 文件段上传；路径本身只属于本机，不写入导出文档。
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HttpBodyField {
     #[serde(default)]
@@ -319,6 +337,11 @@ pub struct HttpBodyField {
     pub value: String,
     #[serde(default = "http_body_field_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub is_file: bool,
+    /// 文件段的 `Content-Type`；空串由发送层用 `application/octet-stream`。
+    #[serde(default)]
+    pub content_type: String,
 }
 
 fn http_body_field_enabled() -> bool {
@@ -335,7 +358,7 @@ pub struct SavedHttpScript {
 }
 
 /// 单个 API 请求的传输设置；随请求保存，旧数据用默认值。
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HttpTransportSettings {
     /// 总超时，毫秒；`0` 表示不设超时。
@@ -346,6 +369,15 @@ pub struct HttpTransportSettings {
     pub verify_tls: bool,
     /// 是否读取并保存 Cookie jar。
     pub use_cookie_jar: bool,
+    /// 代理地址（`http://`、`https://`、`socks5://`）；空串表示直连。
+    /// 不接受内嵌用户名/密码，避免凭据进入普通配置、快照与导出。
+    pub proxy_url: String,
+    /// 客户端证书 PEM 路径；与私钥成对配置时启用 mTLS。
+    pub client_cert_path: String,
+    /// 客户端私钥 PEM 路径。
+    pub client_key_path: String,
+    /// 是否使用全局网络配置。请求自身的字段仍保留，关闭继承后原样恢复。
+    pub use_global: bool,
 }
 
 impl Default for HttpTransportSettings {
@@ -355,6 +387,21 @@ impl Default for HttpTransportSettings {
             follow_redirects: true,
             verify_tls: true,
             use_cookie_jar: true,
+            proxy_url: String::new(),
+            client_cert_path: String::new(),
+            client_key_path: String::new(),
+            use_global: true,
+        }
+    }
+}
+
+impl HttpTransportSettings {
+    /// 请求实际生效的传输设置：勾选全局时整体使用全局配置，否则使用自身。
+    pub fn effective(&self, global: &Self) -> Self {
+        if self.use_global {
+            global.clone()
+        } else {
+            self.clone()
         }
     }
 }
@@ -365,6 +412,9 @@ impl Default for HttpTransportSettings {
 pub struct SavedHttpRequest {
     pub id: String,
     pub name: String,
+    /// 记录类型：空串 = HTTP 请求；`websocket` = WebSocket 连接。
+    #[serde(default)]
+    pub kind: String,
     /// HTTP 方法字符串（GET/POST/...），避免 core 依赖 app 层的 `HttpMethod`。
     pub method: String,
     pub url: String,
@@ -382,6 +432,9 @@ pub struct SavedHttpRequest {
     /// 表单类请求体的字段；raw / none 时为空。
     #[serde(default)]
     pub body_fields: Vec<HttpBodyField>,
+    /// URL 路径变量值；键名由 URL 里的 `:name` 推导，随整条记录加密落库。
+    #[serde(default)]
+    pub path_params: Vec<HttpPathParam>,
     pub environment_id: Option<String>,
     /// 兼容旧数据的集合路径；新记录以 `folder_id` 为准，保存时同步写路径便于导出。
     #[serde(default)]
@@ -413,6 +466,37 @@ pub struct SavedHttpRequest {
     pub transport: HttpTransportSettings,
 }
 
+impl SavedHttpRequest {
+    /// WebSocket 记录复用 HTTP 请求的加密存储与侧边栏，导出时按类型过滤。
+    pub fn is_websocket(&self) -> bool {
+        self.kind == "websocket"
+    }
+}
+
+/// 保存的用例：挂在已保存请求下，正文与响应头可能含敏感数据，整条加密落库。
+/// 不派生 `Debug`：响应头（Set-Cookie 等）不应被调试输出打印。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SavedHttpExample {
+    pub id: String,
+    /// 所属已保存请求 id；请求被删除后用例仍保留，供用户手动清理。
+    pub request_id: String,
+    pub name: String,
+    pub created_at_ms: u64,
+    /// 用例类型：`debug`（调试用例）或 `test`（测试用例）；旧记录为空按调试处理。
+    #[serde(default)]
+    pub case_kind: String,
+    /// 是否同时保存了响应快照；旧记录默认包含响应。
+    #[serde(default = "default_true")]
+    pub save_response: bool,
+    pub status: u16,
+    pub reason: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    pub body_bytes: usize,
+    pub truncated: bool,
+    pub elapsed_ms: u64,
+}
+
 /// API 请求侧边栏的文件夹。名称不是凭据，明文存 SQLite；请求内容仍整条加密。
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HttpFolder {
@@ -424,6 +508,28 @@ pub struct HttpFolder {
     /// 同一父级内的排序序号，升序展示。
     #[serde(default)]
     pub sort_order: i64,
+}
+
+/// 文件夹级共享配置：子请求默认继承，请求自身非空项覆盖。
+///
+/// 可能包含鉴权凭据，整条记录只以密文落库；不派生 `Debug`。
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpFolderSettings {
+    /// 追加到子请求的共享请求头，每行 `Name: Value`。
+    #[serde(default)]
+    pub headers: String,
+    /// 共享变量，每行 `name=value`。
+    #[serde(default)]
+    pub variables: String,
+    /// `inherit` 表示继续向上级文件夹取鉴权；`none` 表示显式不继承。
+    #[serde(default)]
+    pub auth_kind: String,
+    #[serde(default)]
+    pub auth_fields: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub pre_request_source: String,
+    #[serde(default)]
+    pub post_response_source: String,
 }
 
 /// 请求里选中的一条脚本库脚本。`enabled` 只影响执行，不删除选择。
@@ -620,6 +726,7 @@ impl Default for Settings {
             http_environments: Vec::new(),
             http_active_environment_id: None,
             http_collections: Vec::new(),
+            http_network: HttpTransportSettings::default(),
         }
     }
 }
@@ -854,5 +961,27 @@ mod ui_font_size_tests {
         assert_eq!(settings.effective_ui_font_size(), 12);
         settings.ui_font_size = 14;
         assert_eq!(settings.effective_ui_font_size(), 14);
+    }
+
+    #[test]
+    fn request_transport_inherits_global_only_when_opted_in() {
+        let request = HttpTransportSettings {
+            timeout_ms: 1_000,
+            use_global: true,
+            ..HttpTransportSettings::default()
+        };
+        let global = HttpTransportSettings {
+            timeout_ms: 9_000,
+            proxy_url: "http://127.0.0.1:8080".into(),
+            ..HttpTransportSettings::default()
+        };
+        assert_eq!(request.effective(&global), global);
+
+        let request = HttpTransportSettings {
+            use_global: false,
+            ..request
+        };
+        assert_eq!(request.effective(&global).timeout_ms, 1_000);
+        assert!(request.effective(&global).proxy_url.is_empty());
     }
 }

@@ -192,7 +192,7 @@ impl Render for NavicatMain {
         );
         let active_workspace_is_http = match active_tab_kind {
             Some(TabKind::Settings(_) | TabKind::AiChat { .. }) => None,
-            Some(TabKind::HttpRequest(_)) => Some(true),
+            Some(TabKind::HttpRequest(_) | TabKind::WebSocket(_)) => Some(true),
             Some(_) => Some(false),
             // 首页展开模块时也算一次模块切换；侧边栏未展开则保留上次模块。
             None => (self.home_sidebar_visible && workbench_home_visible(&state))
@@ -205,7 +205,10 @@ impl Render for NavicatMain {
             && ((if active_page_is_global {
                 self.last_workspace_sidebar_is_http
             } else {
-                matches!(active_tab_kind, Some(TabKind::HttpRequest(_)))
+                matches!(
+                    active_tab_kind,
+                    Some(TabKind::HttpRequest(_) | TabKind::WebSocket(_))
+                )
             }) || home_http_sidebar
                 || !database_enabled);
         let connection_browser_width =
@@ -414,6 +417,8 @@ impl Render for NavicatMain {
                                     &state,
                                     &self.http_folders,
                                     &self.http_saved_requests,
+                                    &self.http_examples,
+                                    self.http_example_delete_armed.as_deref(),
                                     &self.http_folder_collapsed,
                                     self.http_collections_open,
                                     self.http_focus_folder.as_deref(),
@@ -422,8 +427,6 @@ impl Render for NavicatMain {
                                     &self.http_history,
                                     self.http_history_section_open,
                                     &self.http_history_groups_open,
-                                    self.http_history_clear_armed,
-                                    &self.http_cookies,
                                     self.http_rename_target.as_ref(),
                                     self.http_saved_rename_input.clone(),
                                     self.http_collection_input.clone(),
@@ -634,8 +637,26 @@ impl Render for NavicatMain {
             .when(self.http_script_library_open, |this| {
                 this.child(self.http_script_library_modal(colors, cx))
             })
+            .when(self.http_history_clear_confirm, |this| {
+                this.child(self.http_history_clear_modal(colors, cx))
+            })
             .when(self.http_param_bulk_modal.is_some(), |this| {
                 this.child(self.http_param_bulk_modal(colors, window, cx))
+            })
+            .when(self.http_folder_settings_modal.is_some(), |this| {
+                this.child(self.http_folder_settings_modal(colors, window, cx))
+            })
+            .when(self.http_export_modal.is_some(), |this| {
+                this.child(self.http_export_modal(colors, window, cx))
+            })
+            .when(self.http_import_modal.is_some(), |this| {
+                this.child(self.http_import_modal(colors, cx))
+            })
+            .when(self.http_cookie_modal.is_some(), |this| {
+                this.child(self.http_cookie_modal(colors, window, cx))
+            })
+            .when(self.http_case_dialog.is_some(), |this| {
+                this.child(self.http_case_dialog(colors, cx))
             })
             .when_some(self.pending_delete_data_row.clone(), |this, menu| {
                 this.child(delete_data_row_modal(menu, colors, cx))
@@ -1203,6 +1224,7 @@ fn render_tab_snapshot(tab: &TabState, keep_content: bool) -> TabState {
 
 fn render_tab_kind_snapshot(kind: &TabKind) -> TabKind {
     match kind {
+        TabKind::WebSocket(state) => TabKind::WebSocket(state.clone()),
         TabKind::AiChat { workspace } => TabKind::AiChat {
             workspace: workspace.clone(),
         },

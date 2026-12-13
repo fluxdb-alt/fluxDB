@@ -22,6 +22,8 @@ pub use rusqlite::Connection as AiConnection;
 #[path = "parts/connection_secrets.rs"]
 mod connection_secrets;
 
+#[path = "parts/http_folder_settings.rs"]
+mod http_folder_settings;
 /// 已保存的 API 请求：加密 JSON 记录，单表。
 #[path = "parts/http_folders.rs"]
 mod http_folders;
@@ -34,6 +36,9 @@ mod http_scripts;
 
 #[path = "parts/http_cookies.rs"]
 mod http_cookies;
+/// HTTP 响应示例：加密 JSON 记录，单表。
+#[path = "parts/http_examples.rs"]
+mod http_examples;
 /// HTTP 全局参数：加密 JSON 记录，单表。
 #[path = "parts/http_global_params.rs"]
 mod http_global_params;
@@ -75,9 +80,10 @@ pub use sync_run_store::{
 
 use fluxdb_core::{
     ColumnRef, CompletionIndexMeta, CompletionIndexSnapshot, ConnectionConfig, ConnectionId,
-    ErRebindEntity, ErRelationship, Error, ErrorKind, HttpCookie, HttpFolder, HttpGlobalParam,
-    HttpHistoryRecord, Result, RoutineRef, SavedHttpRequest, SavedHttpScript, SavedQuery,
-    SecretRef, Settings, SidebarLayout, TableRef, TriggerRef, WorkspaceSnapshot,
+    ErRebindEntity, ErRelationship, Error, ErrorKind, HttpCookie, HttpFolder, HttpFolderSettings,
+    HttpGlobalParam, HttpHistoryRecord, Result, RoutineRef, SavedHttpExample, SavedHttpRequest,
+    SavedHttpScript, SavedQuery, SecretRef, Settings, SidebarLayout, TableRef, TriggerRef,
+    WorkspaceSnapshot,
 };
 
 /// ER 逻辑关系目录的 kv key 前缀：`er_rel:{scope}` 存该作用域的 `Vec<ErRelationship>`。
@@ -110,6 +116,18 @@ pub trait Storage {
     fn save_http_folder(&self, folder: &HttpFolder) -> Result<()>;
     /// 删除一个文件夹；子文件夹与请求由调用方处理。
     fn delete_http_folder(&self, id: &str) -> Result<()>;
+    /// 读取全部文件夹级共享配置（解密后）。
+    fn load_http_folder_settings(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, HttpFolderSettings>>;
+    /// 加密保存一个文件夹的共享配置。
+    fn save_http_folder_settings(
+        &self,
+        folder_id: &str,
+        settings: &HttpFolderSettings,
+    ) -> Result<()>;
+    /// 删除文件夹共享配置。
+    fn delete_http_folder_settings(&self, folder_id: &str) -> Result<()>;
     /// 读取全部脚本库模块（解密后）。
     fn load_http_scripts(&self) -> Result<Vec<SavedHttpScript>>;
     /// 加密保存（按 id 覆盖）一段脚本库模块。
@@ -124,6 +142,12 @@ pub trait Storage {
     fn delete_http_history(&self, id: &str) -> Result<()>;
     /// 清空全部 HTTP 请求历史。
     fn clear_http_history(&self) -> Result<()>;
+    /// 读取全部响应示例（解密后，按时间倒序）。
+    fn load_http_examples(&self) -> Result<Vec<SavedHttpExample>>;
+    /// 加密保存（按 id 覆盖）一条响应示例。
+    fn save_http_example(&self, example: &SavedHttpExample) -> Result<()>;
+    /// 删除一条响应示例。
+    fn delete_http_example(&self, id: &str) -> Result<()>;
     fn load_http_cookies(&self) -> Result<Vec<HttpCookie>>;
     fn save_http_cookie(&self, cookie: &HttpCookie) -> Result<()>;
     fn delete_http_cookie(&self, id: &str) -> Result<()>;
@@ -798,6 +822,28 @@ impl Storage for FileStorage {
         crate::http_folders::delete(&self.root, id)
     }
 
+    fn load_http_folder_settings(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, HttpFolderSettings>> {
+        use crate::credential::to_storage_error;
+        crate::http_folder_settings::load_all(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn save_http_folder_settings(
+        &self,
+        folder_id: &str,
+        settings: &HttpFolderSettings,
+    ) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_folder_settings::write(&self.root, folder_id, settings)
+            .map_err(|e| to_storage_error(&e))
+    }
+
+    fn delete_http_folder_settings(&self, folder_id: &str) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_folder_settings::delete(&self.root, folder_id).map_err(|e| to_storage_error(&e))
+    }
+
     fn load_http_scripts(&self) -> Result<Vec<SavedHttpScript>> {
         use crate::credential::to_storage_error;
         crate::http_scripts::load_all(&self.root).map_err(|e| to_storage_error(&e))
@@ -831,6 +877,21 @@ impl Storage for FileStorage {
     fn clear_http_history(&self) -> Result<()> {
         use crate::credential::to_storage_error;
         crate::http_history::clear(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn load_http_examples(&self) -> Result<Vec<SavedHttpExample>> {
+        use crate::credential::to_storage_error;
+        crate::http_examples::load_all(&self.root).map_err(|e| to_storage_error(&e))
+    }
+
+    fn save_http_example(&self, example: &SavedHttpExample) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_examples::write(&self.root, example).map_err(|e| to_storage_error(&e))
+    }
+
+    fn delete_http_example(&self, id: &str) -> Result<()> {
+        use crate::credential::to_storage_error;
+        crate::http_examples::delete(&self.root, id).map_err(|e| to_storage_error(&e))
     }
 
     fn load_http_cookies(&self) -> Result<Vec<HttpCookie>> {

@@ -125,6 +125,11 @@ pub mod http_auth_keys {
     pub const SCOPE: &str = "scope";
     pub const CODE: &str = "code";
     pub const REDIRECT_URI: &str = "redirect_uri";
+    pub const AUTHORIZATION_URL: &str = "authorization_url";
+    /// `body`（默认）或 `basic`：客户端凭据放在表单还是 Basic 认证头。
+    pub const TOKEN_AUTH: &str = "token_auth";
+    /// `false` 关闭 PKCE；默认开启。
+    pub const PKCE: &str = "pkce";
     pub const AUTH_ID: &str = "auth_id";
     pub const AUTH_KEY: &str = "auth_key";
     pub const USER: &str = "user";
@@ -292,6 +297,13 @@ const OAUTH2_FIELDS: &[HttpAuthFieldSpec] = &[
         multiline: false,
     },
     HttpAuthFieldSpec {
+        key: http_auth_keys::AUTHORIZATION_URL,
+        label: "app.http.auth.authorization_url",
+        default: "",
+        secret: false,
+        multiline: false,
+    },
+    HttpAuthFieldSpec {
         key: http_auth_keys::TOKEN_URL,
         label: "app.http.auth.token_url",
         default: "",
@@ -334,20 +346,41 @@ const OAUTH2_FIELDS: &[HttpAuthFieldSpec] = &[
         multiline: false,
     },
     HttpAuthFieldSpec {
-        key: http_auth_keys::CODE,
-        label: "app.http.auth.code",
-        default: "",
-        secret: true,
+        key: http_auth_keys::TOKEN_AUTH,
+        label: "app.http.auth.token_auth",
+        default: "body",
+        secret: false,
         multiline: false,
     },
     HttpAuthFieldSpec {
-        key: http_auth_keys::REDIRECT_URI,
-        label: "app.http.auth.redirect_uri",
-        default: "",
+        key: http_auth_keys::PKCE,
+        label: "app.http.auth.pkce",
+        default: "true",
         secret: false,
         multiline: false,
     },
 ];
+
+/// OAuth 2.0 表单按授权类型展示字段；隐藏与当前流程无关的凭据输入。
+pub fn http_auth_oauth2_field_visible(grant: &str, key: &str) -> bool {
+    let grant = match grant.trim() {
+        "" => "client_credentials",
+        value => value,
+    };
+    match key {
+        http_auth_keys::GRANT_TYPE
+        | http_auth_keys::TOKEN_URL
+        | http_auth_keys::CLIENT_ID
+        | http_auth_keys::CLIENT_SECRET
+        | http_auth_keys::SCOPE
+        | http_auth_keys::TOKEN_AUTH => true,
+        http_auth_keys::AUTHORIZATION_URL | http_auth_keys::PKCE => {
+            grant == "authorization_code"
+        }
+        http_auth_keys::USERNAME | http_auth_keys::PASSWORD => grant == "password",
+        _ => false,
+    }
+}
 
 const HAWK_FIELDS: &[HttpAuthFieldSpec] = &[
     HttpAuthFieldSpec {
@@ -705,7 +738,7 @@ pub(crate) struct HttpAuthRequest<'a> {
     pub method: &'a str,
     pub url: &'a str,
     pub headers: &'a str,
-    pub body: &'a str,
+    pub body: &'a [u8],
 }
 
 /// 把配置换算成实际发送内容。返回 `None` 表示没有可预先计算的鉴权头
@@ -713,6 +746,7 @@ pub(crate) struct HttpAuthRequest<'a> {
 pub(crate) fn http_auth_apply(
     config: &HttpAuthConfig,
     request: &HttpAuthRequest<'_>,
+    transport: &fluxdb_core::HttpTransportSettings,
 ) -> Result<Option<(String, String)>, String> {
     use http_auth_keys as keys;
     let fields = &config.fields;
@@ -772,7 +806,7 @@ pub(crate) fn http_auth_apply(
             with_authorization(header)
         }
         HttpAuthKind::OAuth2 => {
-            let token = http_auth_oauth2_access_token(fields)?;
+            let token = http_auth_oauth2_access_token(fields, transport)?;
             with_authorization(format!("Bearer {token}"))
         }
         HttpAuthKind::Hawk => {

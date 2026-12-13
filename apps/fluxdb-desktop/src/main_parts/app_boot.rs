@@ -272,9 +272,6 @@ fn main() {
                                     .collect();
                                 this.http_pre_script_selections.insert(tab_id, selected);
                             }
-                            if std::env::var("FLUXDB_DEBUG_SCRIPT_COLLAPSE").is_ok() {
-                                this.http_script_section_collapsed.insert((tab_id, false));
-                            }
                             if std::env::var("FLUXDB_DEBUG_SCRIPT_EXPAND").is_ok() {
                                 let ids: Vec<String> = this
                                     .http_pre_script_selections
@@ -476,12 +473,21 @@ fn navicat_main_new(
         &mut restored_http_saved_requests,
         &legacy_collections,
     );
+    let restored_http_folder_settings =
+        storage.load_http_folder_settings().unwrap_or_else(|error| {
+            tracing::warn!(error = %error, "HTTP 文件夹设置读取失败，按空配置启动");
+            std::collections::BTreeMap::new()
+        });
     let restored_http_scripts = storage.load_http_scripts().unwrap_or_else(|error| {
         tracing::warn!(error = %error, "HTTP 脚本库读取失败，按空列表启动");
         Vec::new()
     });
     let restored_http_history = storage.load_http_history().unwrap_or_else(|error| {
         tracing::warn!(error = %error, "HTTP 请求历史读取失败，按空列表启动");
+        Vec::new()
+    });
+    let restored_http_examples = storage.load_http_examples().unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "HTTP 响应示例读取失败，按空列表启动");
         Vec::new()
     });
     let restored_http_cookies = storage.load_http_cookies().unwrap_or_else(|error| {
@@ -537,6 +543,17 @@ fn navicat_main_new(
             }
         },
     );
+    let http_cookie_filter_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.http.cookie_filter_placeholder"))
+    });
+    let http_cookie_filter_subscription = cx.subscribe(
+        &http_cookie_filter_input,
+        |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        },
+    );
     let ai_session_filter_input =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search_session")));
     let ai_session_filter_subscription = cx.subscribe(
@@ -565,15 +582,40 @@ fn navicat_main_new(
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.http.env.name_placeholder")));
     let http_env_base_input = cx
         .new(|cx| InputState::new(window, cx).placeholder(tr("app.http.env.base_url_placeholder")));
+    let http_script_library_search_input = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(tr("app.http.script_library_search_placeholder"))
+    });
+    let http_script_library_search_subscription = cx.subscribe(
+        &http_script_library_search_input,
+        |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        },
+    );
     let http_script_name_input = cx.new(|cx| {
         InputState::new(window, cx).placeholder(tr("app.http.script_library_name_placeholder"))
     });
+    let http_script_name_subscription = cx.subscribe(
+        &http_script_name_input,
+        |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        },
+    );
     let http_script_source_input = cx.new(|cx| {
-        EditorState::new(window, cx)
-            .language("javascript")
-            .searchable(false)
+        new_http_script_editor_state(window, cx)
             .placeholder(tr("app.http.script_library_source_placeholder"))
     });
+    let http_script_source_subscription = cx.subscribe(
+        &http_script_source_input,
+        |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        },
+    );
     let http_env_name_subscription = cx.subscribe(
         &http_env_name_input,
         |this: &mut NavicatMain, input, event: &InputEvent, cx| {
@@ -608,6 +650,82 @@ fn navicat_main_new(
                 }
                 cx.notify();
             }
+        },
+    );
+    // ---- 全局网络配置 ----
+    let initial_network = controller.state().settings.http_network.clone();
+    let http_network_timeout_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .submit_on_enter(true)
+            .placeholder(tr("app.http.settings_timeout_placeholder"))
+            .default_value((initial_network.timeout_ms / 1000).to_string())
+    });
+    let http_network_proxy_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .submit_on_enter(true)
+            .placeholder(tr("app.http.settings_proxy_placeholder"))
+            .default_value(initial_network.proxy_url.clone())
+    });
+    let http_network_cert_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .submit_on_enter(true)
+            .placeholder(tr("app.http.settings_client_cert_placeholder"))
+            .default_value(initial_network.client_cert_path.clone())
+    });
+    let http_network_key_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .submit_on_enter(true)
+            .placeholder(tr("app.http.settings_client_key_placeholder"))
+            .default_value(initial_network.client_key_path.clone())
+    });
+    let http_network_timeout_subscription = cx.subscribe(
+        &http_network_timeout_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                return;
+            }
+            let Ok(seconds) = input.read(cx).value().trim().parse::<u64>() else {
+                return;
+            };
+            this.settings_editor_draft.http_network.timeout_ms = seconds.min(86_400) * 1000;
+            this.sync_settings_tab_dirty();
+            cx.notify();
+        },
+    );
+    let http_network_proxy_subscription = cx.subscribe(
+        &http_network_proxy_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                return;
+            }
+            this.settings_editor_draft.http_network.proxy_url =
+                input.read(cx).value().trim().to_string();
+            this.sync_settings_tab_dirty();
+            cx.notify();
+        },
+    );
+    let http_network_cert_subscription = cx.subscribe(
+        &http_network_cert_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                return;
+            }
+            this.settings_editor_draft.http_network.client_cert_path =
+                input.read(cx).value().trim().to_string();
+            this.sync_settings_tab_dirty();
+            cx.notify();
+        },
+    );
+    let http_network_key_subscription = cx.subscribe(
+        &http_network_key_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                return;
+            }
+            this.settings_editor_draft.http_network.client_key_path =
+                input.read(cx).value().trim().to_string();
+            this.sync_settings_tab_dirty();
+            cx.notify();
         },
     );
     let ai_session_rename_input =
@@ -3950,26 +4068,32 @@ fn navicat_main_new(
         http_auth_kind: BTreeMap::new(),
         http_auth_inputs: BTreeMap::new(),
         http_auth_textareas: BTreeMap::new(),
+        http_auth_value_subscriptions: BTreeMap::new(),
         http_auth_scrolls: BTreeMap::new(),
         http_response_section: BTreeMap::new(),
+        http_code_snippet_kind: BTreeMap::new(),
         http_response_body_formats: BTreeMap::new(),
         http_response_body_inputs: BTreeMap::new(),
         http_response_body_sync: BTreeMap::new(),
+        http_code_inputs: BTreeMap::new(),
+        http_code_input_sync: BTreeMap::new(),
         http_response_cookie_rows: BTreeMap::new(),
         http_response_search_open: BTreeSet::new(),
         http_response_search_inputs: BTreeMap::new(),
         http_response_search_subscriptions: BTreeMap::new(),
         http_transport_timeout_inputs: BTreeMap::new(),
         http_transport_timeout_subscriptions: BTreeMap::new(),
-        http_response_test_inputs: BTreeMap::new(),
-        http_response_test_results: BTreeMap::new(),
+        http_transport_text_inputs: BTreeMap::new(),
+        http_transport_text_subscriptions: BTreeMap::new(),
         http_pre_script_selections: BTreeMap::new(),
         http_post_script_selections: BTreeMap::new(),
         http_pre_script_inputs: BTreeMap::new(),
         http_post_script_inputs: BTreeMap::new(),
+        http_script_input_subscriptions: BTreeMap::new(),
         http_script_row_expanded: BTreeSet::new(),
-        http_script_section_collapsed: BTreeSet::new(),
+        http_script_active_phase: BTreeMap::new(),
         http_script_variables: BTreeMap::new(),
+        http_script_logs: BTreeMap::new(),
         http_header_scrolls: BTreeMap::new(),
         http_header_row_counts: BTreeMap::new(),
         http_header_key_inputs: BTreeMap::new(),
@@ -3983,12 +4107,16 @@ fn navicat_main_new(
         http_param_description_inputs: BTreeMap::new(),
         http_param_enabled: BTreeMap::new(),
         http_param_input_subscriptions: BTreeMap::new(),
+        http_path_param_values: BTreeMap::new(),
+        http_path_param_inputs: BTreeMap::new(),
+        http_path_param_subscriptions: BTreeMap::new(),
         http_var_completion: None,
         http_url_inputs: BTreeMap::new(),
         http_url_subscriptions: BTreeMap::new(),
         http_host_inputs: BTreeMap::new(),
         http_host_subscriptions: BTreeMap::new(),
         http_headers_inputs: BTreeMap::new(),
+        http_headers_subscriptions: BTreeMap::new(),
         http_body_inputs: BTreeMap::new(),
         http_body_validation_subscriptions: BTreeMap::new(),
         http_body_kinds: BTreeMap::new(),
@@ -3998,6 +4126,10 @@ fn navicat_main_new(
         http_body_name_inputs: BTreeMap::new(),
         http_body_value_inputs: BTreeMap::new(),
         http_body_enabled: BTreeMap::new(),
+        http_body_row_subscriptions: BTreeMap::new(),
+        http_body_is_file: BTreeMap::new(),
+        http_body_content_type_inputs: BTreeMap::new(),
+        http_body_content_type_subscriptions: BTreeMap::new(),
         http_body_scrolls: BTreeMap::new(),
         http_body_search_open: BTreeMap::new(),
         http_body_search_replace_mode: BTreeMap::new(),
@@ -4009,7 +4141,18 @@ fn navicat_main_new(
         http_request_panel_heights: BTreeMap::new(),
         http_request_panel_resize_start: None,
         http_send_tasks: BTreeMap::new(),
+        http_response_preview: BTreeSet::new(),
+        http_stream_cancel: BTreeMap::new(),
+        websocket_url_inputs: BTreeMap::new(),
+        websocket_headers_inputs: BTreeMap::new(),
+        websocket_message_inputs: BTreeMap::new(),
+        websocket_url_subscriptions: BTreeMap::new(),
+        websocket_headers_subscriptions: BTreeMap::new(),
+        websocket_sessions: BTreeMap::new(),
         http_cancelled_requests: BTreeSet::new(),
+        http_oauth2_tasks: BTreeMap::new(),
+        http_oauth2_cancel: BTreeMap::new(),
+        http_oauth2_status: BTreeMap::new(),
         http_env_selected: None,
         http_env_manager_open: false,
         http_param_bulk_modal: None,
@@ -4018,10 +4161,20 @@ fn navicat_main_new(
         http_scripts: restored_http_scripts,
         http_script_library_open: false,
         http_script_library_selected: None,
-        http_script_library_delete_armed: None,
+        http_script_library_new: false,
+        http_script_library_delete_confirm: None,
+        http_script_library_search_input,
         http_script_name_input,
         http_script_source_input,
+        _http_script_library_search_subscription: http_script_library_search_subscription,
+        _http_script_name_subscription: http_script_name_subscription,
+        _http_script_source_subscription: http_script_source_subscription,
         http_folders: restored_http_folders,
+        http_folder_settings: restored_http_folder_settings,
+        http_folder_settings_modal: None,
+        http_export_modal: None,
+        _http_export_search_subscription: None,
+        http_import_modal: None,
         http_folder_collapsed: BTreeSet::new(),
         http_collections_open: true,
         http_focus_folder: None,
@@ -4032,6 +4185,7 @@ fn navicat_main_new(
         http_sidebar_filter,
         _http_sidebar_filter_subscription: http_sidebar_filter_subscription,
         http_tab_saved_id: BTreeMap::new(),
+        websocket_tab_saved_id: BTreeMap::new(),
         http_tab_history_id: BTreeMap::new(),
         http_rename_target: None,
         http_saved_rename_input,
@@ -4044,11 +4198,29 @@ fn navicat_main_new(
         http_new_folder_parent: None,
         http_pending_folders: BTreeMap::new(),
         http_history: restored_http_history,
-        http_history_clear_armed: false,
+        http_history_clear_confirm: false,
+        http_examples: restored_http_examples,
+        http_example_delete_armed: None,
+        http_case_dialog: None,
         http_cookies: restored_http_cookies,
+        http_cookie_filter_input,
+        _http_cookie_filter_subscription: http_cookie_filter_subscription,
+        http_cookies_clear_armed: false,
+        http_cookie_modal: None,
         http_pending_history: BTreeMap::new(),
+        http_last_sent_requests: BTreeMap::new(),
         http_env_name_input,
         http_env_base_input,
+        http_network_timeout_input,
+        http_network_proxy_input,
+        http_network_cert_input,
+        http_network_key_input,
+        _http_network_input_subscriptions: vec![
+            http_network_timeout_subscription,
+            http_network_proxy_subscription,
+            http_network_cert_subscription,
+            http_network_key_subscription,
+        ],
         _http_env_input_subscriptions: vec![http_env_name_subscription, http_env_base_subscription],
         http_env_rows: BTreeMap::new(),
         _http_env_row_subscriptions: BTreeMap::new(),

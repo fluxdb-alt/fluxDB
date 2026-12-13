@@ -49,6 +49,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 json5 = "1"
 lsp-types = "0.97"
 portable-pty = "0.9"
+# WebSocket 工作台只用到同步通道（命令通道由后台连接线程消费）。
+tokio = { version = "1", features = ["sync"] }
 regex = "1.13"
 rust-i18n = "=4.2.4"
 serde = { version = "1", features = ["derive"] }
@@ -69,6 +71,8 @@ gpui-fps = "=0.7.1"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.8", features = ["test-support"] }
+# WebSocket 端到端用例的测试服务需要按 RFC 6455 计算握手 accept。
+sha1 = "0.10"
 tempfile = "3"
 # UI E2E 需要先写入 SQLite 测试表，再驱动真实视图。
 fluxdb-connectors = { path = "../../crates/fluxdb-connectors" }

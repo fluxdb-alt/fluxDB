@@ -139,6 +139,7 @@ fn sidebar_title_button(
 
 fn tab_view_with_context(
     tab: &TabState,
+    title_override: Option<&str>,
     active: bool,
     compact: bool,
     show_database_context: bool,
@@ -167,7 +168,13 @@ fn tab_view_with_context(
         TabKind::QueryEditor(editor) => editor.pane_count(),
         _ => 1,
     };
-    let title = tab_title(tab, show_database_context);
+    let title = match title_override {
+        Some(title) => {
+            let prefix = if tab.dirty { "* " } else { "" };
+            format!("{prefix}{title}")
+        }
+        None => tab_title(tab, show_database_context),
+    };
     let table_comment = table_comment.map(str::to_string);
     // 页签保持单行，悬停提示分两行展示完整表名与注释。
     let title_tooltip = match table_comment.as_deref() {
@@ -459,6 +466,7 @@ fn tab_width(tab: &TabState, compact: bool) -> f32 {
         TabKind::ErDiagram(_) => 210.,
         TabKind::MongoCollection(_) => 210.,
         TabKind::HttpRequest(_) => 210.,
+        TabKind::WebSocket(_) => 210.,
     };
 
     if compact { base.min(180.) } else { base }
@@ -496,6 +504,22 @@ fn localized_tab_title(tab: &TabState) -> String {
                 tr("app.tabs.http_request").to_string()
             } else {
                 format!("{} {}", request.method.as_str(), url)
+            }
+        }
+        TabKind::WebSocket(state) => {
+            if let Some(name) = state
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                return name.to_string();
+            }
+            let url = state.url.trim();
+            if url.is_empty() {
+                tr("app.tabs.websocket").to_string()
+            } else {
+                url.to_string()
             }
         }
         TabKind::AiChat { .. } => tr("app.tabs.ai_chat").to_string(),
@@ -575,7 +599,7 @@ fn tab_icon(
         TabKind::BackupList(_) => AppIcon::Save,
         TabKind::ErDiagram(_) => AppIcon::Schema,
         TabKind::MongoCollection(_) => AppIcon::Table,
-        TabKind::HttpRequest(_) => AppIcon::Broadcast,
+        TabKind::HttpRequest(_) | TabKind::WebSocket(_) => AppIcon::Broadcast,
     };
     let color = if active { colors.text } else { colors.muted };
 

@@ -147,7 +147,7 @@ FluxDB 内置可选 AI Agent，用于理解结构、编写 SQL、排查数据和
 - **Windows**：运行安装器，按提示完成安装，可选择创建桌面快捷方式。
 - **Linux**：面向 Ubuntu 22.04/24.04 等 Debian 系发行版，支持 X11 / Wayland 图形桌面。下载后在所在目录执行 `sudo apt install ./fluxdb_<版本>_amd64.deb`，将 `<版本>` 替换为实际版本号。
 
-发布包附带 `.sha256` 校验文件。Windows ARM64、Linux ARM64、AppImage、Flatpak 和 Snap 暂未提供；更多发行版与硬件环境的兼容性仍需持续验证。
+发布页每个附件都会显示 SHA-256 摘要，可用于校验下载。Windows ARM64、Linux ARM64、AppImage、Flatpak 和 Snap 暂未提供；更多发行版与硬件环境的兼容性仍需持续验证。
 
 MySQL / MariaDB / TiDB / PostgreSQL / MongoDB 的原生备份恢复依赖本机 `mysqldump` / `mariadb-dump`、`mysql` / `mariadb`、`pg_dump` / `psql`、`mongodump` / `mongorestore` 与 `mongosh` 客户端；没有 `mysqldump` / `pg_dump` 时仍可使用内置逻辑 SQL 备份，基础查询和编辑不需要这些工具。
 

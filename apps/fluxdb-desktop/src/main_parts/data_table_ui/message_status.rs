@@ -375,7 +375,7 @@ fn statusbar_active_connection_id(state: &AppState) -> Option<ConnectionId> {
         TabKind::MongoCollection(collection) => Some(collection.object.connection_id),
         TabKind::Settings(_) => None,
         TabKind::AiChat { .. } => None,
-        TabKind::HttpRequest(_) => None,
+        TabKind::HttpRequest(_) | TabKind::WebSocket(_) => None,
     }
 }
 
@@ -500,7 +500,7 @@ fn statusbar_context(state: &AppState) -> Option<String> {
         ),
         TabKind::Settings(_) => None,
         TabKind::AiChat { .. } => None,
-        TabKind::HttpRequest(_) => None,
+        TabKind::HttpRequest(_) | TabKind::WebSocket(_) => None,
     }
 }
 

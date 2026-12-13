@@ -149,7 +149,7 @@ Open the [latest release](https://github.com/fluxdb-alt/fluxDB/releases/latest) 
 - **Windows**: run the installer and optionally create a desktop shortcut.
 - **Linux**: targets Debian-based distributions such as Ubuntu 22.04/24.04 with X11 or Wayland. Run `sudo apt install ./fluxdb_<version>_amd64.deb`.
 
-Release packages include `.sha256` checksums. Windows ARM64, Linux ARM64, AppImage, Flatpak and Snap are not currently available.
+Each release asset shows its SHA-256 digest on the release page; verify downloads against it. Windows ARM64, Linux ARM64, AppImage, Flatpak and Snap are not currently available.
 
 Native backup/restore for MySQL, MariaDB, TiDB, PostgreSQL and MongoDB depends on the local `mysqldump` / `mariadb-dump`, `mysql` / `mariadb`, `pg_dump` / `psql`, `mongodump` / `mongorestore` and `mongosh` clients. The built-in logical SQL backup still works without `mysqldump` / `pg_dump`, and basic queries and editing do not require these tools.
 

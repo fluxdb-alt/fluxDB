@@ -100,7 +100,7 @@ fn http_auth_hawk_authorization_at(
     let body_hash = if request.body.is_empty() {
         String::new()
     } else {
-        http_auth_b64(&http_auth_hawk_sha256(request.body.as_bytes()))
+        http_auth_b64(&http_auth_hawk_sha256(request.body))
     };
     let escaped_ext = http_auth_hawk_escape_ext(extra);
 
@@ -149,7 +149,7 @@ mod http_auth_hawk_tests {
             method: "GET",
             url: "http://example.com:8000/resource/1?b=1&a=2",
             headers: "",
-            body: "",
+            body: b"",
         };
         let header = http_auth_hawk_authorization(&fields, &request).unwrap();
 
@@ -182,7 +182,7 @@ mod http_auth_hawk_tests {
             method: "POST",
             url: "https://example.com/x",
             headers: "",
-            body: "payload",
+            body: b"payload",
         };
         let header = http_auth_hawk_authorization(&fields, &request).unwrap();
         assert!(header.contains("hash=\""));

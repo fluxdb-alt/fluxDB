@@ -122,6 +122,15 @@ enum SettingsPanelSection {
     About,
 }
 
+/// 设置页「全局网络配置」的四个文本输入框；实体由状态持有，避免渲染期重建。
+#[derive(Clone)]
+struct HttpNetworkInputs {
+    timeout: Entity<InputState>,
+    proxy: Entity<InputState>,
+    cert: Entity<InputState>,
+    key: Entity<InputState>,
+}
+
 struct ShortcutCaptureState {
     active_id: Option<&'static str>,
     invalid: bool,

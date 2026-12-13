@@ -48,6 +48,8 @@ fn settings_section_changed(
         }
         SettingsPanelSection::HttpEnvironments => {
             saved.http_environments != draft.http_environments
+                || saved.http_active_environment_id != draft.http_active_environment_id
+                || saved.http_network != draft.http_network
         }
         SettingsPanelSection::Data => {
             saved.data_table_page_size != draft.data_table_page_size
@@ -108,6 +110,7 @@ fn settings_apply_section_fields(
             settings.http_environments = draft.http_environments.clone();
             // 当前生效环境只存 id，跟随环境列表一起保存。
             settings.http_active_environment_id = draft.http_active_environment_id.clone();
+            settings.http_network = draft.http_network.clone();
         }
         SettingsPanelSection::Data => settings_apply_backup_fields(settings, draft),
         SettingsPanelSection::About => {
@@ -187,6 +190,8 @@ fn reset_settings_section(
         }
         SettingsPanelSection::HttpEnvironments => {
             this.settings_editor_draft.http_environments.clear();
+            this.settings_editor_draft.http_network =
+                fluxdb_core::HttpTransportSettings::default();
             this.http_env_selected = None;
             cx.notify();
         }
@@ -270,9 +275,12 @@ fn close_tabs_for_disabled_modules(
             && tab_workspace_scope(tab).is_some()
             && !matches!(
                 tab.kind,
-                TabKind::AiChat { .. } | TabKind::Settings(_) | TabKind::HttpRequest(_)
+                TabKind::AiChat { .. }
+                    | TabKind::Settings(_)
+                    | TabKind::HttpRequest(_)
+                    | TabKind::WebSocket(_)
             ))
-            || (close_http && matches!(tab.kind, TabKind::HttpRequest(_)));
+            || (close_http && matches!(tab.kind, TabKind::HttpRequest(_) | TabKind::WebSocket(_)));
         if !affects {
             continue;
         }

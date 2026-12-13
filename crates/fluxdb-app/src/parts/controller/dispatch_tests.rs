@@ -217,6 +217,7 @@ mod controller_dispatch_tests {
                 fluxdb_core::WorkspaceTab::Http {
                     title: "API 请求".into(),
                     name: None,
+                    saved_request_id: None,
                     method: "POST".into(),
                     url: "https://example.com".into(),
                     host_override: None,
