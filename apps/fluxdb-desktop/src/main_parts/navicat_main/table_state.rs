@@ -48,6 +48,7 @@ impl NavicatMain {
     fn sync_table_hover_overlay_block(&mut self, cx: &mut Context<Self>) {
         let should_block = self.data_filter_popover.is_some()
             || self.field_filter_popover.is_some()
+            || self.field_jump_popover.is_some()
             || self.local_filter_popover.is_some()
             || self.local_filter_manager_popover.is_some();
         if should_block == self.table_hover_blocked_by_overlay {

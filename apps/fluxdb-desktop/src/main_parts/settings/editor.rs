@@ -67,6 +67,10 @@ fn shortcut_text(definition: &ShortcutDefinition) -> (SharedString, SharedString
             tr("app.shortcuts.search_data"),
             tr("app.shortcuts.search_data_detail"),
         ),
+        "query.go_to_field" => (
+            tr("app.shortcuts.go_to_field"),
+            tr("app.shortcuts.go_to_field_detail"),
+        ),
         "query.search_history" => (
             tr("app.shortcuts.search_history"),
             tr("app.shortcuts.search_history_detail"),

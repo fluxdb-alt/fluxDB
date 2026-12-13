@@ -262,6 +262,11 @@ impl Render for NavicatMain {
             .on_action(cx.listener(Self::split_query_pane_columns))
             .on_action(cx.listener(Self::split_query_pane_rows))
             .on_action(cx.listener(Self::open_data_search))
+            .on_action(cx.listener(Self::go_to_field))
+            .on_action(cx.listener(Self::field_jump_previous))
+            .on_action(cx.listener(Self::field_jump_next))
+            .on_action(cx.listener(Self::field_jump_confirm))
+            .on_action(cx.listener(Self::field_jump_cancel))
             .on_action(cx.listener(Self::open_query_history_quick_search))
             .on_action(cx.listener(Self::query_history_quick_search_previous))
             .on_action(cx.listener(Self::query_history_quick_search_next))
@@ -318,6 +323,10 @@ impl Render for NavicatMain {
                         changed = true;
                     }
                     if this.field_filter_popover.take().is_some() {
+                        changed = true;
+                    }
+                    if this.field_jump_popover.is_some() {
+                        this.cancel_field_jump(cx);
                         changed = true;
                     }
                     if this.local_filter_popover.take().is_some() {

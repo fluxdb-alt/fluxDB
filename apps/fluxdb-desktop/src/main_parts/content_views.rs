@@ -678,6 +678,7 @@ fn data_editor_content(
     let filter_open = show_table_tools && this.data_filter_panels.contains(&tab_id);
     let search_open = show_table_tools && this.data_search_panels.contains(&tab_id);
     let field_filter_open = show_table_tools && this.field_filter_popover == Some(tab_id);
+    let field_jump_open = show_table_tools && this.field_jump_popover == Some(tab_id);
     if filter_open {
         this.sync_data_filter_text_inputs(tab_id, window, cx);
     }
@@ -711,6 +712,10 @@ fn data_editor_content(
     let filter_popover = this.data_filter_popover;
     let field_filter_search = this.field_filter_search.clone();
     let field_filter_search_input = this.field_filter_search_input.clone();
+    let field_jump_search = this.field_jump_search.clone();
+    let field_jump_search_input = this.field_jump_search_input.clone();
+    let field_jump_selected = this.field_jump_selected;
+    let field_jump_scroll = this.field_jump_scroll.clone();
     let value_search = this.data_filter_value_search.clone();
     let value_search_loading = this.data_filter_value_search_loading_until.is_some();
     let data_filter_value_input = this.data_filter_value_input.clone();
@@ -781,6 +786,7 @@ fn data_editor_content(
                 this.connection_database_kind(editor.object.connection_id),
                 search_open,
                 field_filter_open,
+                false,
                 None,
                 None,
                 None,
@@ -912,6 +918,7 @@ fn data_editor_content(
             db_kind,
             search_open,
             field_filter_open,
+            field_jump_open,
             field_count,
             Some(this.data_view_mode(tab_id)),
             Some(this.data_relation_panels.contains(&tab_id)),
@@ -1212,7 +1219,18 @@ fn data_editor_content(
         ));
     }
     let content = content.child(data_row);
-    let content = if field_filter_open {
+    let content = if field_jump_open {
+        content.child(field_jump_popover_layer(
+            tab_id,
+            page.columns.as_slice(),
+            field_jump_search.as_str(),
+            field_jump_selected,
+            field_jump_search_input,
+            field_jump_scroll,
+            colors,
+            cx,
+        ))
+    } else if field_filter_open {
         content.child(field_filter_popover_layer(
             tab_id,
             all_field_names.as_slice(),
@@ -6262,6 +6280,7 @@ fn data_editor_toolbar(
     database_kind: DatabaseKind,
     search_open: bool,
     field_filter_open: bool,
+    field_jump_open: bool,
     field_count: Option<(usize, usize)>,
     view_mode: Option<DataViewMode>,
     relations_open: Option<bool>,
@@ -6416,6 +6435,24 @@ fn data_editor_toolbar(
                         }),
                     )
                 })
+                .when(show_table_tools && field_count.is_some(), |this| this.child(
+                    data_editor_action(tr("app.data.toolbar.go_to_field"), colors)
+                        .debug_selector(|| "field-jump-toggle".into())
+                        .when(field_jump_open, |this| {
+                            this.border_color(rgb(0x7db4ff)).bg(if colors.is_dark {
+                                rgb(0x16345f)
+                            } else {
+                                rgb(0xe8f2ff)
+                            })
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.toggle_field_jump_popover(tab_id, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                ))
                 .when(show_table_tools, |this| this.child(
                     data_editor_action(tr("app.data.toolbar.field_filter"), colors)
                         .when(field_filter_open, |this| {

@@ -69,6 +69,7 @@ pub(crate) enum ShortcutAction {
     SplitQueryPaneColumns,
     SplitQueryPaneRows,
     OpenDataSearch,
+    GoToField,
     OpenQueryHistoryQuickSearch,
     QuickOpenTable,
     CommandPalette,
@@ -212,6 +213,16 @@ pub(crate) const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
         context: Some("NavicatMain"),
     },
     ShortcutDefinition {
+        id: "query.go_to_field",
+        title: "Go to field",
+        detail: "Jump to a field in the current data page",
+        icon: AppIcon::FileSearch,
+        macos: "cmd-shift-g",
+        other: "ctrl-shift-g",
+        action: ShortcutAction::GoToField,
+        context: Some("NavicatMain"),
+    },
+    ShortcutDefinition {
         id: "query.search_history",
         title: "SQL history quick search",
         detail: "Quickly search and reuse past queries",
@@ -347,6 +358,9 @@ pub(crate) fn bind_shortcut(
         }
         ShortcutAction::OpenDataSearch => {
             cx.bind_keys([KeyBinding::new(spec, OpenDataSearch, context)])
+        }
+        ShortcutAction::GoToField => {
+            cx.bind_keys([KeyBinding::new(spec, GoToField, context)])
         }
         ShortcutAction::OpenQueryHistoryQuickSearch => {
             cx.bind_keys([KeyBinding::new(spec, OpenQueryHistoryQuickSearch, context)])
