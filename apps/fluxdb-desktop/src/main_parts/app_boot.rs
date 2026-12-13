@@ -600,6 +600,16 @@ fn navicat_main_new(
             }
         },
     );
+    let field_jump_search_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search_field")));
+    let field_jump_search_subscription = cx.subscribe(
+        &field_jump_search_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.update_field_jump_search(input.read(cx).value().to_string(), cx);
+            }
+        },
+    );
     let data_filter_search_input =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search")));
     let data_filter_value_input =
@@ -2904,6 +2914,14 @@ fn navicat_main_new(
         _field_filter_search_subscription: field_filter_search_subscription,
         field_filter_search: String::new(),
         field_filter_popover: None,
+        field_jump_search_input,
+        _field_jump_search_subscription: field_jump_search_subscription,
+        field_jump_search: String::new(),
+        field_jump_popover: None,
+        field_jump_selected: 0,
+        field_jump_scroll: ScrollHandle::new(),
+        field_jump_restore_x: None,
+        field_jump_restore_visible: None,
         visible_table_fields: BTreeMap::new(),
         data_filter_value_input,
         _data_filter_value_input_subscription: data_filter_value_input_subscription,

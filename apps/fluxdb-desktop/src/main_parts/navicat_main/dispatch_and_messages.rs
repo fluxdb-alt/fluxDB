@@ -1420,6 +1420,13 @@ impl NavicatMain {
                 if self.field_filter_popover == Some(*tab_id) {
                     self.field_filter_popover = None;
                 }
+                if self.field_jump_popover == Some(*tab_id) {
+                    self.field_jump_popover = None;
+                    self.field_jump_search.clear();
+                    self.field_jump_selected = 0;
+                    self.field_jump_restore_x = None;
+                    self.field_jump_restore_visible = None;
+                }
                 if self
                     .data_filter_popover
                     .is_some_and(|popover| popover.tab_id == *tab_id)

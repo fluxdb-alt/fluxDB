@@ -28,6 +28,8 @@ mod i18n_e2e_tests {
     include!("i18n_tests/data_drag_selection.rs");
     // 数据页键盘导航：方向键/Shift 扩展/Esc 清筛选。
     include!("i18n_tests/data_keyboard.rs");
+    // 定位字段：快捷键/工具栏打开浮层，过滤后 Enter 跳转并恢复隐藏列。
+    include!("i18n_tests/field_jump.rs");
     include!("i18n_tests/dameng_connection.rs");
     // 生产视图里的 Redis 拓扑显式选择 + 节点列表完整落库。
     include!("i18n_tests/redis_topology.rs");

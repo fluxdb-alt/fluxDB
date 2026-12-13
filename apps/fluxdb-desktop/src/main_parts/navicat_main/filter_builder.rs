@@ -134,6 +134,9 @@ impl NavicatMain {
         self.data_filter_popover = if is_same_popover {
             None
         } else {
+            if self.field_jump_popover.is_some() {
+                self.close_field_jump(cx);
+            }
             self.local_filter_popover = None;
             self.local_filter_manager_popover = None;
             if matches!(
