@@ -33,11 +33,15 @@ fn data_editor_footer(
     } else {
         (has_more_after, page.next_offset())
     };
+    // 有精确总数时直接用正向偏移定位末页，保证页边界与页码一致；
+    // 没有总数才退回「从末尾倒推」。
+    let last_page_offset = total_rows.map(|total| data_last_page_offset(total, page_size));
     // 无主键时没有稳定全序，倒推出来的「末页」只是任意一页；宁可不给入口。
     let has_stable_order = page.columns.iter().any(|column| column.primary_key);
     let can_last = has_stable_order
         && if from_end {
-            page.offset > 0
+            // 倒推状态拿到总数后仍允许再点一次，切回正向末页。
+            total_rows.is_some() || page.offset > 0
         } else {
             has_more_after
         };
@@ -256,8 +260,24 @@ fn data_editor_footer(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             if can_last {
-                                this.sync_data_page_input_value(0, page_size, true, window, cx);
-                                this.request_data_editor_pagination(tab_id, 0, page_size, true, cx);
+                                match last_page_offset {
+                                    Some(offset) => {
+                                        this.sync_data_page_input_value(
+                                            offset, page_size, false, window, cx,
+                                        );
+                                        this.request_data_editor_pagination(
+                                            tab_id, offset, page_size, false, cx,
+                                        );
+                                    }
+                                    None => {
+                                        this.sync_data_page_input_value(
+                                            0, page_size, true, window, cx,
+                                        );
+                                        this.request_data_editor_pagination(
+                                            tab_id, 0, page_size, true, cx,
+                                        );
+                                    }
+                                }
                             }
                             cx.stop_propagation();
                         }),
@@ -272,6 +292,11 @@ fn data_page_limit(limit: u64) -> u64 {
 
 fn data_page_number(offset: u64, limit: u64) -> u64 {
     offset / data_page_limit(limit) + 1
+}
+
+/// 精确总数已知时，末页从正向页边界开始，避免反向切页导致首页只剩余数行。
+fn data_last_page_offset(total_rows: u64, limit: u64) -> u64 {
+    total_rows.saturating_sub(1) / data_page_limit(limit) * data_page_limit(limit)
 }
 
 fn data_page_offset_for_page(page_no: u64, limit: u64) -> u64 {
@@ -1076,5 +1101,14 @@ mod data_page_advance_tests {
     fn last_page_disables_next() {
         let page = page(200, 100, 13, false, false);
         assert!(!(page.has_more || page.incomplete.is_some()));
+    }
+
+    /// 110 行、每页 100：末页必须从 100 开始（10 行），不能从末尾倒切 100 行。
+    #[test]
+    fn last_page_offset_aligns_to_forward_page_boundary() {
+        assert_eq!(super::data_last_page_offset(110, 100), 100);
+        assert_eq!(super::data_last_page_offset(200, 100), 100);
+        assert_eq!(super::data_last_page_offset(100, 100), 0);
+        assert_eq!(super::data_last_page_offset(0, 100), 0);
     }
 }
