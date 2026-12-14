@@ -82,6 +82,44 @@ pub(crate) fn clickhouse_load_data(
     Ok(page)
 }
 
+/// 统计当前筛选条件下的总行数；只走计数查询，不读取数据行。
+pub(crate) fn clickhouse_count_data_expression(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    expression: &fluxdb_core::FilterExpression,
+) -> fluxdb_core::Result<u64> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(ErrorKind::Unsupported, "仅表和视图支持统计行数"));
+    }
+    let database = path
+        .database
+        .as_deref()
+        .filter(|database| !database.is_empty())
+        .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+    let client = ClickHouseClient::connect(config)?;
+    let columns = clickhouse_table_columns(&client, database, &path.name)?;
+    let dialect = crate::filter_dialects::filter_dialect(DatabaseKind::ClickHouse)
+        .ok_or_else(|| Error::new(ErrorKind::Unsupported, "ClickHouse 不支持筛选表达式"))?;
+    let where_clause = dialect
+        .render_with_columns(expression, &columns)
+        .map_err(|error| Error::new(ErrorKind::Query, error.to_string()))?;
+    let table_name = fluxdb_core::ClickHouseDialect.qualified_object_name(path);
+    let sql = if where_clause.trim().is_empty() {
+        format!("SELECT count() FROM {table_name}")
+    } else {
+        format!(
+            "SELECT count() FROM {table_name} WHERE {}",
+            where_clause.trim()
+        )
+    };
+    let page = clickhouse_query_page(&client, &sql)?;
+    page.rows
+        .first()
+        .and_then(|row| row.values.first())
+        .and_then(clickhouse_cell_u64)
+        .ok_or_else(|| Error::new(ErrorKind::Query, "ClickHouse 未返回行数"))
+}
+
 pub(crate) fn clickhouse_preview_data_export(
     config: &ConnectionConfig,
     path: &ObjectPath,

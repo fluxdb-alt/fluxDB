@@ -413,6 +413,54 @@ fn push_sqlite_filter_bind(
     }
 }
 
+/// 统计当前筛选条件下的总行数；只走计数查询，不读取数据行。
+fn sqlite_count_data_expression(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    expression: &fluxdb_core::FilterExpression,
+) -> fluxdb_core::Result<u64> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(ErrorKind::Unsupported, "仅表和视图支持统计行数"));
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Error::new(ErrorKind::Internal, error.to_string()))?;
+
+    runtime.block_on(async {
+        let connect = tokio::time::timeout(Duration::from_secs(5), sqlite_connect(config)).await;
+        let mut connection = match connect {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(Error::new(ErrorKind::Connection, "连接超时")),
+        };
+
+        let database = sqlite_database_for_path(path);
+        let columns = sqlite_columns(&mut connection, database, &path.name).await?;
+        let table_name = sqlite_qualified_table(database, &path.name);
+        let mut builder =
+            QueryBuilder::<Sqlite>::new(format!("SELECT COUNT(*) AS row_count FROM {table_name}"));
+        if let Some(tree) = crate::filter_dialects::compile_filter_tree(
+            DatabaseKind::Sqlite,
+            expression,
+            &columns,
+        )
+        .map_err(|error| Error::new(ErrorKind::Query, error.to_string()))?
+        {
+            push_expression_where_clause(&mut builder, &tree, push_sqlite_filter_bind);
+        }
+        let row = builder
+            .build()
+            .fetch_one(&mut connection)
+            .await
+            .map_err(sqlite_error)?;
+        connection.close().await.map_err(sqlite_error)?;
+        let count = row.try_get::<i64, _>("row_count").map_err(sqlite_error)?;
+        Ok(count.max(0) as u64)
+    })
+}
+
 fn sqlite_preview_data_export(
     config: &ConnectionConfig,
     path: &ObjectPath,

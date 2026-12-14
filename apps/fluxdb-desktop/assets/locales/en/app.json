@@ -2503,6 +2503,7 @@
     "previous": "Previous page",
     "next": "Next page",
     "last": "Last page",
+    "last_short": "Last",
     "last_unknown": "Last page cannot be determined",
     "page_size": "Per page",
     "incomplete": "Page incomplete: %{reason}",
@@ -2514,6 +2515,13 @@
     "submitting": "Submitting changes...",
     "field_count": "%{total} fields",
     "field_count_filtered": "%{visible}/%{total} fields",
+    "total": {
+      "calculate": "Count total",
+      "counting": "Counting...",
+      "rows": "%{count} rows",
+      "tooltip": "Count rows matching the current filter",
+      "recalculate": "Recalculate total rows"
+    },
     "data_import": {
       "title": "Import table data",
       "tab_general": "General",
@@ -4964,6 +4972,14 @@
   },
   "statusbar": {
     "objects": "%{count} objects",
+    "rows": "%{count} rows on this page",
+    "rows_range": "Rows %{start}–%{end}",
+    "total_rows": "%{count} rows",
+    "estimated_rows": "~%{count} rows",
+    "incomplete": "Page truncated",
+    "loading": "Loading…",
+    "load_failed": "Load failed",
+    "ready": "Ready",
     "redis": {
       "server_version": "Redis server version",
       "version": "Version",

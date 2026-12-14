@@ -2,6 +2,8 @@
 pub struct DataPage {
     pub columns: Vec<Column>,
     pub rows: Vec<Row>,
+    /// 本页起始偏移。表浏览倒推分页（[`Pagination::from_end`]）时，
+    /// 它是「距末尾的行数」，行已翻回正常展示顺序。
     pub offset: u64,
     pub limit: u64,
     /// 本页之后是否还有行（正常的「还有下一页」）。

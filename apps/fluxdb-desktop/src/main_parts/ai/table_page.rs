@@ -777,6 +777,8 @@ impl NavicatMain {
             );
             return;
         }
+        // AI 查询会改写筛选条件，旧总数不再对应当前结果。
+        self.invalidate_data_total_rows(tab_id);
         let generation = match self.controller.dispatch(AppCommand::BeginAiTableQuery {
             tab_id,
             limit: query.limit,

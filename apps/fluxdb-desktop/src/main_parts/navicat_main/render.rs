@@ -116,6 +116,30 @@ impl Render for NavicatMain {
         let compact = width < px(760.);
         let app_state = self.controller.state();
         let state = render_state_snapshot(app_state);
+        // 状态栏要按当前实际展示的输出页签报行数，摘要/计划页不报结果行数。
+        let statusbar_query_output = state.active_tab().and_then(|tab| {
+            let TabKind::QueryEditor(editor) = &tab.kind else {
+                return None;
+            };
+            let key = QueryPaneKey::new(tab.id, editor.active_pane);
+            Some(selected_query_output_tab(
+                editor.active(),
+                self.query_output_tabs.get(&key).copied(),
+                self.query_editor_database_kind(tab.id),
+            ))
+        });
+        let statusbar_data_total_rows = state.active_tab().and_then(|tab| {
+            matches!(&tab.kind, TabKind::DataEditor(_))
+                .then(|| self.data_total_rows.get(&tab.id).copied())
+                .flatten()
+        });
+        // 整表估算不认筛选：有筛选时不展示，避免把整表量当筛选结果量。
+        let statusbar_data_estimated_rows = state.active_tab().and_then(|tab| match &tab.kind {
+            TabKind::DataEditor(editor) if !self.data_filter_is_active(tab.id) => {
+                data_rows_estimate(&state, &editor.object)
+            }
+            _ => None,
+        });
         let colors = ui_colors_from_theme(self.theme_mode, cx);
         // 任务中心关闭时不构建快照，避免每帧复制各任务日志。
         let task_center_rows = if self.task_center.open {
@@ -466,6 +490,9 @@ impl Render for NavicatMain {
                     &self.data_export_tasks,
                     &self.backup_tasks,
                     &self.task_center,
+                    statusbar_query_output,
+                    statusbar_data_total_rows,
+                    statusbar_data_estimated_rows,
                     colors,
                     cx,
                 ))

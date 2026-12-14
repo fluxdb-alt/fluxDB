@@ -562,6 +562,20 @@ impl Connector for PostgresConnector {
         pg_load_data_expression(config, path, offset, limit, sort, expression)
     }
 
+    fn count_data_expression(
+        &self,
+        path: &ObjectPath,
+        expression: &fluxdb_core::FilterExpression,
+    ) -> fluxdb_core::Result<u64> {
+        let Some(config) = self.config.as_ref() else {
+            return Err(Error::new(
+                ErrorKind::Connection,
+                "PostgreSQL 行数统计需要连接配置上下文",
+            ));
+        };
+        pg_count_data_expression(config, path, expression)
+    }
+
     fn preview_data_export(
         &self,
         path: &ObjectPath,

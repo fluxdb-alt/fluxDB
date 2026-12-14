@@ -1321,6 +1321,10 @@ struct NavicatMain {
     _data_filter_apply_tasks: BTreeMap<u64, Task<()>>,
     /// 每个表页当前筛选加载对应的 generation；旧任务回调不得清理新任务状态。
     _data_filter_apply_generations: BTreeMap<u64, u64>,
+    /// 用户主动统计的总行数（按当前筛选条件）；筛选变化即失效。
+    data_total_rows: BTreeMap<TabId, u64>,
+    _data_total_count_tasks: BTreeMap<TabId, Task<()>>,
+    _data_total_count_generations: BTreeMap<TabId, u64>,
     app_message: Option<AppMessage>,
     _app_message_task: Option<Task<()>>,
     table_hover_color: Option<Hsla>,

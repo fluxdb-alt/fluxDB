@@ -11,6 +11,7 @@ include!("navicat_main/mongo_inputs.rs");
 include!("mongo_document_edit.rs");
 include!("mongo_import.rs");
 include!("navicat_main/data_sorting.rs");
+include!("navicat_main/data_count.rs");
 include!("navicat_main/local_filter.rs");
 include!("navicat_main/field_visibility_search.rs");
 include!("navicat_main/cell_editing.rs");

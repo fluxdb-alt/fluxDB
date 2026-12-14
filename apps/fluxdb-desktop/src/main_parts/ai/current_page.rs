@@ -209,6 +209,7 @@ impl NavicatMain {
                     })),
                     "has_pending_changes":data.changes.is_some(),
                     "loaded_rows":data.page.as_ref().map(|p|p.rows.len()),"offset":data.page.as_ref().map(|p|p.offset),
+                    "from_end":data.pagination.from_end,
                     "has_more":data.page.as_ref().map(|p|p.has_more),
                     "table_structure_tab":data.table_info.open.then(||format!("{:?}",data.table_info.active_tab)),
                 });

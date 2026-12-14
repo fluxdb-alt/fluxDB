@@ -222,6 +222,9 @@ fn statusbar(
     data_export_tasks: &[TableDataExportTaskState],
     backup_tasks: &[BackupTaskState],
     task_center: &TaskCenterState,
+    query_output_tab: Option<QueryOutputTab>,
+    data_total_rows: Option<u64>,
+    data_estimated_rows: Option<u64>,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> impl IntoElement {
@@ -244,7 +247,13 @@ fn statusbar(
                 .flex()
                 .justify_center()
                 .items_center()
-                .child(statusbar_center(state, colors)),
+                .child(statusbar_center(
+                    state,
+                    query_output_tab,
+                    data_total_rows,
+                    data_estimated_rows,
+                    colors,
+                )),
         )
         // 统一任务中心入口：运行中任务计数，点击打开任务列表与详情抽屉。
         .child(task_center_statusbar_area(
@@ -257,23 +266,155 @@ fn statusbar(
         ))
 }
 
-fn statusbar_summary(state: &AppState) -> String {
-    let summary = tr("app.statusbar.objects").replace("%{count}", &visible_objects(state).len().to_string());
+fn statusbar_summary(
+    state: &AppState,
+    query_output_tab: Option<QueryOutputTab>,
+    data_total_rows: Option<u64>,
+    data_estimated_rows: Option<u64>,
+) -> String {
+    match (
+        statusbar_context(state),
+        statusbar_detail(state, query_output_tab, data_total_rows, data_estimated_rows),
+    ) {
+        (Some(context), Some(detail)) => format!("{context} · {detail}"),
+        (Some(context), None) => context,
+        (None, Some(detail)) => detail,
+        (None, None) => tr("app.statusbar.ready").to_string(),
+    }
+}
 
-    statusbar_context(state)
-        .map(|context| format!("{context} · {summary}"))
-        .unwrap_or(summary)
+/// 页签专属概要：数据表报本页行数，对象列表报当前列表的对象数。
+///
+/// 不能像旧实现那样一律显示全连接树的对象总数：那与当前页签无关，
+/// 数据表页签下还会把用户想看的行数挤掉。
+fn statusbar_detail(
+    state: &AppState,
+    query_output_tab: Option<QueryOutputTab>,
+    data_total_rows: Option<u64>,
+    data_estimated_rows: Option<u64>,
+) -> Option<String> {
+    let tab = state.active_tab()?;
+    match &tab.kind {
+        TabKind::DataEditor(editor) => Some(data_editor_statusbar_detail(
+            editor,
+            data_total_rows,
+            data_estimated_rows,
+        )),
+        TabKind::ObjectList(list) => Some(
+            tr("app.statusbar.objects").replace("%{count}", &list.objects.len().to_string()),
+        ),
+        TabKind::QueryEditor(editor) => {
+            // 摘要/计划页没有结果行数；只在结果页报当前结果页的行数。
+            let QueryOutputTab::Result(result_index) = query_output_tab? else {
+                return None;
+            };
+            let pane = editor.active();
+            let page_index = query_result_page_index(pane, result_index)?;
+            let page = pane.results.get(page_index)?;
+            Some(data_page_statusbar_detail(page, false))
+        }
+        _ => None,
+    }
+}
+
+fn data_editor_statusbar_detail(
+    editor: &DataEditorState,
+    total_rows: Option<u64>,
+    estimated_rows: Option<u64>,
+) -> String {
+    if editor.loading {
+        return tr("app.statusbar.loading").to_string();
+    }
+    if editor.error.is_some() {
+        return tr("app.statusbar.load_failed").to_string();
+    }
+    let Some(page) = editor.page.as_ref() else {
+        // 首次加载开始前没有页数据，按空页处理，避免显示上一条页签的残留。
+        return tr("app.statusbar.rows").replace("%{count}", "0");
+    };
+    let rows = data_page_status_rows(page, editor.pagination.from_end);
+    // 数据表只报总数：优先精确统计值/正序末页总数，其次整表估算，最后退回本页行数。
+    let page_total = match rows {
+        PageStatusRows::Total(total) => Some(total),
+        _ => None,
+    };
+    let mut detail = if let Some(total) = total_rows.or(page_total) {
+        tr("app.statusbar.total_rows").replace("%{count}", &total.to_string())
+    } else if let Some(estimate) = estimated_rows {
+        tr("app.statusbar.estimated_rows").replace("%{count}", &estimate.to_string())
+    } else {
+        tr("app.statusbar.rows").replace("%{count}", &page.rows.len().to_string())
+    };
+    if page.incomplete.is_some() {
+        detail = format!("{detail} · {}", tr("app.statusbar.incomplete"));
+    }
+    detail
+}
+
+/// 本页行数概要。正序且已到结果末尾时总数才可信；倒推页不知道绝对位置，
+/// 只报本页行数，不虚构总行数或行号区间。
+fn data_page_statusbar_detail(page: &DataPage, from_end: bool) -> String {
+    let detail = match data_page_status_rows(page, from_end) {
+        PageStatusRows::Total(total) => {
+            tr("app.statusbar.total_rows").replace("%{count}", &total.to_string())
+        }
+        PageStatusRows::Range(start, end) => tr("app.statusbar.rows_range")
+            .replace("%{start}", &start.to_string())
+            .replace("%{end}", &end.to_string()),
+        PageStatusRows::Count(count) => {
+            tr("app.statusbar.rows").replace("%{count}", &count.to_string())
+        }
+    };
+    if page.incomplete.is_some() {
+        format!("{detail} · {}", tr("app.statusbar.incomplete"))
+    } else {
+        detail
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PageStatusRows {
+    /// 已到正序结果末尾，总行数可信。
+    Total(u64),
+    /// 正序中间页的绝对行号区间（含首尾）。
+    Range(u64, u64),
+    /// 倒推页或空页：只知道本页行数。
+    Count(usize),
+}
+
+fn data_page_status_rows(page: &DataPage, from_end: bool) -> PageStatusRows {
+    let row_count = page.rows.len();
+    if from_end || page.incomplete.is_some() || row_count == 0 {
+        return PageStatusRows::Count(row_count);
+    }
+    let end = page.offset.saturating_add(row_count as u64);
+    if page.has_more {
+        PageStatusRows::Range(page.offset.saturating_add(1), end)
+    } else {
+        PageStatusRows::Total(end)
+    }
 }
 
 /// 底栏中部概要整体：上下文 + 对象/连接数文本，右侧并列 Redis 连接概览指标
 /// （版本 / 内存 / CPU），指标带悬停说明 tooltip。
-fn statusbar_center(state: &AppState, colors: UiColors) -> impl IntoElement {
+fn statusbar_center(
+    state: &AppState,
+    query_output_tab: Option<QueryOutputTab>,
+    data_total_rows: Option<u64>,
+    data_estimated_rows: Option<u64>,
+    colors: UiColors,
+) -> impl IntoElement {
     let mut group = div()
         .flex()
         .items_center()
         .gap_3()
         .text_size(ui_text_size(14.))
-        .child(statusbar_summary(state));
+        .child(statusbar_summary(
+            state,
+            query_output_tab,
+            data_total_rows,
+            data_estimated_rows,
+        ));
     if let Some(metrics) = statusbar_metrics_element(state, colors) {
         group = group.child(metrics);
     }
@@ -533,6 +674,41 @@ fn connection_statusbar_context(
         parts.push(object);
     }
     Some(parts.join(" / "))
+}
+
+#[cfg(test)]
+mod statusbar_rows_tests {
+    use super::*;
+
+    fn page(offset: u64, rows: usize, has_more: bool) -> DataPage {
+        DataPage {
+            columns: Vec::new(),
+            rows: (0..rows).map(|_| Row { values: Vec::new() }).collect(),
+            offset,
+            limit: 200,
+            has_more,
+            incomplete: None,
+        }
+    }
+
+    /// 正序中间页报绝对行号区间，末页才把累计值当总行数。
+    #[test]
+    fn forward_page_reports_range_then_total_at_end() {
+        assert_eq!(data_page_status_rows(&page(200, 50, true), false), PageStatusRows::Range(201, 250));
+        assert_eq!(data_page_status_rows(&page(200, 50, false), false), PageStatusRows::Total(250));
+    }
+
+    /// 倒推页不知道绝对位置，只能报本页行数；截断页同理。
+    #[test]
+    fn reverse_and_truncated_pages_report_count_only() {
+        assert_eq!(data_page_status_rows(&page(0, 50, true), true), PageStatusRows::Count(50));
+
+        let mut truncated = page(200, 50, true);
+        truncated.incomplete = Some(fluxdb_core::PageIncomplete {
+            reason: "memory budget".into(),
+        });
+        assert_eq!(data_page_status_rows(&truncated, false), PageStatusRows::Count(50));
+    }
 }
 
 #[cfg(test)]

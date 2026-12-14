@@ -693,7 +693,11 @@ fn push_query_summary(
 /// 收敛为 1，适用于数据表分页但不适用于 SQL 查询结果。
 fn query_execution_pagination(offset: u64, limit: u64) -> Pagination {
     if limit == 0 {
-        Pagination { offset, limit }
+        Pagination {
+            offset,
+            limit,
+            from_end: false,
+        }
     } else {
         Pagination::new(offset, limit)
     }

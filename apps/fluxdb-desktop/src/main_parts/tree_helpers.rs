@@ -1552,14 +1552,6 @@ fn schema_tree_key(connection_id: ConnectionId, database: &str, schema: &str) ->
     format!("{}:{database}:{schema}", connection_id.0)
 }
 
-fn visible_objects(state: &AppState) -> Vec<&ObjectSummary> {
-    state
-        .connections
-        .iter()
-        .flat_map(|connection| connection.objects.iter())
-        .collect()
-}
-
 fn database_kind_count(state: &AppState) -> usize {
     let mut kinds = Vec::new();
     for connection in &state.connections {
