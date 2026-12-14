@@ -126,6 +126,18 @@ impl Connector for OracleConnector {
         )
     }
 
+    fn count_data_expression(
+        &self,
+        path: &ObjectPath,
+        expression: &fluxdb_core::FilterExpression,
+    ) -> fluxdb_core::Result<u64> {
+        oracle_count_data_expression(
+            self.config("Oracle 行数统计需要连接配置上下文")?,
+            path,
+            expression,
+        )
+    }
+
     fn load_cell_binary(
         &self,
         path: &ObjectPath,

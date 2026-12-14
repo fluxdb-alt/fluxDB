@@ -586,11 +586,16 @@ impl AppController {
                 tab_id,
                 offset,
                 limit,
+                from_end,
             } => {
                 if let Some(tab) = self.find_tab_mut(tab_id)
                     && let TabKind::DataEditor(editor) = &mut tab.kind
                 {
-                    editor.pagination = Pagination::new(offset, limit);
+                    editor.pagination = if from_end {
+                        Pagination::from_end(offset, limit)
+                    } else {
+                        Pagination::new(offset, limit)
+                    };
                     AppEvent::TabActivated(tab_id)
                 } else {
                     self.fail(Error::new(ErrorKind::Internal, "数据编辑器标签页不存在"))

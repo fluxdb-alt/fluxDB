@@ -861,6 +861,7 @@ fn data_editor_content(
         sort_text.as_str(),
         page.offset,
         page.limit,
+        editor.pagination.from_end,
         db_kind,
     );
     let all_field_names = page
@@ -1111,9 +1112,12 @@ fn data_editor_content(
         data_editor_footer(
             tab_id,
             page,
+            editor.pagination.from_end,
             sql,
             data_sql_footer_selection,
             data_page_input,
+            this.data_total_rows.get(&tab_id).copied(),
+            this._data_total_count_tasks.contains_key(&tab_id),
             change_count,
             change_sql_preview_open,
             selected_source_row,
@@ -3518,18 +3522,8 @@ fn query_output_panel(
     }
 
     let database_kind = this.query_editor_database_kind(tab_id);
-    let selected = this
-        .query_output_tabs
-        .get(&key)
-        .copied()
-        .filter(|tab| query_output_tab_exists(*tab, pane, database_kind))
-        .unwrap_or_else(|| {
-            if query_result_entry_count(pane) > 0 {
-                QueryOutputTab::Result(0)
-            } else {
-                QueryOutputTab::Summary
-            }
-        });
+    let selected =
+        selected_query_output_tab(pane, this.query_output_tabs.get(&key).copied(), database_kind);
     let size = match placement {
         ResultsPlacement::Bottom => query_output_height(key, this, window),
         ResultsPlacement::Right => query_output_width(key, this, window),
@@ -3786,6 +3780,23 @@ fn collapsed_query_output_button(
         ResultsPlacement::Bottom => container.h(px(0.)).child(button),
         ResultsPlacement::Right => container.w(px(0.)).h_full().child(button),
     }
+}
+
+/// 当前实际展示的输出页签：记住的页签失效时回退到第一个结果或摘要页。
+fn selected_query_output_tab(
+    pane: &QueryPaneState,
+    stored: Option<QueryOutputTab>,
+    database_kind: DatabaseKind,
+) -> QueryOutputTab {
+    stored
+        .filter(|tab| query_output_tab_exists(*tab, pane, database_kind))
+        .unwrap_or_else(|| {
+            if query_result_entry_count(pane) > 0 {
+                QueryOutputTab::Result(0)
+            } else {
+                QueryOutputTab::Summary
+            }
+        })
 }
 
 fn query_output_tab_exists(
@@ -4673,7 +4684,7 @@ fn query_result_page_footer(
                         let sql = sql.clone();
                         move |this, _, window, cx| {
                             if can_previous {
-                                this.sync_data_page_input_value(0, page_size, window, cx);
+                                this.sync_data_page_input_value(0, page_size, false, window, cx);
                                 this.start_query_result_page_refresh(
                                     QueryResultRefreshRequest {
                                         tab_id: key.tab_id,
@@ -4708,6 +4719,7 @@ fn query_result_page_footer(
                                 this.sync_data_page_input_value(
                                     previous_offset,
                                     page_size,
+                                    false,
                                     window,
                                     cx,
                                 );
@@ -4730,7 +4742,11 @@ fn query_result_page_footer(
                 ),
         )
         .child(data_editor_page_input(
-            page_no, page_input, colors, window, cx,
+            Some(page_no),
+            page_input,
+            colors,
+            window,
+            cx,
         ))
         .child(
             query_result_page_button(
@@ -4745,7 +4761,7 @@ fn query_result_page_footer(
                         let sql = sql.clone();
                         move |this, _, window, cx| {
                             if can_next {
-                                this.sync_data_page_input_value(next_offset, page_size, window, cx);
+                                this.sync_data_page_input_value(next_offset, page_size, false, window, cx);
                                 this.start_query_result_page_refresh(
                                     QueryResultRefreshRequest {
                                         tab_id: key.tab_id,

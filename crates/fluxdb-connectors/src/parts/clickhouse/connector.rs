@@ -86,6 +86,14 @@ impl Connector for ClickHouseConnector {
         )
     }
 
+    fn count_data_expression(
+        &self,
+        path: &ObjectPath,
+        expression: &fluxdb_core::FilterExpression,
+    ) -> fluxdb_core::Result<u64> {
+        clickhouse_count_data_expression(self.config()?, path, expression)
+    }
+
     fn table_ddl(&self, path: &ObjectPath) -> fluxdb_core::Result<String> {
         clickhouse_table_ddl(self.config()?, path)
     }

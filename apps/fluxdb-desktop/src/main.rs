@@ -64,7 +64,7 @@ use fluxdb_core::{
     SortDirection, SortSpec, SqlDialect as _, SqlServerPrincipalKind, TableShortcutGroup,
     TableShortcutTarget, Theme as AppTheme, TriggerInfo, UserResourceLimits, WorkbenchHistoryItem,
     WorkbenchHistoryScope, WorkbenchHistoryStore, data_table_page_size_max,
-    database_user_admin_provider, database_user_admin_supported_for_version,
+    database_user_admin_provider, database_user_admin_supported_for_version, reversed_sort_specs,
     role_memberships_from_grants, sql_dialect, sqlite_attached_database_path,
     supports_database_user_admin,
 };

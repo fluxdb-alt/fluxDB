@@ -1,7 +1,15 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Pagination {
+    /// 从起始端计算的偏移；`from_end` 为真时改从末尾端计算。
     pub offset: u64,
     pub limit: u64,
+    /// 是否从末尾倒推分页（末页/末页往前翻）。
+    ///
+    /// 只影响表浏览：执行时把排序方向整体翻转并追加主键 DESC，取回的行再翻回
+    /// 展示顺序。这样无需先 `COUNT(*)` 就能定位末页，且各连接器复用现有
+    /// `load_data`。旧持久化数据没有该字段，按从起始端分页处理。
+    #[serde(default)]
+    pub from_end: bool,
 }
 
 impl Pagination {
@@ -14,6 +22,15 @@ impl Pagination {
         Self {
             offset,
             limit: limit.clamp(1, Self::MAX_LIMIT),
+            from_end: false,
+        }
+    }
+
+    pub fn from_end(offset: u64, limit: u64) -> Self {
+        Self {
+            offset,
+            limit: limit.clamp(1, Self::MAX_LIMIT),
+            from_end: true,
         }
     }
 }
@@ -23,6 +40,7 @@ impl Default for Pagination {
         Self {
             offset: 0,
             limit: Self::DEFAULT_LIMIT,
+            from_end: false,
         }
     }
 }
@@ -547,6 +565,33 @@ pub struct SortSpec {
     pub direction: SortDirection,
 }
 
+/// 把「从起始端」的排序翻转成「从末尾端」的等价排序。
+///
+/// 连接器会给用户排序补主键 ASC 作为稳定 tie breaker；倒推时必须显式把所有
+/// 主键列以 DESC 追加进去，否则连接器仍补 ASC，整体顺序就不是原顺序的严格倒序，
+/// 末页与相邻页会错位。用户已排序的主键列只翻转方向，不重复追加。
+pub fn reversed_sort_specs(sort: &[SortSpec], columns: &[crate::Column]) -> Vec<SortSpec> {
+    let mut reversed: Vec<SortSpec> = sort
+        .iter()
+        .map(|spec| SortSpec {
+            field: spec.field.clone(),
+            direction: match spec.direction {
+                SortDirection::Asc => SortDirection::Desc,
+                SortDirection::Desc => SortDirection::Asc,
+            },
+        })
+        .collect();
+    for column in columns.iter().filter(|column| column.primary_key) {
+        if !reversed.iter().any(|spec| spec.field == column.name) {
+            reversed.push(SortSpec {
+                field: column.name.clone(),
+                direction: SortDirection::Desc,
+            });
+        }
+    }
+    reversed
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterSpec {
     pub field: String,
@@ -579,6 +624,60 @@ pub enum FilterOp {
     IsNotEmpty,
     Exists,
     NotExists,
+}
+
+#[cfg(test)]
+mod reversed_sort_tests {
+    use super::*;
+
+    fn column(name: &str, primary_key: bool) -> crate::Column {
+        crate::Column {
+            name: name.to_string(),
+            type_name: None,
+            nullable: false,
+            primary_key,
+            comment: None,
+        }
+    }
+
+    fn spec(field: &str, direction: SortDirection) -> SortSpec {
+        SortSpec {
+            field: field.to_string(),
+            direction,
+        }
+    }
+
+    #[test]
+    fn flips_user_sort_and_appends_primary_key_desc() {
+        let columns = [column("id", true), column("name", false)];
+        let reversed = reversed_sort_specs(&[spec("name", SortDirection::Asc)], &columns);
+        assert_eq!(
+            reversed,
+            vec![
+                spec("name", SortDirection::Desc),
+                spec("id", SortDirection::Desc),
+            ]
+        );
+    }
+
+    #[test]
+    fn primary_key_already_sorted_is_only_flipped() {
+        let columns = [column("id", true), column("name", false)];
+        let reversed = reversed_sort_specs(
+            &[
+                spec("id", SortDirection::Asc),
+                spec("name", SortDirection::Asc),
+            ],
+            &columns,
+        );
+        assert_eq!(
+            reversed,
+            vec![
+                spec("id", SortDirection::Desc),
+                spec("name", SortDirection::Desc),
+            ]
+        );
+    }
 }
 
 #[cfg(test)]

@@ -35,7 +35,12 @@ fn cell_detail_panel(
     let is_large = matches!(value, CellValue::LargeValue(_));
     let is_json = matches!(value, CellValue::Json(_)) || looks_like_json(&value_text);
     let is_binary = matches!(value, CellValue::Bytes(_) | CellValue::BinarySummary(_));
-    let row_number = page.offset + active_cell.row as u64 + 1;
+    // 倒推分页时 `page.offset` 是距末尾的行数，无法换算成从起始端的行号。
+    let row_number = if editor.pagination.from_end {
+        "—".to_string()
+    } else {
+        (page.offset + active_cell.row as u64 + 1).to_string()
+    };
     let type_name = column
         .type_name
         .clone()
@@ -114,7 +119,7 @@ fn cell_detail_panel(
                 ))
                 .child(cell_detail_meta_item(
                     tr("app.content.row_number"),
-                    row_number.to_string(),
+                    row_number.clone(),
                     colors,
                 ))
                 .child(cell_detail_meta_item_colored(

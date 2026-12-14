@@ -469,6 +469,28 @@ fn oracle_push_filter(
     })
 }
 
+/// 统计当前筛选条件下的总行数；只走计数查询，不读取数据行。
+fn oracle_count_data_expression(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    expression: &fluxdb_core::FilterExpression,
+) -> fluxdb_core::Result<u64> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(ErrorKind::Unsupported, "仅表和视图支持统计行数"));
+    }
+    let schema = oracle_request_schema(config, path)?;
+    let connection = oracle_connect(config)?;
+    let columns = oracle_load_columns(&connection, &schema, &path.name)?;
+    let table = oracle_qualified_table(&schema, &path.name);
+    let (where_sql, binds) = oracle_expression_where(expression, &columns)?;
+    let count_sql = format!("SELECT COUNT(*) FROM {table}{where_sql}");
+    let rows = oracle_query(&connection, &count_sql, &binds)?;
+    Ok(rows
+        .first()
+        .and_then(|row| oracle_meta_u64(row, 0))
+        .unwrap_or(0))
+}
+
 /// 导出预览：与真实导出口径一致（显式字段、过滤、排序），只是把绑定渲染成字面量。
 ///
 /// 这是「数据导出 / 逻辑导出」，不是一致性快照：预览 SQL 由客户端拼装，仅供确认范围。

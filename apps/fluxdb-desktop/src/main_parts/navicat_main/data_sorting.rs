@@ -82,6 +82,7 @@ impl NavicatMain {
                         .iter()
                         .any(|tab| tab.id == tab_id);
                     if tab_still_exists {
+                        let loaded = result.is_ok();
                         let event = this
                             .controller
                             .dispatch(AppCommand::FinishDataPageLoad {
@@ -90,6 +91,9 @@ impl NavicatMain {
                                 result,
                             });
                         this.apply_app_event(&event, cx);
+                        if loaded {
+                            this.maybe_auto_count_data_rows(tab_id, cx);
+                        }
                     }
                     cx.notify();
                 });

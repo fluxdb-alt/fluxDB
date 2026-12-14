@@ -450,6 +450,16 @@ pub trait Connector {
     ) -> Result<DataExportPreview> {
         Err(Error::new(ErrorKind::Unsupported, "暂不支持导出预览"))
     }
+
+    /// 统计满足统一筛选表达式的总行数；不读取数据行。
+    ///
+    /// 默认不支持：调用方必须能区分「未实现」与「0 行」，不能静默按全表计数。
+    fn count_data_expression(&self, _: &ObjectPath, _: &FilterExpression) -> Result<u64> {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "该连接暂不支持统计总行数",
+        ))
+    }
     /// 一致快照分页导出：逐批回调 `on_page`（返回 false 提前停止），每批前检测 `on_cancel`。
     ///
     /// 默认实现经 `load_data` 逐页（各页独立会话，非跨页一致快照）；PostgreSQL 覆写为单

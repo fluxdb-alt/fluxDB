@@ -62,12 +62,27 @@ impl AppController {
             return AppEvent::DataPageLoadDiscarded { tab_id, generation };
         }
         let request = self.find_tab(tab_id).and_then(|tab| match &tab.kind {
-            TabKind::DataEditor(editor) => Some((editor.object.clone(), editor.pagination)),
+            TabKind::DataEditor(editor) => Some((
+                editor.object.clone(),
+                editor.pagination,
+                editor
+                    .page
+                    .as_ref()
+                    .map(|page| page.columns.clone())
+                    .unwrap_or_default(),
+            )),
             _ => None,
         });
 
-        let Some((object, pagination)) = request else {
+        let Some((object, pagination, columns)) = request else {
             return self.fail(Error::new(ErrorKind::Internal, "数据编辑器标签页不存在"));
+        };
+        // 末页/末页往前翻：按「原排序的严格倒序」从末尾取一页，再把行翻回展示顺序。
+        // 不需要先 COUNT(*)，也不改连接器接口。
+        let (sort, from_end) = if pagination.from_end {
+            (reversed_sort_specs(&sort, &columns), true)
+        } else {
+            (sort, false)
         };
 
         if let Some(tab) = self.find_tab_mut(tab_id)
@@ -93,7 +108,10 @@ impl AppController {
             store.release_owner(&fluxdb_core::table_content_owner(&object));
         }
         match self.load_data_page(&object, pagination, &sort, &filters, expression.as_ref()) {
-            Ok(page) => {
+            Ok(mut page) => {
+                if from_end {
+                    page.rows.reverse();
+                }
                 if let Some(tab) = self.find_tab_mut(tab_id)
                     && let TabKind::DataEditor(editor) = &mut tab.kind
                 {

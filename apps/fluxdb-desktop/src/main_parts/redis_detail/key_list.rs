@@ -266,7 +266,7 @@ impl NavicatMain {
             self.redis_key_list_loaded(tab_id),
         );
         self.set_redis_key_list_loaded(tab_id, next);
-        self.request_data_editor_pagination(tab_id, 0, next, cx);
+        self.request_data_editor_pagination(tab_id, 0, next, false, cx);
         cx.notify();
     }
 
@@ -282,7 +282,7 @@ impl NavicatMain {
             REDIS_KEY_FLAT_LAZY_STEP
         };
         self.set_redis_key_list_loaded(tab_id, limit);
-        self.request_data_editor_pagination(tab_id, 0, limit, cx);
+        self.request_data_editor_pagination(tab_id, 0, limit, false, cx);
     }
 
     fn redis_key_list_expanded(&self, tab_id: TabId) -> BTreeSet<String> {

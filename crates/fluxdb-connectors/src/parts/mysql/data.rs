@@ -55,6 +55,56 @@ fn mysql_load_data_expression(
     )
 }
 
+/// 统计当前筛选条件下的总行数；只走计数查询，不读取数据行。
+fn mysql_count_data_expression(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    expression: &fluxdb_core::FilterExpression,
+) -> fluxdb_core::Result<u64> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(ErrorKind::Unsupported, "仅表和视图支持统计行数"));
+    }
+
+    let database = path
+        .database
+        .as_deref()
+        .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+    let plan = mysql_connection_plan(config)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Error::new(ErrorKind::Internal, error.to_string()))?;
+
+    runtime.block_on(async {
+        let mut connection = plan.connect().await?;
+        let columns = mysql_columns_cached(config, &mut connection, database, &path.name).await?;
+        let table_name = format!(
+            "{}.{}",
+            fluxdb_core::MySqlDialect.quote_identifier(database),
+            fluxdb_core::MySqlDialect.quote_identifier(&path.name)
+        );
+        let mut builder =
+            QueryBuilder::<MySql>::new(format!("SELECT COUNT(*) AS row_count FROM {table_name}"));
+        if let Some(tree) = crate::filter_dialects::compile_filter_tree(
+            DatabaseKind::MySql,
+            expression,
+            &columns,
+        )
+        .map_err(|error| Error::new(ErrorKind::Query, error.to_string()))?
+        {
+            push_expression_where_clause(&mut builder, &tree, push_mysql_filter_bind);
+        }
+        let row = builder
+            .build()
+            .fetch_one(&mut connection)
+            .await
+            .map_err(mysql_error)?;
+        connection.close().await.map_err(mysql_error)?;
+        let count = row.try_get::<i64, _>("row_count").map_err(mysql_error)?;
+        Ok(count.max(0) as u64)
+    })
+}
+
 fn mysql_load_data_with_expression(
     config: &ConnectionConfig,
     path: &ObjectPath,

@@ -227,6 +227,7 @@ pub enum AppCommand {
         tab_id: TabId,
         offset: u64,
         limit: u64,
+        from_end: bool,
     },
     LoadDataPageWithSort {
         tab_id: TabId,

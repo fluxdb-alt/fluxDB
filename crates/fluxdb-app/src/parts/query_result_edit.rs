@@ -13,7 +13,11 @@ fn query_result_editor(
         object,
         page: Some(page.clone()),
         original_page: Some(page),
-        pagination: Pagination { offset: 0, limit },
+        pagination: Pagination {
+            offset: 0,
+            limit,
+            from_end: false,
+        },
         load_generation: 0,
         changes: None,
         editing_cell: None,

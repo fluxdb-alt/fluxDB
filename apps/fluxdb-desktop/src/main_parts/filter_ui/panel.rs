@@ -352,6 +352,7 @@ fn data_editor_sql_preview(
     sort_text: &str,
     offset: u64,
     limit: u64,
+    from_end: bool,
     db_kind: DatabaseKind,
 ) -> String {
     let sqlserver = db_kind == DatabaseKind::SqlServer;
@@ -363,12 +364,32 @@ fn data_editor_sql_preview(
             if !where_clause.is_empty() {
                 clauses.push(format!("WHERE {where_clause}"));
             }
-            let order_by = sort_rules
+            let sort_specs = sort_rules
                 .iter()
                 .filter(|rule| rule.enabled)
-                .map(|rule| {
-                    let direction = if rule.ascending { "ASC" } else { "DESC" };
-                    format!("{} {direction}", sql_quote_ident(&rule.field, db_kind))
+                .map(|rule| SortSpec {
+                    field: rule.field.clone(),
+                    direction: if rule.ascending {
+                        SortDirection::Asc
+                    } else {
+                        SortDirection::Desc
+                    },
+                })
+                .collect::<Vec<_>>();
+            // 倒推分页执行的是整体翻转后的排序，预览也要给出真实会执行的 SQL。
+            let sort_specs = if from_end {
+                reversed_sort_specs(&sort_specs, columns)
+            } else {
+                sort_specs
+            };
+            let order_by = sort_specs
+                .iter()
+                .map(|spec| {
+                    let direction = match spec.direction {
+                        SortDirection::Asc => "ASC",
+                        SortDirection::Desc => "DESC",
+                    };
+                    format!("{} {direction}", sql_quote_ident(&spec.field, db_kind))
                 })
                 .collect::<Vec<_>>();
             if !order_by.is_empty() {

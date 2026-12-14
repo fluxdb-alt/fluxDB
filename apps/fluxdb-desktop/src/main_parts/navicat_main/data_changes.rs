@@ -274,29 +274,39 @@ impl NavicatMain {
         tab_id: TabId,
         offset: u64,
         limit: u64,
+        from_end: bool,
         cx: &mut Context<Self>,
     ) {
         let action = PendingDirtyDataAction::SetPagination {
             tab_id,
             offset,
             limit,
+            from_end,
         };
         if self.request_dirty_data_action(action, cx) {
             return;
         }
-        self.perform_data_editor_pagination(tab_id, offset, limit, cx);
+        self.perform_data_editor_pagination(tab_id, offset, limit, from_end, cx);
     }
 
     fn sync_data_page_input_value(
         &mut self,
         offset: u64,
         limit: u64,
+        from_end: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page_no = data_page_number(offset, limit);
         self.data_page_input.update(cx, |input, cx| {
-            input.set_value(page_no.to_string(), window, cx);
+            if from_end {
+                // 倒推分页不知道总页数，页码框只保留「末页」占位；用户输入页码即回到从起始端分页。
+                input.set_value("", window, cx);
+                input.set_placeholder(tr("app.pagination.last_short"), window, cx);
+            } else {
+                let page_no = data_page_number(offset, limit);
+                input.set_value(page_no.to_string(), window, cx);
+                input.set_placeholder("", window, cx);
+            }
         });
     }
 
@@ -305,17 +315,19 @@ impl NavicatMain {
         tab_id: TabId,
         offset: u64,
         limit: u64,
+        from_end: bool,
         cx: &mut Context<Self>,
     ) {
         let _ = self.controller.dispatch(AppCommand::SetDataPagePagination {
             tab_id,
             offset,
             limit,
+            from_end,
         });
         self.request_data_editor_refresh(tab_id, cx);
     }
 
-    fn active_data_editor_page_context(&self) -> Option<(TabId, u64, u64)> {
+    fn active_data_editor_page_context(&self) -> Option<(TabId, u64, u64, bool)> {
         self.controller.state().active_tab().and_then(|tab| {
             let TabKind::DataEditor(editor) = &tab.kind else {
                 return None;
@@ -326,7 +338,12 @@ impl NavicatMain {
                 .map(|page| (page.offset, page.limit))
                 .unwrap_or((editor.pagination.offset, editor.pagination.limit));
             let limit = data_page_limit(limit);
-            Some((tab.id, data_page_number(offset, limit), limit))
+            Some((
+                tab.id,
+                data_page_number(offset, limit),
+                limit,
+                editor.pagination.from_end,
+            ))
         })
     }
 
@@ -341,16 +358,18 @@ impl NavicatMain {
                 tab_id: TabId,
                 current_page: u64,
                 limit: u64,
+                from_end: bool,
             },
             QueryResult(QueryResultRefreshRequest),
         }
 
         let target = self
             .active_data_editor_page_context()
-            .map(|(tab_id, current_page, limit)| PageInputTarget::DataEditor {
+            .map(|(tab_id, current_page, limit, from_end)| PageInputTarget::DataEditor {
                 tab_id,
                 current_page,
                 limit,
+                from_end,
             })
             .or_else(|| {
                 let tab_id = self.controller.state().active_tab()?.id;
@@ -375,20 +394,34 @@ impl NavicatMain {
             Ok(page_no) if page_no > 0 => page_no,
             _ => {
                 self.show_message(tr("app.data.error.page_positive").as_ref(), AppMessageKind::Warning, cx);
+                let from_end = matches!(
+                    &target,
+                    PageInputTarget::DataEditor {
+                        from_end: true,
+                        ..
+                    }
+                );
                 self.data_page_input.update(cx, |input, cx| {
-                    input.set_value(current_page.to_string(), window, cx);
+                    if from_end {
+                        input.set_value("", window, cx);
+                        input.set_placeholder(tr("app.pagination.last_short"), window, cx);
+                    } else {
+                        input.set_value(current_page.to_string(), window, cx);
+                        input.set_placeholder("", window, cx);
+                    }
                 });
                 return;
             }
         };
-        let page_no = data_page_supported_number(page_no);
         self.data_page_input.update(cx, |input, cx| {
             input.set_value(page_no.to_string(), window, cx);
+            input.set_placeholder("", window, cx);
         });
-        let offset = data_page_offset_for_supported_page(page_no, limit);
+        // 页码始终是从起始端计的绝对页；输入即退出倒推模式。
+        let offset = data_page_offset_for_page(page_no, limit);
         match target {
             PageInputTarget::DataEditor { tab_id, .. } => {
-                self.request_data_editor_pagination(tab_id, offset, limit, cx);
+                self.request_data_editor_pagination(tab_id, offset, limit, false, cx);
             }
             PageInputTarget::QueryResult(mut request) => {
                 request.offset = offset;
@@ -424,6 +457,7 @@ impl NavicatMain {
     ) {
         match action {
             PendingDirtyDataAction::ApplyFilterSort(tab_id) => {
+                self.invalidate_data_total_rows(tab_id);
                 self.perform_data_filter_and_sort(tab_id, cx);
             }
             PendingDirtyDataAction::HeaderSort {
@@ -455,7 +489,8 @@ impl NavicatMain {
                 tab_id,
                 offset,
                 limit,
-            } => self.perform_data_editor_pagination(tab_id, offset, limit, cx),
+                from_end,
+            } => self.perform_data_editor_pagination(tab_id, offset, limit, from_end, cx),
         }
     }
 
@@ -499,6 +534,7 @@ impl NavicatMain {
             }],
         );
         self.data_cell_context_menu = None;
+        self.invalidate_data_total_rows(menu.tab_id);
         self.perform_data_filter_and_sort(menu.tab_id, cx);
     }
 
@@ -563,6 +599,7 @@ impl NavicatMain {
             rules.retain(|rule| rule.field.as_deref() != Some(menu.column_name.as_str()));
         }
         self.data_cell_context_menu = None;
+        self.invalidate_data_total_rows(menu.tab_id);
         self.perform_data_filter_and_sort(menu.tab_id, cx);
     }
 
