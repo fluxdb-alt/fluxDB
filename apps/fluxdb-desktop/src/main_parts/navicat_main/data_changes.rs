@@ -46,6 +46,17 @@ impl NavicatMain {
             })
     }
 
+    /// 提交改动是否可能改变当前结果的总行数：增删一定影响；
+    /// 更新只在有筛选时可能让行进出结果集，纯排序不受影响。
+    fn data_changes_affect_row_count(&self, tab_id: TabId) -> bool {
+        self.data_change_preview_for_tab(tab_id)
+            .is_some_and(|(_, changes)| {
+                !changes.inserts.is_empty()
+                    || !changes.deletes.is_empty()
+                    || (!changes.updates.is_empty() && self.data_filter_is_active(tab_id))
+            })
+    }
+
     fn request_apply_data_changes(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         if self.data_change_preview_for_tab(tab_id).is_some() {
             self.pending_apply_data_changes = Some(tab_id);
@@ -62,6 +73,7 @@ impl NavicatMain {
             return;
         }
         let query_refresh = self.active_query_result_refresh_request(tab_id);
+        let row_count_may_change = self.data_changes_affect_row_count(tab_id);
         // 写入与提交后的重载都要访问数据库，放在后台线程执行：数据库响应慢时
         // 界面保持可交互，确认框转为「提交中…」而不是卡住整个前端。
         // `pending_apply_data_changes` 保留到回桥，保证提交期间确认框持续可见。
@@ -91,7 +103,14 @@ impl NavicatMain {
                     AppCommand::FinishApplyDataChanges { tab_id, result },
                     cx,
                 );
-                this.finish_apply_data_changes(tab_id, event, query_refresh, Some(window), cx);
+                this.finish_apply_data_changes(
+                    tab_id,
+                    event,
+                    query_refresh,
+                    row_count_may_change,
+                    Some(window),
+                    cx,
+                );
                 cx.notify();
             });
         });
@@ -104,10 +123,16 @@ impl NavicatMain {
         tab_id: TabId,
         event: AppEvent,
         query_refresh: Option<QueryResultRefreshRequest>,
+        row_count_may_change: bool,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         self.apply_app_event(&event, cx);
+        if row_count_may_change && !matches!(&event, AppEvent::Failed(_)) {
+            // 行数或筛选结果变了，旧总数失效；小表继续后台重算。
+            self.invalidate_data_total_rows(tab_id);
+            self.maybe_auto_count_data_rows(tab_id, cx);
+        }
         self.refresh_active_data_table(tab_id, cx);
         // 提交失败用 Alert 弹框而不是轻量 toast：写入失败意味着改动仍留在编辑器里，
         // 需要用户明确知晓并处理，不能像轻量反馈一样几秒后自动消失。
@@ -170,6 +195,7 @@ impl NavicatMain {
             return;
         }
         let query_refresh = self.active_query_result_refresh_request(tab_id);
+        let row_count_may_change = self.data_changes_affect_row_count(tab_id);
         self.dispatch(AppCommand::StartApplyDataChanges(tab_id), cx);
         let sort = self.data_sort_specs_for_tab(tab_id);
         let filters = self.data_filter_specs_for_tab(tab_id);
@@ -188,7 +214,14 @@ impl NavicatMain {
                 let event =
                     this.dispatch(AppCommand::FinishApplyDataChanges { tab_id, result }, cx);
                 let succeeded = !matches!(&event, AppEvent::Failed(_));
-                this.finish_apply_data_changes(tab_id, event, query_refresh, None, cx);
+                this.finish_apply_data_changes(
+                    tab_id,
+                    event,
+                    query_refresh,
+                    row_count_may_change,
+                    None,
+                    cx,
+                );
                 // 提交期间开关仍开着且又攒下改动时继续提交；失败不自动重试。
                 if succeeded
                     && this.auto_commit_data_tabs.contains(&tab_id)
@@ -266,7 +299,34 @@ impl NavicatMain {
     }
 
     fn request_data_editor_refresh(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
-        self.apply_data_filter_and_sort(tab_id, cx);
+        // 刷新/翻页不改筛选条件，不能复用 `apply_data_filter_and_sort`
+        //（那条路径会让总行数失效，导致每次翻页都重新统计）。
+        if self.request_dirty_data_action(
+            PendingDirtyDataAction::RefreshDataPage {
+                tab_id,
+                invalidate_total: false,
+            },
+            cx,
+        ) {
+            return;
+        }
+        self.perform_data_filter_and_sort(tab_id, cx);
+    }
+
+    /// 用户主动刷新：数据可能已被其他客户端改过，旧总数必须重算。
+    /// 翻页仍走 `request_data_editor_refresh`，保留已统计的总数。
+    fn request_data_editor_manual_refresh(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.request_dirty_data_action(
+            PendingDirtyDataAction::RefreshDataPage {
+                tab_id,
+                invalidate_total: true,
+            },
+            cx,
+        ) {
+            return;
+        }
+        self.invalidate_data_total_rows(tab_id);
+        self.perform_data_filter_and_sort(tab_id, cx);
     }
 
     fn request_data_editor_pagination(
@@ -458,6 +518,15 @@ impl NavicatMain {
         match action {
             PendingDirtyDataAction::ApplyFilterSort(tab_id) => {
                 self.invalidate_data_total_rows(tab_id);
+                self.perform_data_filter_and_sort(tab_id, cx);
+            }
+            PendingDirtyDataAction::RefreshDataPage {
+                tab_id,
+                invalidate_total,
+            } => {
+                if invalidate_total {
+                    self.invalidate_data_total_rows(tab_id);
+                }
                 self.perform_data_filter_and_sort(tab_id, cx);
             }
             PendingDirtyDataAction::HeaderSort {

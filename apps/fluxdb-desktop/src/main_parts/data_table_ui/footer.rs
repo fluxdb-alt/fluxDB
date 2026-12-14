@@ -144,7 +144,7 @@ fn data_editor_footer(
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
-                                this.request_data_editor_refresh(tab_id, cx);
+                                this.request_data_editor_manual_refresh(tab_id, cx);
                                 cx.stop_propagation();
                             }),
                         ),

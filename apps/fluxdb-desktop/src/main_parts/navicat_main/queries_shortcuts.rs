@@ -1543,7 +1543,7 @@ impl NavicatMain {
                 self.dispatch(AppCommand::RefreshObject(list.parent), cx);
             }
             TabKind::DataEditor(_) => {
-                self.request_data_editor_refresh(tab.id, cx);
+                self.request_data_editor_manual_refresh(tab.id, cx);
             }
             TabKind::QueryEditor(editor) if !editor.text.trim().is_empty() => {
                 self.start_query_execution(QueryPaneKey::new(tab.id, editor.active_pane), window, cx);
