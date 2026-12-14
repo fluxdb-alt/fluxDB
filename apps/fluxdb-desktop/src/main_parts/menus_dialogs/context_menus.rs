@@ -1282,7 +1282,7 @@ fn data_cell_context_menu(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         this.data_cell_context_menu = None;
-                        this.request_data_editor_refresh(menu_for_refresh.tab_id, cx);
+                        this.request_data_editor_manual_refresh(menu_for_refresh.tab_id, cx);
                         cx.stop_propagation();
                     }),
                 ),

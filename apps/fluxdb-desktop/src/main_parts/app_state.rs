@@ -1603,6 +1603,10 @@ struct DataRowSnapshot {
 #[derive(Clone, Debug)]
 enum PendingDirtyDataAction {
     ApplyFilterSort(TabId),
+    RefreshDataPage {
+        tab_id: TabId,
+        invalidate_total: bool,
+    },
     HeaderSort {
         tab_id: TabId,
         field: String,
@@ -1634,6 +1638,7 @@ impl PendingDirtyDataAction {
             Self::ApplyFilterSort(tab_id)
             | Self::ClearFilterSort(tab_id)
             | Self::ClearFilter(tab_id) => *tab_id,
+            Self::RefreshDataPage { tab_id, .. } => *tab_id,
             Self::SetPagination { tab_id, .. } => *tab_id,
             Self::HeaderSort { tab_id, .. } => *tab_id,
             Self::ContextFilter { menu, .. }

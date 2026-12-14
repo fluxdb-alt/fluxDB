@@ -66,8 +66,7 @@ impl NavicatMain {
             .collect::<Vec<_>>();
         for tab_id in tab_ids {
             // 导入/生成数据改变了行数，旧总数失效。
-            self.invalidate_data_total_rows(tab_id);
-            self.request_data_editor_refresh(tab_id, cx);
+            self.request_data_editor_manual_refresh(tab_id, cx);
         }
     }
 
@@ -87,7 +86,7 @@ impl NavicatMain {
             .collect::<Vec<_>>();
 
         for (tab_id, info_tab) in tab_refreshes {
-            self.request_data_editor_refresh(tab_id, cx);
+            self.request_data_editor_manual_refresh(tab_id, cx);
             if let Some(info_tab) = info_tab {
                 self.dispatch(AppCommand::SelectTableInfoTab { tab_id, tab: info_tab }, cx);
             }
@@ -662,8 +661,7 @@ impl NavicatMain {
 
         for (tab_id, info_tab) in tab_refreshes {
             // 清空表后行数变为 0，旧总数失效。
-            self.invalidate_data_total_rows(tab_id);
-            self.request_data_editor_refresh(tab_id, cx);
+            self.request_data_editor_manual_refresh(tab_id, cx);
             if let Some(info_tab) = info_tab {
                 self.dispatch(AppCommand::SelectTableInfoTab { tab_id, tab: info_tab }, cx);
             }

@@ -819,7 +819,7 @@ fn data_editor_content(
                 .small()
                 .outline()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.request_data_editor_refresh(tab_id, cx);
+                    this.request_data_editor_manual_refresh(tab_id, cx);
                 }))
                 .into_any_element();
             return content.child(
