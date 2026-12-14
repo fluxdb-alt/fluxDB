@@ -634,9 +634,6 @@ impl Render for NavicatMain {
             .when(self.http_env_manager_open, |this| {
                 this.child(self.http_env_manager_modal(colors, window, cx))
             })
-            .when(self.http_script_library_open, |this| {
-                this.child(self.http_script_library_modal(colors, cx))
-            })
             .when(self.http_history_clear_confirm, |this| {
                 this.child(self.http_history_clear_modal(colors, cx))
             })
@@ -651,6 +648,10 @@ impl Render for NavicatMain {
             })
             .when(self.http_import_modal.is_some(), |this| {
                 this.child(self.http_import_modal(colors, cx))
+            })
+            // 导入弹框里的「管理脚本库」需要盖在导入弹框之上。
+            .when(self.http_script_library_open, |this| {
+                this.child(self.http_script_library_modal(colors, cx))
             })
             .when(self.http_cookie_modal.is_some(), |this| {
                 this.child(self.http_cookie_modal(colors, window, cx))

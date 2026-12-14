@@ -398,11 +398,10 @@ impl NavicatMain {
                 if !inline_source.trim().is_empty() {
                     sources.push(inline_source.clone());
                 }
-            } else if let Some(script) = self
-                .http_scripts
-                .iter()
-                .find(|script| script.id == selection.script_id)
-            {
+            } else if let Some(script) = self.http_scripts.iter().find(|script| {
+                script.id == selection.script_id
+                    && script.kind == fluxdb_core::HttpScriptKind::Request
+            }) {
                 sources.push(script.source.clone());
             }
         }
@@ -429,19 +428,52 @@ impl NavicatMain {
     }
 
     /// 脚本库模块表：`require("名称")` 可解析的全部源码。
+    /// 只包含请求脚本，导入转换脚本不能作为模块被请求脚本加载。
     fn http_script_libraries(&self) -> std::collections::BTreeMap<String, String> {
         self.http_scripts
             .iter()
+            .filter(|script| script.kind == fluxdb_core::HttpScriptKind::Request)
             .map(|script| (script.name.clone(), script.source.clone()))
             .collect()
     }
 
-    /// 打开「脚本库」弹框：清空搜索并默认选中第一段脚本，没有则展示空态。
-    fn http_script_library_open_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn http_script_library_first_id(&self, kind: fluxdb_core::HttpScriptKind) -> Option<String> {
+        self.http_scripts
+            .iter()
+            .find(|script| script.kind == kind)
+            .map(|script| script.id.clone())
+    }
+
+    /// 打开「脚本库」弹框：切到指定 tab，清空搜索并选中该 tab 第一段脚本。
+    fn http_script_library_open_modal(
+        &mut self,
+        kind: fluxdb_core::HttpScriptKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.http_script_library_open = true;
+        self.http_script_library_kind = kind;
         self.http_script_library_search_input
             .update(cx, |input, cx| input.set_value(String::new(), window, cx));
-        let first = self.http_scripts.first().map(|script| script.id.clone());
+        let first = self.http_script_library_first_id(kind);
+        self.http_script_library_select(first, window, cx);
+        cx.notify();
+    }
+
+    /// 切换脚本库 tab：清空搜索与删除确认，选中该 tab 第一条脚本。
+    fn http_script_library_set_kind(
+        &mut self,
+        kind: fluxdb_core::HttpScriptKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.http_script_library_kind == kind {
+            return;
+        }
+        self.http_script_library_kind = kind;
+        self.http_script_library_search_input
+            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        let first = self.http_script_library_first_id(kind);
         self.http_script_library_select(first, window, cx);
         cx.notify();
     }
@@ -460,11 +492,9 @@ impl NavicatMain {
         let Some(id) = self.http_script_library_selected.as_deref() else {
             return false;
         };
-        let Some(script) = self
-            .http_scripts
-            .iter()
-            .find(|script| script.id == id)
-        else {
+        let Some(script) = self.http_scripts.iter().find(|script| {
+            script.id == id && script.kind == self.http_script_library_kind
+        }) else {
             return false;
         };
         let name = self
@@ -497,7 +527,11 @@ impl NavicatMain {
         self.http_script_library_new = false;
         let script = id
             .as_ref()
-            .and_then(|id| self.http_scripts.iter().find(|script| &script.id == id))
+            .and_then(|id| {
+                self.http_scripts.iter().find(|script| {
+                    &script.id == id && script.kind == self.http_script_library_kind
+                })
+            })
             .cloned();
         self.http_script_library_selected = script.as_ref().map(|script| script.id.clone());
         let (name, source) = script
@@ -553,11 +587,11 @@ impl NavicatMain {
             return;
         }
         let selected = self.http_script_library_selected.clone();
-        if self
-            .http_scripts
-            .iter()
-            .any(|script| script.name == name && Some(&script.id) != selected.as_ref())
-        {
+        if self.http_scripts.iter().any(|script| {
+            script.kind == self.http_script_library_kind
+                && script.name == name
+                && Some(&script.id) != selected.as_ref()
+        }) {
             self.show_message(
                 tr("app.http.script_library_name_duplicate"),
                 AppMessageKind::Error,
@@ -576,6 +610,7 @@ impl NavicatMain {
             id: id.clone(),
             name: name.clone(),
             source,
+            kind: self.http_script_library_kind,
         };
         if let Err(error) = self.storage.save_http_script(&script) {
             self.show_message(
@@ -643,7 +678,7 @@ impl NavicatMain {
         self.http_scripts.retain(|script| script.id != id);
         self.http_script_library_delete_confirm = None;
         if was_selected {
-            let next = self.http_scripts.first().map(|script| script.id.clone());
+            let next = self.http_script_library_first_id(self.http_script_library_kind);
             self.http_script_library_select(next, window, cx);
         } else {
             cx.notify();
@@ -658,9 +693,14 @@ impl NavicatMain {
         let editing = selected.is_some() || is_new;
         let dirty = self.http_script_library_dirty(cx);
         let can_save = self.http_script_library_can_save(cx);
-        let script_count = self.http_scripts.len();
-        let scripts: Vec<(String, String)> = self
+        let kind = self.http_script_library_kind;
+        let kind_scripts: Vec<&fluxdb_core::SavedHttpScript> = self
             .http_scripts
+            .iter()
+            .filter(|script| script.kind == kind)
+            .collect();
+        let script_count = kind_scripts.len();
+        let scripts: Vec<(String, String)> = kind_scripts
             .iter()
             .filter(|script| query.is_empty() || script.name.to_lowercase().contains(&query))
             .map(|script| (script.id.clone(), script.name.clone()))
@@ -681,11 +721,19 @@ impl NavicatMain {
             .flex_col()
             .gap(px(2.));
         if scripts.is_empty() {
-            let (title, hint) = if self.http_scripts.is_empty() {
-                (
-                    tr("app.http.script_library_empty_title"),
-                    tr("app.http.script_library_empty_list_hint"),
-                )
+            let (title, hint) = if kind_scripts.is_empty() {
+                let (title_key, hint_key) = if kind == fluxdb_core::HttpScriptKind::Import {
+                    (
+                        "app.http.script_library_import_empty_title",
+                        "app.http.script_library_import_empty_list_hint",
+                    )
+                } else {
+                    (
+                        "app.http.script_library_empty_title",
+                        "app.http.script_library_empty_list_hint",
+                    )
+                };
+                (tr(title_key), tr(hint_key))
             } else {
                 (
                     tr("app.http.script_library_no_match_title"),
@@ -960,7 +1008,11 @@ impl NavicatMain {
                             div()
                                 .text_size(ui_text_size(11.))
                                 .text_color(colors.muted.opacity(0.8))
-                                .child(tr("app.http.script_library_source_hint")),
+                                .child(tr(if kind == fluxdb_core::HttpScriptKind::Import {
+                                    "app.http.script_library_import_source_hint"
+                                } else {
+                                    "app.http.script_library_source_hint"
+                                })),
                         ),
                 )
                 .child(
@@ -1001,7 +1053,11 @@ impl NavicatMain {
                     div()
                         .text_size(ui_text_size(14.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(tr("app.http.script_library_empty_title")),
+                        .child(tr(if kind == fluxdb_core::HttpScriptKind::Import {
+                            "app.http.script_library_import_empty_title"
+                        } else {
+                            "app.http.script_library_empty_title"
+                        })),
                 )
                 .child(
                     div()
@@ -1009,7 +1065,11 @@ impl NavicatMain {
                         .text_center()
                         .text_size(ui_text_size(12.))
                         .text_color(colors.muted)
-                        .child(tr("app.http.script_library_empty_desc")),
+                        .child(tr(if kind == fluxdb_core::HttpScriptKind::Import {
+                            "app.http.script_library_import_empty_desc"
+                        } else {
+                            "app.http.script_library_empty_desc"
+                        })),
                 )
                 .child(
                     Button::new("http-script-library-empty-new")
@@ -1030,6 +1090,65 @@ impl NavicatMain {
         } else {
             SharedString::from("")
         };
+
+        let mut kind_tabs = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(colors.radius)
+            .bg(colors.panel_alt);
+        for (tab_kind, label_key, selector) in [
+            (
+                fluxdb_core::HttpScriptKind::Request,
+                "app.http.script_library_tab_request",
+                "http-script-library-tab:request",
+            ),
+            (
+                fluxdb_core::HttpScriptKind::Import,
+                "app.http.script_library_tab_import",
+                "http-script-library-tab:import",
+            ),
+        ] {
+            let tab_selected = kind == tab_kind;
+            let selector = SharedString::from(selector);
+            kind_tabs = kind_tabs.child(
+                div()
+                    .id(selector.clone())
+                    .debug_selector({
+                        let selector = selector.clone();
+                        move || selector.to_string()
+                    })
+                    .h(px(26.))
+                    .px_3()
+                    .rounded(colors.radius)
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(ui_text_size(11.5))
+                    .text_color(if tab_selected {
+                        colors.text
+                    } else {
+                        colors.muted
+                    })
+                    .when(tab_selected, |this| {
+                        this.bg(colors.panel_bg)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .when(!tab_selected, |this| {
+                        this.hover(move |style| style.text_color(colors.text))
+                    })
+                    .child(tr(label_key))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.http_script_library_set_kind(tab_kind, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            );
+        }
 
         div()
             .absolute()
@@ -1096,6 +1215,7 @@ impl NavicatMain {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(tr("app.http.script_library_title")),
                             )
+                            .child(kind_tabs)
                             .child(
                                 div()
                                     .text_size(ui_text_size(12.))

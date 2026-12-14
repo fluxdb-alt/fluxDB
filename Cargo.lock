@@ -2443,6 +2443,7 @@ dependencies = [
  "fluxdb-connectors",
  "fluxdb-core",
  "fluxdb-editor-core",
+ "fluxdb-http-script",
  "fluxdb-storage",
  "futures-util",
  "hmac 0.12.1",

@@ -251,6 +251,7 @@ fn main() {
                                             id: format!("debug-script-{index}"),
                                             name: name.to_string(),
                                             source: source.to_string(),
+                                            kind: fluxdb_core::HttpScriptKind::Request,
                                         });
                                     }
                                 }
@@ -336,7 +337,11 @@ fn main() {
                         if cfg!(debug_assertions)
                             && std::env::var("FLUXDB_DEBUG_OPEN_SCRIPT_LIBRARY").is_ok()
                         {
-                            this.http_script_library_open_modal(window, cx);
+                            this.http_script_library_open_modal(
+                                fluxdb_core::HttpScriptKind::Request,
+                                window,
+                                cx,
+                            );
                             if let Ok(source) = std::env::var("FLUXDB_DEBUG_SCRIPT_LIBRARY_TEXT") {
                                 if let Ok(name) = std::env::var("FLUXDB_DEBUG_SCRIPT_LIBRARY_NAME")
                                 {
@@ -4128,8 +4133,8 @@ fn navicat_main_new(
         http_body_enabled: BTreeMap::new(),
         http_body_row_subscriptions: BTreeMap::new(),
         http_body_is_file: BTreeMap::new(),
-        http_body_content_type_inputs: BTreeMap::new(),
-        http_body_content_type_subscriptions: BTreeMap::new(),
+        http_body_description_inputs: BTreeMap::new(),
+        http_body_description_subscriptions: BTreeMap::new(),
         http_body_scrolls: BTreeMap::new(),
         http_body_search_open: BTreeMap::new(),
         http_body_search_replace_mode: BTreeMap::new(),
@@ -4160,6 +4165,7 @@ fn navicat_main_new(
         http_saved_requests: restored_http_saved_requests,
         http_scripts: restored_http_scripts,
         http_script_library_open: false,
+        http_script_library_kind: fluxdb_core::HttpScriptKind::Request,
         http_script_library_selected: None,
         http_script_library_new: false,
         http_script_library_delete_confirm: None,
@@ -4175,6 +4181,11 @@ fn navicat_main_new(
         http_export_modal: None,
         _http_export_search_subscription: None,
         http_import_modal: None,
+        _http_import_task: None,
+        _http_import_search_subscription: None,
+        _http_import_body_subscription: None,
+        _http_import_curl_subscription: None,
+        _http_import_folder_subscription: None,
         http_folder_collapsed: BTreeSet::new(),
         http_collections_open: true,
         http_focus_folder: None,

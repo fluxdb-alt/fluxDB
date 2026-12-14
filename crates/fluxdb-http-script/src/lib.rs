@@ -17,8 +17,16 @@ const CRYPTO_JS_SOURCE: &str = include_str!("../assets/crypto-js.min.js");
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 /// 允许 `pm.sendRequest` 的脚本需要等待网络，放宽执行上限，但仍保持有界。
 const HTTP_SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 自定义导入脚本要解析完整文档，给稍长的执行时间；仍在后台线程运行。
+const TRANSFORM_TIMEOUT: Duration = Duration::from_secs(5);
 const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+/// 导入转换需要把原始文档和 OpenAPI 结果同时留在沙箱内，放宽上限但仍保持有界。
+const TRANSFORM_MEMORY_LIMIT: usize = 128 * 1024 * 1024;
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
+/// 自定义导入的输入上限；`text` 与预解析的 `data` 会同时出现在输入 JSON 中。
+pub const MAX_TRANSFORM_INPUT_BYTES: usize = 32 * 1024 * 1024;
+/// 自定义导入脚本的输出上限。
+pub const MAX_TRANSFORM_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 /// `pm.sendRequest` 的请求参数；由脚本归一化后交给宿主执行。
 #[derive(Clone, Deserialize, Serialize)]
@@ -208,6 +216,60 @@ pub fn run_scripts_with_libraries_and_http(
     })
 }
 
+/// Run a generic transform script and return its JSON result.
+///
+/// The source runs as a function body with one argument `input`; it must
+/// `return` a JSON-serializable object or a JSON string. The script has the
+/// same sandbox restrictions as request scripts: no filesystem, network,
+/// process or environment access.
+pub fn run_transform(source: &str, input_json: &str) -> Result<String, ScriptError> {
+    run_transform_with_timeout(source, input_json, TRANSFORM_TIMEOUT)
+}
+
+fn run_transform_with_timeout(
+    source: &str,
+    input_json: &str,
+    timeout: Duration,
+) -> Result<String, ScriptError> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(ScriptError::new(format!(
+            "script is too large ({} bytes, limit {MAX_SOURCE_BYTES})",
+            source.len()
+        )));
+    }
+    if input_json.len() > MAX_TRANSFORM_INPUT_BYTES {
+        return Err(ScriptError::new(format!(
+            "transform input is too large ({} bytes, limit {MAX_TRANSFORM_INPUT_BYTES})",
+            input_json.len()
+        )));
+    }
+
+    let (runtime, timed_out) = sandbox_runtime(timeout, TRANSFORM_MEMORY_LIMIT)?;
+    let context = Context::full(&runtime).map_err(|error| ScriptError::new(error.to_string()))?;
+
+    context.with(|ctx| {
+        ctx.globals()
+            .set("__fluxdb_transform_input", input_json)
+            .map_err(|error| ScriptError::new(error.to_string()))?;
+        ctx.globals()
+            .set("__fluxdb_transform_source", source)
+            .map_err(|error| ScriptError::new(error.to_string()))?;
+        if let Err(error) = ctx.eval::<(), _>(TRANSFORM_PRELUDE) {
+            return Err(eval_error(&ctx, error, &timed_out, timeout));
+        }
+        let output: String = ctx
+            .eval("__fluxdb_transform_run()")
+            .map_err(|error| eval_error(&ctx, error, &timed_out, timeout))?;
+        if output.len() > MAX_TRANSFORM_OUTPUT_BYTES {
+            return Err(ScriptError::new(format!(
+                "transform output is too large ({} bytes, limit {MAX_TRANSFORM_OUTPUT_BYTES})",
+                output.len()
+            )));
+        }
+        Ok(output)
+    })
+}
+
 fn run_script_with_timeout(
     source: &str,
     input: &ScriptInput,
@@ -245,21 +307,7 @@ fn run_script_with_timeout(
     })
     .map_err(|error| ScriptError::new(error.to_string()))?;
 
-    let runtime = Runtime::new().map_err(|error| ScriptError::new(error.to_string()))?;
-    runtime.set_memory_limit(MEMORY_LIMIT);
-
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let deadline = Instant::now() + timeout;
-    let timeout_flag = timed_out.clone();
-    runtime.set_interrupt_handler(Some(Box::new(move || {
-        if Instant::now() >= deadline {
-            timeout_flag.store(true, Ordering::SeqCst);
-            true
-        } else {
-            false
-        }
-    })));
-
+    let (runtime, timed_out) = sandbox_runtime(timeout, MEMORY_LIMIT)?;
     let context = Context::full(&runtime).map_err(|error| ScriptError::new(error.to_string()))?;
 
     context.with(|ctx| {
@@ -331,6 +379,29 @@ fn run_script_with_timeout(
     })
 }
 
+/// Create a bounded QuickJS runtime; the interrupt handler turns a timeout
+/// into a normal script error instead of hanging the caller.
+fn sandbox_runtime(
+    timeout: Duration,
+    memory_limit: usize,
+) -> Result<(Runtime, Arc<AtomicBool>), ScriptError> {
+    let runtime = Runtime::new().map_err(|error| ScriptError::new(error.to_string()))?;
+    runtime.set_memory_limit(memory_limit);
+
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let deadline = Instant::now() + timeout;
+    let timeout_flag = timed_out.clone();
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        if Instant::now() >= deadline {
+            timeout_flag.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    })));
+    Ok((runtime, timed_out))
+}
+
 fn eval_error(
     ctx: &Ctx<'_>,
     error: rquickjs::Error,
@@ -362,6 +433,34 @@ impl From<String> for ScriptError {
         Self::new(message)
     }
 }
+
+const TRANSFORM_PRELUDE: &str = r##"
+(function () {
+  "use strict";
+
+  // 调试输出不落库；只保证用户脚本里的 console.log 不会中断转换。
+  globalThis.console = {
+    log: function () {},
+    info: function () {},
+    warn: function () {},
+    error: function () {},
+    debug: function () {}
+  };
+
+  globalThis.__fluxdb_transform_run = function () {
+    var input = JSON.parse(globalThis.__fluxdb_transform_input);
+    var result = (new Function("input", globalThis.__fluxdb_transform_source))(input);
+    if (result === undefined || result === null) {
+      throw new Error("script must return an OpenAPI object or JSON string");
+    }
+    var text = typeof result === "string" ? result : JSON.stringify(result);
+    if (typeof text !== "string") {
+      throw new Error("script must return a JSON-serializable object or string");
+    }
+    return text;
+  };
+})();
+"##;
 
 const PRELUDE: &str = r##"
 (function () {
@@ -1114,5 +1213,49 @@ console.log(pm.response.headers.get("content-type"));
             .err()
             .expect("syntax error must fail");
         assert!(!error.message().is_empty());
+    }
+
+    #[test]
+    fn transform_returns_json_from_object() {
+        let input = r#"{"text":"raw","fileName":"demo.json","data":{"name":"pets"}}"#;
+        let output = run_transform(
+            "return { openapi: '3.0.3', paths: {}, info: { title: input.data.name } };",
+            input,
+        )
+        .ok()
+        .expect("transform must run");
+        let value: serde_json::Value = serde_json::from_str(&output).expect("json output");
+        assert_eq!(value["openapi"], "3.0.3");
+        assert_eq!(value["info"]["title"], "pets");
+    }
+
+    #[test]
+    fn transform_accepts_json_string_and_has_no_host_apis() {
+        let output = run_transform(
+            "console.log('debug'); return JSON.stringify({ openapi: '3.1.0', paths: {}, probe: typeof fetch + typeof process });",
+            "{}",
+        )
+        .ok()
+        .expect("transform must run");
+        let value: serde_json::Value = serde_json::from_str(&output).expect("json output");
+        assert_eq!(value["openapi"], "3.1.0");
+        assert_eq!(value["probe"], "undefinedundefined");
+    }
+
+    #[test]
+    fn transform_requires_a_return_value() {
+        let error = run_transform("", "{}").expect_err("missing return must fail");
+        assert!(
+            error.message().contains("must return"),
+            "{}",
+            error.message()
+        );
+    }
+
+    #[test]
+    fn transform_infinite_loop_is_interrupted() {
+        let error = run_transform_with_timeout("while (true) {}", "{}", Duration::from_millis(50))
+            .expect_err("timeout must fail");
+        assert!(error.message().contains("timed out"), "{}", error.message());
     }
 }

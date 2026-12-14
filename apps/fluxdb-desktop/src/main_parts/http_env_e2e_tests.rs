@@ -21,7 +21,8 @@ mod http_env_e2e_tests {
     use gpui_component::input::{EditorState, InputState, TextareaState};
 
     use crate::{
-        FirstLevelScope, HTTP_ROOT_SETTINGS_ID, HttpBodyKind, HttpParamBulkMode, HttpTransportText,
+        FirstLevelScope, HTTP_ROOT_SETTINGS_ID, HttpBodyKind, HttpImportDataSource,
+        HttpImportFolderStrategy, HttpImportScriptSource, HttpParamBulkMode, HttpTransportText,
         NavicatMain, TabId, WorkspaceTabGroup,
         app_assets_base_path, extend_component_i18n, first_level_tab_groups, http_tab_saved_names,
         init_i18n, navicat_main_new, parse_http_param_bulk, tab_first_level_scope,
@@ -2058,6 +2059,17 @@ mod http_env_e2e_tests {
             },
             "alice",
         );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_body_description_inputs
+                    .get(&(tab_id, 0))
+                    .cloned()
+                    .expect("字段说明")
+            },
+            "登录账号",
+        );
         click(cx, "保存请求", selector(format!("http-save:{}", tab_id.0)));
         let saved_id = wait_until(cx, "保存完成", |cx| {
             cx.update(|_, cx| view.read(cx).http_tab_saved_id.get(&tab_id).cloned())
@@ -2070,6 +2082,7 @@ mod http_env_e2e_tests {
         assert_eq!(saved[0].body_fields.len(), 1);
         assert_eq!(saved[0].body_fields[0].name, "user");
         assert_eq!(saved[0].body_fields[0].value, "alice");
+        assert_eq!(saved[0].body_fields[0].description, "登录账号");
         assert!(saved[0].body_fields[0].enabled);
 
         // 解除当前标签绑定，点击侧边栏行时从存储新建标签回填。
@@ -2124,6 +2137,12 @@ mod http_env_e2e_tests {
                     .get(&(new_tab_id, 0))
                     .map(|input| input.read(cx).value().to_string()),
                 Some("alice".to_string())
+            );
+            assert_eq!(
+                app.http_body_description_inputs
+                    .get(&(new_tab_id, 0))
+                    .map(|input| input.read(cx).value().to_string()),
+                Some("登录账号".to_string())
             );
         });
     }
@@ -3744,6 +3763,22 @@ pm.request.body.update("changed-body");"#,
         assert_eq!(folders[0].name, "Team");
         assert_eq!(folders[0].parent_id, None);
 
+        // 从集合菜单新建文件夹不受当前聚焦文件夹影响，固定落在集合最外层。
+        click_collection_action(cx, "新建文件夹", selector("http-new-folder".into()));
+        type_input(cx, &view, |app| app.http_collection_input.clone(), "Root");
+        click(cx, "确认文件夹", selector("http-collection-add".into()));
+        let folders = wait_until(cx, "第二个文件夹落库", |_| {
+            storage
+                .load_http_folders()
+                .ok()
+                .filter(|folders| folders.len() == 2)
+        });
+        let root = folders
+            .iter()
+            .find(|folder| folder.name == "Root")
+            .expect("集合菜单新建的文件夹");
+        assert_eq!(root.parent_id, None);
+
         // 文件夹行内 + 新建请求，保存后应落到该文件夹。
         let existing: Vec<TabId> = cx.update(|_, cx| {
             view.read(cx)
@@ -4339,18 +4374,6 @@ pm.request.body.update("changed-body");"#,
                 app.http_body_is_file.insert((tab_id, 0), true);
             });
         });
-        // 文件行才会渲染每字段 Content-Type 输入框，预置文件状态后再输入。
-        type_input(
-            cx,
-            &view,
-            |app| {
-                app.http_body_content_type_inputs
-                    .get(&(tab_id, 0))
-                    .cloned()
-                    .expect("字段 Content-Type 输入框")
-            },
-            "text/plain; charset=utf-8",
-        );
         click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
         wait_send_done(cx, &view, tab_id);
         let raw = requests
@@ -4365,8 +4388,8 @@ pm.request.body.update("changed-body");"#,
         assert!(raw.contains("name=\"file\""), "{raw}");
         assert!(raw.contains("filename=\"fluxdb-e2e-upload-"), "{raw}");
         assert!(
-            raw.contains("Content-Type: text/plain; charset=utf-8"),
-            "每字段 Content-Type 必须写入 multipart：{raw}"
+            raw.contains("Content-Type: application/octet-stream"),
+            "文件段应使用默认 Content-Type：{raw}"
         );
         assert!(raw.contains("upload-payload-正文"), "{raw}");
     }
@@ -4635,13 +4658,6 @@ pm.request.body.update("changed-body");"#,
         assert!(!token.contains("{{"), "{token}");
         assert_eq!(token.len(), 36, "guid 应为 UUID：{token}");
         assert_eq!(header, token, "同一请求内的动态变量必须复用");
-    }
-
-    #[gpui::test]
-    fn multipart_content_type_with_line_break_is_rejected(cx: &mut TestAppContext) {
-        let _ = cx;
-        assert!(crate::http_validate_content_type("text/plain").is_ok());
-        assert!(crate::http_validate_content_type("text/plain\r\nX-Injected: 1").is_err());
     }
 
     #[gpui::test]
@@ -5598,7 +5614,7 @@ pm.request.body.update("changed-body");"#,
         open_http_request_module(cx);
         click(cx, "集合菜单", selector("http-collections-more".into()));
         click(cx, "导入", selector("http-menu-import".into()));
-        for format in ["openapi", "swagger", "curl", "har"] {
+        for format in ["openapi", "swagger", "curl", "har", "custom"] {
             assert!(
                 redraw_and_bounds(cx, selector(format!("http-import-format:{format}"))).is_some(),
                 "导入弹框必须提供 {format} 类型"
@@ -5614,6 +5630,745 @@ pm.request.body.update("changed-body");"#,
         assert!(imported[0].headers.is_empty());
         assert!(!imported[0].body.contains("body-secret"));
         assert!(imported[0].body.contains("\"password\""));
+    }
+
+    /// cURL 走粘贴文本导入，不再要求先选择文件。
+    #[gpui::test]
+    fn curl_import_accepts_pasted_command(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(cx, "cURL", selector("http-import-format:curl".into()));
+        assert!(
+            redraw_and_bounds(cx, selector("http-import-file".into())).is_none(),
+            "cURL 导入应提供粘贴框而不是文件选择"
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("http-import-curl-text".into())).is_some(),
+            "cURL 导入必须显示粘贴文本框"
+        );
+
+        type_textarea(
+            cx,
+            &view,
+            |app| {
+                app.http_import_modal
+                    .as_ref()
+                    .expect("import draft")
+                    .curl_text
+                    .clone()
+            },
+            "curl 'https://api.test/users' -X POST -H 'Content-Type: application/json' --data-raw '{\"name\":\"a\"}'",
+        );
+        click(cx, "执行导入", selector("http-import-run".into()));
+        wait_until(cx, "导入完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_import_modal.is_none())
+                .then_some(())
+        });
+
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("curl imported requests");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].url, "https://api.test/users");
+        assert_eq!(imported[0].method, "POST");
+        assert!(
+            storage.load_http_folders().expect("folders").is_empty(),
+            "cURL 导入不应凭空创建文件夹"
+        );
+        assert_eq!(imported[0].folder_id, None);
+        assert_eq!(imported[0].collection, "");
+    }
+
+    #[gpui::test]
+    fn custom_script_import_converts_file_to_openapi(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+
+        let source_path = storage.root_dir().join("custom-input.json");
+        std::fs::write(
+            &source_path,
+            r#"{"endpoint":"/custom","title":"Custom endpoint"}"#,
+        )
+        .expect("write custom input");
+        let script_path = storage.root_dir().join("convert.js");
+        std::fs::write(
+            &script_path,
+            r#"
+var path = input.data.endpoint;
+return {
+  openapi: "3.0.3",
+  info: { title: "Custom", version: "1" },
+  paths: { [path]: { get: { summary: input.data.title } } }
+};
+"#,
+        )
+        .expect("write conversion script");
+
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(
+            cx,
+            "自定义脚本",
+            selector("http-import-format:custom".into()),
+        );
+
+        click(cx, "选择导入文件", selector("http-import-choose".into()));
+        let source = source_path.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![source.clone()]));
+        wait_until(cx, "自定义导入数据文件已选", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .and_then(|draft| draft.file.clone())
+            })
+        });
+
+        click(
+            cx,
+            "选择转换脚本",
+            selector("http-import-choose-script".into()),
+        );
+        let script = script_path.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![script.clone()]));
+        wait_until(cx, "自定义导入脚本已选", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .and_then(|draft| draft.script.as_ref().map(|_| ()))
+            })
+        });
+
+        click(cx, "执行导入", selector("http-import-run".into()));
+        wait_until(cx, "自定义导入完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_import_modal.is_none())
+                .then_some(())
+        });
+
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("custom imported requests");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].url, "/custom");
+        assert_eq!(imported[0].name, "Custom endpoint");
+    }
+
+    /// 导入脚本存于脚本库独立 tab，可被自定义导入选用，且不会出现在请求脚本列表。
+    #[gpui::test]
+    fn import_script_library_isolated_and_usable_for_custom_import(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("must open HTTP tab")
+        });
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+
+        click(cx, "脚本库", selector("http-script-library-open".into()));
+        click(
+            cx,
+            "导入脚本 tab",
+            selector("http-script-library-tab:import".into()),
+        );
+        click(cx, "新建脚本", selector("http-script-library-new".into()));
+        type_input(
+            cx,
+            &view,
+            |app| app.http_script_name_input.clone(),
+            "to-openapi",
+        );
+        let script_source = r#"
+var path = input.data.endpoint;
+return {
+  openapi: "3.0.3",
+  info: { title: "Custom", version: "1" },
+  paths: { [path]: { get: { summary: input.data.title } } }
+};
+"#;
+        type_editor(
+            cx,
+            &view,
+            |app| app.http_script_source_input.clone(),
+            script_source,
+        );
+        click(cx, "保存脚本", selector("http-script-library-save".into()));
+        let script = storage
+            .load_http_scripts()
+            .expect("load scripts")
+            .into_iter()
+            .next()
+            .expect("import script saved");
+        assert_eq!(script.name, "to-openapi");
+        assert_eq!(script.kind, fluxdb_core::HttpScriptKind::Import);
+        let import_selector = selector(format!("http-script-library-item:{}", script.id));
+
+        click(
+            cx,
+            "请求脚本 tab",
+            selector("http-script-library-tab:request".into()),
+        );
+        assert!(
+            redraw_and_bounds(cx, import_selector).is_none(),
+            "导入脚本不能出现在请求脚本 tab"
+        );
+        click(
+            cx,
+            "导入脚本 tab",
+            selector("http-script-library-tab:import".into()),
+        );
+        assert!(
+            redraw_and_bounds(cx, import_selector).is_some(),
+            "导入脚本应留在导入脚本 tab"
+        );
+        click(
+            cx,
+            "关闭脚本库",
+            selector("http-script-library-close".into()),
+        );
+
+        let source_path = storage.root_dir().join("library-input.json");
+        std::fs::write(
+            &source_path,
+            r#"{"endpoint":"/from-library","title":"Library endpoint"}"#,
+        )
+        .expect("write custom input");
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(
+            cx,
+            "自定义脚本",
+            selector("http-import-format:custom".into()),
+        );
+        click(cx, "选择导入文件", selector("http-import-choose".into()));
+        let source = source_path.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![source.clone()]));
+        wait_until(cx, "导入数据文件已选", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .and_then(|draft| draft.file.clone().map(|_| ()))
+            })
+        });
+
+        click(
+            cx,
+            "脚本库下拉",
+            selector("http-import-choose-library".into()),
+        );
+        click(
+            cx,
+            "选择导入脚本",
+            selector(format!("http-import-script-library:{}", script.id)),
+        );
+        wait_until(cx, "导入脚本已从库中选择", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .and_then(|draft| draft.script.as_ref().map(|_| ()))
+            })
+        });
+        click(cx, "执行导入", selector("http-import-run".into()));
+        wait_until(cx, "库脚本导入完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_import_modal.is_none())
+                .then_some(())
+        });
+
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("library imported requests");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].url, "/from-library");
+        assert_eq!(imported[0].name, "Library endpoint");
+    }
+
+    /// 自定义导入可直接执行已保存请求：环境、鉴权、请求头与前置脚本生效，
+    /// 非 GET 需要二次确认，响应正文交给转换脚本。
+    #[gpui::test]
+    fn custom_import_uses_saved_request_as_data_source(cx: &mut TestAppContext) {
+        let (base_url, requests) = spawn_json_server();
+        let settings = Settings {
+            locale: "en".into(),
+            http_environments: vec![HttpEnvironment {
+                id: "env-remote".into(),
+                name: "remote".into(),
+                base_url: base_url.clone(),
+                variables: vec![
+                    HttpEnvironmentVariable {
+                        name: "apiName".into(),
+                        value: "orders".into(),
+                    },
+                    HttpEnvironmentVariable {
+                        name: "orgID".into(),
+                        value: "ORG001".into(),
+                    },
+                ],
+            }],
+            http_active_environment_id: Some("env-remote".into()),
+            ..Default::default()
+        };
+        let saved_body = r#"{"page":1,"filter":{"orgID":"OLD","keep":true},"tags":["a"]}"#;
+        let saved = fluxdb_core::SavedHttpRequest {
+            id: "saved-remote".into(),
+            name: "Remote spec".into(),
+            kind: String::new(),
+            method: "POST".into(),
+            url: "/import-data/{{apiName}}?org={{orgID}}&tenant={{tenant}}".into(),
+            host_override: None,
+            headers: "X-Saved: yes".into(),
+            body: saved_body.into(),
+            body_kind: "raw".into(),
+            body_language: "json".into(),
+            body_fields: Vec::new(),
+            path_params: Vec::new(),
+            environment_id: Some("env-remote".into()),
+            collection: String::new(),
+            folder_id: None,
+            sort_order: 0,
+            pre_request_scripts: Vec::new(),
+            post_response_scripts: Vec::new(),
+            pre_request_source: "pm.request.headers.set(\"X-Pre\", \"on\");".into(),
+            post_response_source: String::new(),
+            auth_kind: "bearer".into(),
+            auth_fields: [("token".to_string(), "secret".to_string())]
+                .into_iter()
+                .collect(),
+            transport: Default::default(),
+        };
+        let (view, storage, cx) = launch_app_with_saved_requests(cx, settings, vec![saved], None);
+        open_http_request_module(cx);
+
+        let script_path = storage.root_dir().join("remote-convert.js");
+        std::fs::write(
+            &script_path,
+            r#"
+return {
+  openapi: "3.0.3",
+  info: { title: "Remote", version: "1" },
+  paths: { "/remote": { get: { summary: input.data.data.token } } }
+};
+"#,
+        )
+        .expect("write conversion script");
+
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(
+            cx,
+            "自定义脚本",
+            selector("http-import-format:custom".into()),
+        );
+        click(
+            cx,
+            "数据来源：已有请求",
+            selector("http-import-source:request".into()),
+        );
+        click(
+            cx,
+            "选择已有请求",
+            selector("http-import-request-pick".into()),
+        );
+        click(
+            cx,
+            "选择已保存请求",
+            selector("http-import-request-option:saved-remote".into()),
+        );
+        wait_until(cx, "已保存请求已选", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .and_then(|draft| draft.request_id.clone())
+            })
+        });
+        let values: Vec<(String, String)> = cx.update(|_, cx| {
+            view.read(cx)
+                .http_import_modal
+                .as_ref()
+                .expect("import draft")
+                .param_rows
+                .iter()
+                .map(|row| (row.name(cx), row.value(cx)))
+                .collect()
+        });
+        assert_eq!(
+            values,
+            vec![
+                ("apiName".to_string(), "orders".to_string()),
+                ("orgID".to_string(), "ORG001".to_string()),
+                ("tenant".to_string(), String::new()),
+            ],
+            "自动变量按环境预填，缺失值留空"
+        );
+        let body_override_prefill = cx.update(|_, cx| {
+            view.read(cx)
+                .http_import_modal
+                .as_ref()
+                .expect("import draft")
+                .body_override
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert_eq!(body_override_prefill, saved_body, "Body 覆盖应预填真实正文");
+        let api_name_value = |app: &NavicatMain| {
+            app.http_import_modal
+                .as_ref()
+                .expect("import draft")
+                .param_rows
+                .iter()
+                .find(|row| row.name.as_deref() == Some("apiName"))
+                .expect("apiName row")
+                .value_input
+                .clone()
+        };
+        type_input(cx, &view, api_name_value, "invoices");
+
+        click(
+            cx,
+            "选择转换脚本",
+            selector("http-import-choose-script".into()),
+        );
+        let script = script_path.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![script.clone()]));
+        wait_until(cx, "转换脚本已选", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .and_then(|draft| draft.script.as_ref().map(|_| ()))
+            })
+        });
+        click(
+            cx,
+            "添加本次变量",
+            selector("http-import-params-add".into()),
+        );
+        assert_eq!(
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .expect("import draft")
+                    .param_rows
+                    .len()
+            }),
+            4,
+            "添加按钮应追加自定义变量行"
+        );
+        click(
+            cx,
+            "删除自定义变量",
+            selector("http-import-param-remove:3".into()),
+        );
+        assert_eq!(
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .expect("import draft")
+                    .param_rows
+                    .len()
+            }),
+            3,
+            "自定义变量行应可删除"
+        );
+        click(
+            cx,
+            "本次参数：Body 覆盖",
+            selector("http-import-params-tab:body".into()),
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("http-import-params-body".into())).is_some(),
+            "raw JSON 请求应显示 Body 覆盖"
+        );
+        type_textarea(
+            cx,
+            &view,
+            |app| {
+                app.http_import_modal
+                    .as_ref()
+                    .expect("import draft")
+                    .body_override
+                    .clone()
+            },
+            r#"{"filter":"#,
+        );
+        click(cx, "执行导入", selector("http-import-run".into()));
+        let invalid_error = cx.update(|_, cx| {
+            view.read(cx)
+                .http_import_modal
+                .as_ref()
+                .expect("invalid body should keep modal")
+                .body_override_error
+                .clone()
+        });
+        assert!(invalid_error.is_some(), "非法 Body 覆盖应给出错误");
+        assert!(
+            requests.try_recv().is_err(),
+            "非法 Body 覆盖不应发送请求"
+        );
+        type_textarea(
+            cx,
+            &view,
+            |app| {
+                app.http_import_modal
+                    .as_ref()
+                    .expect("import draft")
+                    .body_override
+                    .clone()
+            },
+            r#"{"filter":{"orgID":"ORG002"},"tags":["b"]}"#,
+        );
+
+        click(cx, "执行导入", selector("http-import-run".into()));
+        wait_until(cx, "非 GET 请求等待确认", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .is_some_and(|draft| draft.confirm_run)
+                    .then_some(())
+            })
+        });
+        assert!(
+            requests.try_recv().is_err(),
+            "首次点击只提示确认，不应真实发送"
+        );
+
+        click(cx, "确认执行导入", selector("http-import-run".into()));
+        wait_until(cx, "已有请求导入完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_import_modal.is_none())
+                .then_some(())
+        });
+
+        let request = requests
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("saved request should be sent");
+        let lower = request.to_ascii_lowercase();
+        let (head, sent_body) = request
+            .split_once("\r\n\r\n")
+            .expect("request should include a body");
+        assert!(
+            head.starts_with("POST /import-data/invoices?org=ORG001&tenant= "),
+            "{head}"
+        );
+        assert!(lower.contains("x-saved: yes"), "{request}");
+        assert!(lower.contains("x-pre: on"), "{request}");
+        assert!(lower.contains("authorization: bearer secret"), "{request}");
+        let sent_body: serde_json::Value =
+            serde_json::from_str(sent_body).expect("body override output should be JSON");
+        assert_eq!(sent_body["page"], 1, "未覆盖字段应保留：{sent_body}");
+        assert_eq!(sent_body["filter"]["orgID"], "ORG002", "{sent_body}");
+        assert_eq!(sent_body["filter"]["keep"], true, "{sent_body}");
+        assert_eq!(sent_body["tags"], serde_json::json!(["b"]), "{sent_body}");
+
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("remote imported requests");
+        let imported = imported
+            .iter()
+            .find(|request| request.url == "/remote")
+            .expect("imported request from response body");
+        assert_eq!(imported.name, "abc");
+        assert_eq!(imported.folder_id, None, "无 tag 时不应生成目录");
+        assert_eq!(imported.collection, "");
+    }
+
+    /// 自定义导入记住上次的数据来源、请求、脚本与目录策略；失效脚本自动清空。
+    #[gpui::test]
+    fn custom_import_remembers_last_selection(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let saved = fluxdb_core::SavedHttpRequest {
+            id: "saved-restore".into(),
+            name: "Restore source".into(),
+            kind: String::new(),
+            method: "GET".into(),
+            url: "/restore".into(),
+            host_override: None,
+            headers: String::new(),
+            body: String::new(),
+            body_kind: "none".into(),
+            body_language: "json".into(),
+            body_fields: Vec::new(),
+            path_params: Vec::new(),
+            environment_id: None,
+            collection: String::new(),
+            folder_id: None,
+            sort_order: 0,
+            pre_request_scripts: Vec::new(),
+            post_response_scripts: Vec::new(),
+            pre_request_source: String::new(),
+            post_response_source: String::new(),
+            auth_kind: "none".into(),
+            auth_fields: Default::default(),
+            transport: Default::default(),
+        };
+        let (view, storage, cx) = launch_app_with_saved_requests(cx, settings, vec![saved], None);
+        open_http_request_module(cx);
+
+        let script_path = storage.root_dir().join("restore-convert.js");
+        std::fs::write(&script_path, "return { openapi: \"3.0.3\" };\n")
+            .expect("write conversion script");
+
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(
+            cx,
+            "自定义脚本",
+            selector("http-import-format:custom".into()),
+        );
+        click(
+            cx,
+            "数据来源：已有请求",
+            selector("http-import-source:request".into()),
+        );
+        click(
+            cx,
+            "选择已有请求",
+            selector("http-import-request-pick".into()),
+        );
+        click(
+            cx,
+            "选择已保存请求",
+            selector("http-import-request-option:saved-restore".into()),
+        );
+        click(
+            cx,
+            "选择转换脚本",
+            selector("http-import-choose-script".into()),
+        );
+        let script = script_path.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![script.clone()]));
+        wait_until(cx, "转换脚本已选", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .and_then(|draft| draft.script.as_ref().map(|_| ()))
+            })
+        });
+        click(
+            cx,
+            "新建文件夹策略",
+            selector("http-import-folder:new".to_string()),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_import_modal
+                    .as_ref()
+                    .expect("import draft")
+                    .folder_name
+                    .clone()
+            },
+            "SavedFolder",
+        );
+        click(cx, "关闭导入弹框", selector("http-import-close".into()));
+
+        let saved_settings = storage.load_settings().expect("persisted settings");
+        assert_eq!(saved_settings.http_import_defaults.source, "request");
+        assert_eq!(
+            saved_settings.http_import_defaults.request_id.as_deref(),
+            Some("saved-restore")
+        );
+        assert_eq!(
+            saved_settings.http_import_defaults.script_path.as_deref(),
+            Some(script_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(saved_settings.http_import_defaults.folder_strategy, "new");
+        assert_eq!(saved_settings.http_import_defaults.folder_name, "SavedFolder");
+
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        assert_eq!(
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_modal
+                    .as_ref()
+                    .expect("import draft")
+                    .folder_strategy
+            }),
+            HttpImportFolderStrategy::Document,
+            "普通格式不应自动套用自定义导入的目录策略"
+        );
+        click(
+            cx,
+            "自定义脚本",
+            selector("http-import-format:custom".into()),
+        );
+        let restored = cx.update(|_, cx| {
+            let draft = view
+                .read(cx)
+                .http_import_modal
+                .as_ref()
+                .expect("import draft");
+            (
+                draft.data_source,
+                draft.request_id.clone(),
+                draft.folder_strategy,
+                draft.folder_name.read(cx).value().to_string(),
+                draft.script.as_ref().map(|script| match script {
+                    HttpImportScriptSource::File(path) => path.clone(),
+                    HttpImportScriptSource::Library { .. } => unreachable!("文件脚本"),
+                }),
+            )
+        });
+        assert_eq!(restored.0, HttpImportDataSource::Request);
+        assert_eq!(restored.1.as_deref(), Some("saved-restore"));
+        assert_eq!(restored.2, HttpImportFolderStrategy::NewFolder);
+        assert_eq!(restored.3, "SavedFolder");
+        assert_eq!(restored.4.as_deref(), Some(script_path.as_path()));
+
+        std::fs::remove_file(&script_path).expect("remove conversion script");
+        click(cx, "关闭导入弹框", selector("http-import-close".into()));
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(
+            cx,
+            "自定义脚本",
+            selector("http-import-format:custom".into()),
+        );
+        let script_after_removal = cx.update(|_, cx| {
+            view.read(cx)
+                .http_import_modal
+                .as_ref()
+                .expect("import draft")
+                .script
+                .is_some()
+        });
+        assert!(!script_after_removal, "文件不存在时应清空脚本选择");
     }
 
     /// 文件夹菜单导出只默认选中该文件夹下的请求；导入内容挂到该文件夹下。
@@ -5745,7 +6500,7 @@ pm.request.body.update("changed-body");"#,
         assert!(!exported.contains("/other"));
         assert!(exported.contains("\"title\": \"Team\""));
 
-        let openapi = r#"{"openapi":"3.0.0","info":{"title":"Imported","version":"1.0.0"},"paths":{"/imported":{"get":{"summary":"Imported"}}}}"#;
+        let openapi = r#"{"openapi":"3.0.0","info":{"title":"Imported","version":"1.0.0"},"paths":{"/imported":{"get":{"summary":"Imported","tags":["Imported"]}}}}"#;
         let import_path = storage.root_dir().join("import-into-folder.json");
         std::fs::write(&import_path, openapi).expect("write import file");
         click(
@@ -5772,6 +6527,207 @@ pm.request.body.update("changed-body");"#,
             Some(imported_folder.id.as_str())
         );
         assert_eq!(imported.collection, "Team/Imported");
+
+        // 再次导入同名文件夹：合并到已有文件夹，不新增、不改名。
+        click(
+            cx,
+            "文件夹菜单-再次导入",
+            selector(format!("http-folder-menu:{folder_id}")),
+        );
+        click(cx, "导入", selector("http-menu-import".into()));
+        import_file(cx, &view, &import_path);
+        wait_until(cx, "再次导入落库", |_| {
+            storage
+                .load_http_saved_requests()
+                .ok()
+                .filter(|requests| {
+                    requests
+                        .iter()
+                        .filter(|request| request.name == "Imported")
+                        .count()
+                        == 2
+                })
+        });
+        let folders = storage.load_http_folders().expect("folders after merge");
+        assert_eq!(folders.len(), 2, "同名导入必须合并，不能新增文件夹");
+        let merged = storage
+            .load_http_saved_requests()
+            .expect("requests after merge");
+        assert!(merged.iter().all(|request| {
+            request.name != "Imported"
+                || request.folder_id.as_deref() == Some(imported_folder.id.as_str())
+        }));
+
+        // 复制文件夹时名称追加 copy，不改原名。
+        click(
+            cx,
+            "文件夹菜单-复制",
+            selector(format!("http-folder-menu:{folder_id}")),
+        );
+        click(cx, "复制文件夹", selector("http-menu-duplicate".into()));
+        let copy = wait_until(cx, "复制文件夹落库", |_| {
+            storage
+                .load_http_folders()
+                .ok()
+                .and_then(|folders| folders.into_iter().find(|folder| folder.name == "Team copy"))
+        });
+        assert_eq!(copy.parent_id, None);
+    }
+
+    /// 导入目录策略：默认按 tag 建目录；可改为当前文件夹或新建一层目录。
+    #[gpui::test]
+    fn import_folder_strategy_controls_placement(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        click_collection_action(cx, "新建文件夹", selector("http-new-folder".into()));
+        type_input(cx, &view, |app| app.http_collection_input.clone(), "Team");
+        click(cx, "确认文件夹", selector("http-collection-add".into()));
+        let team_id = wait_until(cx, "Team 文件夹落库", |_| {
+            storage
+                .load_http_folders()
+                .ok()
+                .and_then(|folders| {
+                    folders
+                        .into_iter()
+                        .find(|folder| folder.name == "Team")
+                        .map(|folder| folder.id)
+                })
+        });
+
+        let spec = storage.root_dir().join("folder-strategy.json");
+        std::fs::write(
+            &spec,
+            r#"{"openapi":"3.0.0","info":{"title":"Spec","version":"1"},"paths":{"/tagged":{"get":{"summary":"Tagged","tags":["Tagged"]}}}}"#,
+        )
+        .expect("write openapi");
+
+        click(
+            cx,
+            "文件夹菜单-默认导入",
+            selector(format!("http-folder-menu:{team_id}")),
+        );
+        click(cx, "导入", selector("http-menu-import".into()));
+        import_file(cx, &view, &spec);
+        let folders = storage.load_http_folders().expect("folders after default import");
+        let tagged = folders
+            .iter()
+            .find(|folder| folder.name == "Tagged")
+            .expect("tag 目录");
+        assert_eq!(tagged.parent_id.as_deref(), Some(team_id.as_str()));
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("requests after default import");
+        let tagged_request = imported
+            .iter()
+            .find(|request| request.url == "/tagged")
+            .expect("tagged request");
+        assert_eq!(
+            tagged_request.folder_id.as_deref(),
+            Some(tagged.id.as_str())
+        );
+        assert_eq!(tagged_request.collection, "Team/Tagged");
+
+        click(
+            cx,
+            "文件夹菜单-当前目录导入",
+            selector(format!("http-folder-menu:{team_id}")),
+        );
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(
+            cx,
+            "导入到当前文件夹",
+            selector("http-import-folder:current".to_string()),
+        );
+        import_file(cx, &view, &spec);
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("requests after current-folder import");
+        assert!(
+            imported.iter().any(|request| {
+                request.url == "/tagged"
+                    && request.folder_id.as_deref() == Some(team_id.as_str())
+                    && request.collection == "Team"
+            }),
+            "当前文件夹策略应忽略 tag 目录"
+        );
+        assert_eq!(
+            storage.load_http_folders().expect("folders").len(),
+            folders.len(),
+            "当前文件夹策略不应新建目录"
+        );
+
+        click(
+            cx,
+            "文件夹菜单-新目录导入",
+            selector(format!("http-folder-menu:{team_id}")),
+        );
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(
+            cx,
+            "新建文件夹策略",
+            selector("http-import-folder:new".to_string()),
+        );
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_import_modal
+                    .as_ref()
+                    .expect("import draft")
+                    .folder_name
+                    .clone()
+            },
+            "Custom",
+        );
+        import_file(cx, &view, &spec);
+        let folders = storage.load_http_folders().expect("folders after new-folder import");
+        let custom = folders
+            .iter()
+            .find(|folder| folder.name == "Custom")
+            .expect("自定义目录");
+        assert_eq!(custom.parent_id.as_deref(), Some(team_id.as_str()));
+        assert!(
+            storage
+                .load_http_saved_requests()
+                .expect("requests after new-folder import")
+                .iter()
+                .any(|request| {
+                    request.url == "/tagged"
+                        && request.folder_id.as_deref() == Some(custom.id.as_str())
+                        && request.collection == "Team/Custom"
+                }),
+            "新目录策略应忽略 tag 子目录"
+        );
+
+        // 集合根导入混合文档：有 tag 的进 tag 目录，无 tag 的留在根，不能借用第一个 tag 目录。
+        let mixed = storage.root_dir().join("folder-strategy-mixed.json");
+        std::fs::write(
+            &mixed,
+            r#"{"openapi":"3.0.0","info":{"title":"Spec","version":"1"},"paths":{"/tagged":{"get":{"summary":"Tagged","tags":["Tagged"]}},"/plain":{"get":{"summary":"Plain"}}}}"#,
+        )
+        .expect("write mixed openapi");
+        open_collection_menu(cx);
+        click(cx, "导入", selector("http-menu-import".into()));
+        import_file(cx, &view, &mixed);
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("requests after mixed import");
+        assert!(
+            imported.iter().any(|request| {
+                request.url == "/plain" && request.folder_id.is_none() && request.collection.is_empty()
+            }),
+            "无 tag 请求应直接落在集合根"
+        );
+        assert!(
+            imported
+                .iter()
+                .any(|request| { request.url == "/tagged" && request.collection == "Tagged" }),
+            "有 tag 请求应落在 tag 目录"
+        );
     }
 
     #[gpui::test]

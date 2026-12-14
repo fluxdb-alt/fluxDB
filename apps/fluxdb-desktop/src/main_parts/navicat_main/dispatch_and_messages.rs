@@ -1180,9 +1180,9 @@ impl NavicatMain {
                     .retain(|(owner, _), _| owner != tab_id);
                 self.http_body_is_file
                     .retain(|(owner, _), _| owner != tab_id);
-                self.http_body_content_type_inputs
+                self.http_body_description_inputs
                     .retain(|(owner, _), _| owner != tab_id);
-                self.http_body_content_type_subscriptions
+                self.http_body_description_subscriptions
                     .retain(|(owner, _), _| owner != tab_id);
                 self.http_body_row_subscriptions
                     .retain(|(owner, _, _), _| owner != tab_id);

@@ -61,6 +61,73 @@ pub struct HttpImportBundle {
     pub warnings: Vec<String>,
 }
 
+/// 「已有请求」导入时对 raw JSON 正文的本次增量覆盖失败原因。
+#[derive(Debug, Eq, PartialEq)]
+pub enum HttpJsonBodyMergeError {
+    /// 保存请求的原正文不是合法 JSON。
+    BaseInvalid(String),
+    /// 本次覆盖文本不是合法 JSON。
+    OverrideInvalid(String),
+    /// 本次覆盖只允许 JSON 对象，避免误把整个正文换成数组或标量。
+    OverrideNotObject,
+    /// 合并结果无法序列化；正常 JSON 值不会走到这里。
+    Serialize(String),
+}
+
+impl HttpJsonBodyMergeError {
+    /// 供展示层拼进本地化文案的原始细节。
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::BaseInvalid(detail)
+            | Self::OverrideInvalid(detail)
+            | Self::Serialize(detail) => detail,
+            Self::OverrideNotObject => "",
+        }
+    }
+}
+
+/// 把本次覆盖对象递归合并进保存请求的 JSON 正文。
+///
+/// 对象逐键合并；数组、标量和 `null` 直接替换。未出现的键保持原值。
+/// 空正文按空对象处理，便于给无正文请求补字段。
+pub fn merge_http_json_body(
+    base: &str,
+    patch: &str,
+) -> Result<String, HttpJsonBodyMergeError> {
+    let base = if base.trim().is_empty() {
+        serde_json::Value::Object(Map::new())
+    } else {
+        serde_json::from_str(base)
+            .map_err(|error| HttpJsonBodyMergeError::BaseInvalid(error.to_string()))?
+    };
+    let patch: serde_json::Value = serde_json::from_str(patch)
+        .map_err(|error| HttpJsonBodyMergeError::OverrideInvalid(error.to_string()))?;
+    if !patch.is_object() {
+        return Err(HttpJsonBodyMergeError::OverrideNotObject);
+    }
+    serde_json::to_string(&merge_json_values(base, patch))
+        .map_err(|error| HttpJsonBodyMergeError::Serialize(error.to_string()))
+}
+
+fn merge_json_values(
+    base: serde_json::Value,
+    patch: serde_json::Value,
+) -> serde_json::Value {
+    match (base, patch) {
+        (serde_json::Value::Object(mut base), serde_json::Value::Object(patch)) => {
+            for (key, patch_value) in patch {
+                let merged = match base.remove(&key) {
+                    Some(base_value) => merge_json_values(base_value, patch_value),
+                    None => patch_value,
+                };
+                base.insert(key, merged);
+            }
+            serde_json::Value::Object(base)
+        }
+        (_, patch) => patch,
+    }
+}
+
 /// 自动识别格式并解析；cURL 走文本，其余按 JSON 或 YAML 读取。
 pub fn parse_http_import(text: &str, fallback_name: &str) -> Result<HttpImportBundle, String> {
     let text = text.trim_start_matches('\u{feff}').trim();
@@ -103,6 +170,49 @@ pub fn parse_http_import(text: &str, fallback_name: &str) -> Result<HttpImportBu
         return parse_yapi(&value, fallback);
     }
     Err("未识别的接口格式（支持 OpenAPI/Swagger、Postman、HAR、cURL、YApi）".to_string())
+}
+
+/// 自定义导入：运行用户 JS 转换脚本，强制得到 OpenAPI 3 后再走标准解析。
+///
+/// 脚本输入为 `{ text, fileName, data }`；`data` 在原文是 JSON/YAML 时预先解析，
+/// 其他格式由脚本自行处理 `text`。脚本必须在沙箱内返回 OpenAPI 3 对象或 JSON 字符串。
+pub fn parse_custom_http_import(
+    script: &str,
+    text: &str,
+    file_name: &str,
+    fallback_name: &str,
+) -> Result<HttpImportBundle, String> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    let data = serde_json::from_str::<Value>(trimmed)
+        .or_else(|_| serde_norway::from_str::<Value>(trimmed))
+        .ok();
+    let input_json = serde_json::to_string(&json!({
+        "text": trimmed,
+        "fileName": file_name,
+        "data": data,
+    }))
+    .map_err(|error| format!("构造脚本输入失败: {error}"))?;
+    let output = fluxdb_http_script::run_transform(script, &input_json)
+        .map_err(|error| format!("脚本执行失败: {}", error.message()))?;
+    let value: Value =
+        serde_json::from_str(&output).map_err(|error| format!("脚本输出不是合法 JSON: {error}"))?;
+    if !value
+        .get("openapi")
+        .and_then(Value::as_str)
+        .is_some_and(|version| version.starts_with("3."))
+    {
+        return Err("脚本输出必须是 OpenAPI 3.x（需要 openapi: \"3.x\"）".to_string());
+    }
+    if !value.get("paths").is_some_and(Value::is_object) {
+        return Err("脚本输出缺少 paths 对象".to_string());
+    }
+    let fallback = fallback_name.trim();
+    let fallback = if fallback.is_empty() {
+        "Imported"
+    } else {
+        fallback
+    };
+    parse_openapi(&value, fallback, false)
 }
 
 fn value_text(value: &Value) -> Option<String> {
@@ -400,7 +510,7 @@ fn postman_body(body: &Value) -> (String, String, String, Vec<fluxdb_core::HttpB
                             .and_then(value_text)
                             .unwrap_or_default(),
                         is_file: false,
-                        content_type: String::new(),
+                        description: String::new(),
                         enabled: !field
                             .get("disabled")
                             .and_then(Value::as_bool)
@@ -561,7 +671,7 @@ fn har_body(post: &Value) -> (String, String, String, Vec<fluxdb_core::HttpBodyF
                     .unwrap_or_default(),
                 enabled: true,
                 is_file: false,
-                content_type: String::new(),
+                description: String::new(),
             })
         })
         .collect::<Vec<_>>();
@@ -621,7 +731,7 @@ fn parse_curl(text: &str, fallback: &str) -> Result<HttpImportBundle, String> {
                     value: value.trim_start_matches('@').to_string(),
                     enabled: true,
                     is_file: value.starts_with('@'),
-                    content_type: String::new(),
+                    description: String::new(),
                 });
             }
             "-u" | "--user" => {
@@ -668,7 +778,7 @@ fn parse_curl(text: &str, fallback: &str) -> Result<HttpImportBundle, String> {
                 value: value.to_string(),
                 enabled: true,
                 is_file: false,
-                content_type: String::new(),
+                description: String::new(),
             })
         }));
     }
@@ -716,7 +826,8 @@ fn parse_curl(text: &str, fallback: &str) -> Result<HttpImportBundle, String> {
             body_language,
             body_fields: form_fields,
             path_params: Vec::new(),
-            folder_path: vec![fallback.to_string()],
+            // 单条 cURL 没有目录结构，导入时落到目标文件夹/集合根，不新建文件夹。
+            folder_path: Vec::new(),
             sort_order: 0,
         }],
         warnings: Vec::new(),
@@ -860,13 +971,13 @@ mod http_import_export_tests {
         assert_eq!(bundle.format, Some(HttpImportFormat::OpenApi));
         let request = &bundle.requests[0];
         assert_eq!(request.url, "https://api.test/v1/pets/{id}?verbose=true");
-        assert_eq!(request.folder_path, vec!["Pets", "pets"]);
+        assert_eq!(request.folder_path, vec!["pets"]);
         assert_eq!(request.method, "GET");
     }
 
-    /// 本软件导出的文件夹文档 title 与 tag 同名，导入时不能套出两层同名文件夹。
+    /// OpenAPI 默认按第一个 tag 分组，title 不再生成根目录。
     #[test]
-    fn openapi_import_skips_tag_duplicating_title() {
+    fn openapi_import_uses_first_tag_as_folder() {
         let text = r#"{
           "openapi": "3.1.0",
           "info": {"title": "种植导航", "version": "1.0.0"},
@@ -877,6 +988,109 @@ mod http_import_export_tests {
         }"#;
         let bundle = parse_http_import(text, "fallback").expect("openapi");
         assert_eq!(bundle.requests[0].folder_path, vec!["种植导航"]);
+    }
+
+    /// 没有 tag 的 OpenAPI 请求直接落到导入目标文件夹，不生成 title 目录。
+    #[test]
+    fn openapi_without_tag_imports_flat() {
+        let text = r#"{
+          "openapi": "3.1.0",
+          "info": {"title": "Picas API", "version": "1.0.0"},
+          "paths": {"/implant/order/list": {"get": {"summary": "订单列表"}}}
+        }"#;
+        let bundle = parse_http_import(text, "fallback").expect("openapi");
+        assert!(bundle.folders.is_empty());
+        assert!(bundle.requests[0].folder_path.is_empty());
+    }
+
+    #[test]
+    fn json_body_override_merges_objects_and_replaces_other_values() {
+        let merged = merge_http_json_body(
+            r#"{"apiName":"old","page":1,"filter":{"orgID":"a","status":"all"},"tags":["x"]}"#,
+            r#"{"apiName":"new","filter":{"orgID":"b"},"tags":["y"],"extra":null}"#,
+        )
+        .expect("merge");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&merged).expect("valid json"),
+            serde_json::json!({
+                "apiName": "new",
+                "page": 1,
+                "filter": { "orgID": "b", "status": "all" },
+                "tags": ["y"],
+                "extra": null
+            })
+        );
+    }
+
+    #[test]
+    fn json_body_override_requires_object_patch_and_valid_base() {
+        assert_eq!(
+            merge_http_json_body(r#"{"a":1}"#, "[1,2]"),
+            Err(HttpJsonBodyMergeError::OverrideNotObject)
+        );
+        assert!(matches!(
+            merge_http_json_body(r#"{"a":1}"#, "{bad"),
+            Err(HttpJsonBodyMergeError::OverrideInvalid(_))
+        ));
+        assert!(matches!(
+            merge_http_json_body("{bad", r#"{"a":1}"#),
+            Err(HttpJsonBodyMergeError::BaseInvalid(_))
+        ));
+        assert_eq!(
+            merge_http_json_body("", r#"{"a":1}"#).expect("empty base becomes object"),
+            r#"{"a":1}"#
+        );
+    }
+
+    #[test]
+    fn custom_script_imports_openapi_output() {
+        let script = r#"
+return {
+  openapi: "3.0.3",
+  info: { title: input.fileName, version: "1" },
+  paths: { "/from-script": { get: { summary: "From " + input.data.name } } }
+};
+"#;
+        let bundle =
+            parse_custom_http_import(script, r#"{"name":"custom"}"#, "custom.json", "fallback")
+                .expect("custom import");
+        assert_eq!(bundle.format, Some(HttpImportFormat::OpenApi));
+        assert_eq!(bundle.requests.len(), 1);
+        assert_eq!(bundle.requests[0].name, "From custom");
+        assert_eq!(bundle.requests[0].url, "/from-script");
+    }
+
+    #[test]
+    fn custom_script_rejects_non_openapi_output() {
+        let error = parse_custom_http_import(
+            "return { openapi: '2.0', paths: {} };",
+            "{}",
+            "input.json",
+            "fallback",
+        )
+        .err()
+        .expect("swagger 2 must be rejected");
+        assert!(error.contains("OpenAPI 3.x"), "{error}");
+
+        let error = parse_custom_http_import(
+            "return { openapi: '3.0.3' };",
+            "{}",
+            "input.json",
+            "fallback",
+        )
+        .err()
+        .expect("missing paths must be rejected");
+        assert!(error.contains("paths"), "{error}");
+
+        let error = parse_custom_http_import(
+            "throw new Error('boom');",
+            "{}",
+            "input.json",
+            "fallback",
+        )
+        .err()
+        .expect("script error must surface");
+        assert!(error.contains("boom"), "{error}");
     }
 
     #[test]

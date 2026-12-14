@@ -1277,9 +1277,9 @@ struct NavicatMain {
     http_body_row_subscriptions: BTreeMap<(TabId, usize, bool), Subscription>,
     /// form-data 行是否为文件字段；`value` 输入框里保存本地路径。
     http_body_is_file: BTreeMap<(TabId, usize), bool>,
-    /// form-data 文件行的 `Content-Type`，空串使用 application/octet-stream。
-    http_body_content_type_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
-    http_body_content_type_subscriptions: BTreeMap<(TabId, usize), Subscription>,
+    /// 表单行「说明」输入框；只做界面展示，不参与发送。
+    http_body_description_inputs: BTreeMap<(TabId, usize), Entity<InputState>>,
+    http_body_description_subscriptions: BTreeMap<(TabId, usize), Subscription>,
     /// 表单行表格滚动位置。
     http_body_scrolls: BTreeMap<TabId, gpui::ScrollHandle>,
     /// 请求体编辑器右上角的查找/替换浮层：是否显示、是否显示替换行。
@@ -1324,6 +1324,8 @@ struct NavicatMain {
     http_scripts: Vec<fluxdb_core::SavedHttpScript>,
     /// 「脚本库」弹框是否打开。
     http_script_library_open: bool,
+    /// 脚本库当前 tab；请求脚本与导入脚本共用同一个弹框。
+    http_script_library_kind: fluxdb_core::HttpScriptKind,
     /// 脚本库弹框当前选中的脚本 id；`None` 且 `http_script_library_new` 为真时是新建态。
     http_script_library_selected: Option<String>,
     /// 是否处于「新建脚本」态；与「没有选中任何脚本」区分，后者展示空态。
@@ -1349,6 +1351,16 @@ struct NavicatMain {
     _http_export_search_subscription: Option<Subscription>,
     /// 接口文档导入弹框；选择文件后按内容自动识别格式。
     http_import_modal: Option<HttpImportDraft>,
+    /// 自定义脚本导入的后台转换任务；再次导入时替换旧任务。
+    _http_import_task: Option<Task<()>>,
+    /// 导入弹框里「已有请求」选择器的搜索框订阅。
+    _http_import_search_subscription: Option<Subscription>,
+    /// 导入弹框里 Body 覆盖文本框订阅；修改后清掉语法错误。
+    _http_import_body_subscription: Option<Subscription>,
+    /// 导入弹框里 cURL 粘贴文本框订阅；修改后刷新「导入」按钮可用态。
+    _http_import_curl_subscription: Option<Subscription>,
+    /// 导入弹框里新建文件夹名称订阅；修改后刷新「导入」按钮可用态。
+    _http_import_folder_subscription: Option<Subscription>,
     /// 折叠的文件夹 id 与「集合」根折叠状态；只存在内存。
     http_folder_collapsed: BTreeSet<String>,
     http_collections_open: bool,

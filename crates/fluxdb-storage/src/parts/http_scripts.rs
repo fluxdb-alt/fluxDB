@@ -127,7 +127,28 @@ mod tests {
             id: id.into(),
             name: "aes".into(),
             source: "module.exports = { key: 'secret-script-key' }".into(),
+            kind: fluxdb_core::HttpScriptKind::Request,
         }
+    }
+
+    #[test]
+    fn legacy_record_without_kind_loads_as_request() {
+        let script: SavedHttpScript =
+            serde_json::from_str(r#"{"id":"old","name":"old","source":"module.exports = {};"}"#)
+                .expect("deserialize legacy script");
+        assert_eq!(script.kind, fluxdb_core::HttpScriptKind::Request);
+    }
+
+    #[test]
+    fn saves_and_loads_import_script_kind() {
+        let root = temp_root("kind");
+        let mut script = sample("script-import");
+        script.kind = fluxdb_core::HttpScriptKind::Import;
+        write(&root, &script).expect("write import script");
+        let loaded = load_all(&root).expect("load scripts");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].kind, fluxdb_core::HttpScriptKind::Import);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

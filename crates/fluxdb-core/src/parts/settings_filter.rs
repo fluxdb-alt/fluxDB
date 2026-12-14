@@ -289,6 +289,35 @@ pub struct Settings {
     /// 只含超时、代理、TLS、Cookie 等传输参数，不含凭据。
     #[serde(default)]
     pub http_network: HttpTransportSettings,
+    /// 上次导入使用的来源、请求、脚本与目录策略；只记选择，不存请求正文、变量或凭据。
+    #[serde(default)]
+    pub http_import_defaults: HttpImportDefaults,
+}
+
+/// HTTP 导入弹框上次的选择。
+///
+/// 数据来源、已保存请求、转换脚本和目录策略都可以安全持久化；本次执行参数、
+/// Body 覆盖、请求头与鉴权信息属于一次性运行时数据，不进入这里。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HttpImportDefaults {
+    /// `file` 或 `request`；未知值按本地文件处理。
+    #[serde(default)]
+    pub source: String,
+    /// 已保存请求 id；请求被删除后打开弹框时清空。
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// 脚本库导入脚本 id；脚本被删除后打开弹框时清空。
+    #[serde(default)]
+    pub script_id: Option<String>,
+    /// 本地脚本路径；文件不存在时打开弹框时清空。
+    #[serde(default)]
+    pub script_path: Option<String>,
+    /// `document`、`new` 或 `current`；未知值按跟随文档结构处理。
+    #[serde(default)]
+    pub folder_strategy: String,
+    /// 「新建文件夹」策略下上次填写的名称。
+    #[serde(default)]
+    pub folder_name: String,
 }
 
 /// HTTP 请求工作台的一整套环境变量。
@@ -339,13 +368,23 @@ pub struct HttpBodyField {
     pub enabled: bool,
     #[serde(default)]
     pub is_file: bool,
-    /// 文件段的 `Content-Type`；空串由发送层用 `application/octet-stream`。
+    /// 仅用于界面展示的说明，不参与发送。
     #[serde(default)]
-    pub content_type: String,
+    pub description: String,
 }
 
 fn http_body_field_enabled() -> bool {
     true
+}
+
+/// 脚本库条目的用途。请求脚本可被 `require` 引用；导入脚本只用于自定义导入转换。
+/// 旧记录没有该字段，反序列化时按请求脚本处理。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpScriptKind {
+    #[default]
+    Request,
+    Import,
 }
 
 /// 脚本库中的一段可复用 JS 模块。整条记录以密文落 SQLite。
@@ -355,6 +394,8 @@ pub struct SavedHttpScript {
     pub id: String,
     pub name: String,
     pub source: String,
+    #[serde(default)]
+    pub kind: HttpScriptKind,
 }
 
 /// 单个 API 请求的传输设置；随请求保存，旧数据用默认值。
@@ -727,6 +768,7 @@ impl Default for Settings {
             http_active_environment_id: None,
             http_collections: Vec::new(),
             http_network: HttpTransportSettings::default(),
+            http_import_defaults: HttpImportDefaults::default(),
         }
     }
 }

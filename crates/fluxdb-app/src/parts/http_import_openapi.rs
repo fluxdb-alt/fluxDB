@@ -56,12 +56,9 @@ fn parse_openapi(root: &Value, fallback: &str, swagger2: bool) -> Result<HttpImp
                 .and_then(Value::as_array)
                 .and_then(|tags| tags.first())
                 .and_then(value_text);
-            let mut folder_path = vec![root_name.clone()];
-            // 导出文档的 tag 与 info.title 同源（都取文件夹名），重复时不再套一层。
-            if let Some(tag) = tag
-                .filter(|tag| !tag.trim().is_empty())
-                .filter(|tag| !folder_path.iter().any(|segment| segment == tag))
-            {
+            // 默认按 tags 分组；没有 tag 的请求直接落到导入目标文件夹。
+            let mut folder_path = Vec::new();
+            if let Some(tag) = tag.filter(|tag| !tag.trim().is_empty()) {
                 folder_path.push(tag);
             }
             let parameters = operation
@@ -224,7 +221,7 @@ fn openapi_body(operation: &Map<String, Value>) -> (String, String, String, Vec<
                             .unwrap_or_default(),
                         enabled: true,
                         is_file: false,
-                        content_type: String::new(),
+                        description: String::new(),
                     })
                     .collect::<Vec<_>>()
             })
@@ -303,7 +300,7 @@ fn swagger_body(
                     .unwrap_or_default(),
                 enabled: true,
                 is_file: false,
-                content_type: String::new(),
+                description: String::new(),
             })
         })
         .collect::<Vec<_>>();
@@ -520,7 +517,7 @@ fn parse_yapi(root: &Value, fallback: &str) -> Result<HttpImportBundle, String> 
                         value,
                         enabled: true,
                         is_file: false,
-                        content_type: String::new(),
+                        description: String::new(),
                     })
                     .collect();
                 (String::new(), kind.to_string(), String::new(), fields)

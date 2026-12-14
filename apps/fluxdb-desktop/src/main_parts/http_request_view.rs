@@ -260,14 +260,6 @@ fn http_binary_content_type(path: &str) -> &'static str {
     }
 }
 
-/// 每段 Content-Type 会写进 multipart 头，禁止 CR/LF 防止头注入。
-fn http_validate_content_type(value: &str) -> Result<(), String> {
-    if value.contains(['\r', '\n']) {
-        return Err(tr("app.http.body_content_type_invalid").to_string());
-    }
-    Ok(())
-}
-
 /// 读取上传文件并限制大小；路径和内容都不写日志，避免泄露本地信息。
 fn http_read_upload_file(path_text: &str) -> Result<Vec<u8>, String> {
     let path = std::path::Path::new(path_text);
@@ -330,15 +322,9 @@ fn http_body_wire_payload(
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| field.name.clone());
-            http_validate_content_type(&field.content_type)?;
             let bytes = http_read_upload_file(&field.value)?;
             payload.extend_from_slice(
-                http_multipart_disposition(
-                    &field.name,
-                    Some(&file_name),
-                    Some(&field.content_type),
-                )
-                .as_bytes(),
+                http_multipart_disposition(&field.name, Some(&file_name), None).as_bytes(),
             );
             payload.extend_from_slice(&bytes);
         } else {
@@ -506,6 +492,7 @@ enum HttpImportFormat {
     Curl,
     Har,
     YApi,
+    Custom,
 }
 
 impl HttpImportFormat {
@@ -517,6 +504,7 @@ impl HttpImportFormat {
             Self::Curl => "curl",
             Self::Har => "har",
             Self::YApi => "yapi",
+            Self::Custom => "custom",
         }
     }
 
@@ -528,6 +516,7 @@ impl HttpImportFormat {
             Self::Curl => "cURL",
             Self::Har => "HAR",
             Self::YApi => "YApi",
+            Self::Custom => "Custom",
         }
     }
 
@@ -539,6 +528,142 @@ impl HttpImportFormat {
             Self::Curl => (AppIcon::Link, rgb(0x2f6feb)),
             Self::Har => (AppIcon::FileSearch, rgb(0x8b5cf6)),
             Self::YApi => (AppIcon::Globe, rgb(0x0ea5e9)),
+            Self::Custom => (AppIcon::FileSql, rgb(0xf59e0b)),
+        }
+    }
+}
+
+/// 自定义导入脚本来源：本地文件或脚本库中的导入脚本。
+#[derive(Clone)]
+enum HttpImportScriptSource {
+    File(std::path::PathBuf),
+    Library { id: String },
+}
+
+/// 后台任务实际使用的脚本内容；库脚本在进入后台前已取出，避免跨线程访问 UI 状态。
+enum HttpImportScriptPayload {
+    File(std::path::PathBuf),
+    Source(String),
+}
+
+/// 自定义导入的数据来源：本地文件，或执行一条已保存请求后取响应正文。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum HttpImportDataSource {
+    #[default]
+    File,
+    Request,
+}
+
+/// 导入落库时的目录策略；与具体格式无关，统一在写入前应用。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum HttpImportFolderStrategy {
+    /// 跟随文档结构：OpenAPI 按 tags，Postman 按原生文件夹。
+    #[default]
+    Document,
+    /// 在目标文件夹下新建一层，忽略文档子目录。
+    NewFolder,
+    /// 不建目录，请求直接落到当前目标文件夹。
+    CurrentFolder,
+}
+
+fn http_import_source_key(source: HttpImportDataSource) -> &'static str {
+    match source {
+        HttpImportDataSource::File => "file",
+        HttpImportDataSource::Request => "request",
+    }
+}
+
+fn http_import_folder_strategy_key(strategy: HttpImportFolderStrategy) -> &'static str {
+    match strategy {
+        HttpImportFolderStrategy::Document => "document",
+        HttpImportFolderStrategy::NewFolder => "new",
+        HttpImportFolderStrategy::CurrentFolder => "current",
+    }
+}
+
+/// 导入落库位置；后台任务只携带这份快照，不读 UI 状态。
+#[derive(Clone, Debug)]
+struct HttpImportPlacement {
+    target_folder: Option<String>,
+    strategy: HttpImportFolderStrategy,
+    new_folder: Option<String>,
+}
+
+/// 「本次执行参数」的两个面板；Body 仅对 raw JSON 请求显示。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum HttpImportParamsTab {
+    #[default]
+    Variables,
+    Body,
+}
+
+/// 自动识别变量的来源，仅用于界面标签。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HttpImportVarSource {
+    Url,
+    Header,
+    Body,
+    Custom,
+}
+
+/// 一条本次执行变量。自动识别行的名字固定；自定义行名字从输入框读取。
+#[derive(Clone)]
+struct HttpImportVarRow {
+    name: Option<String>,
+    name_input: Option<Entity<InputState>>,
+    value_input: Entity<InputState>,
+    source: HttpImportVarSource,
+}
+
+impl HttpImportVarRow {
+    fn name(&self, cx: &gpui::App) -> String {
+        self.name
+            .clone()
+            .or_else(|| {
+                self.name_input
+                    .as_ref()
+                    .map(|input| input.read(cx).value().trim().to_string())
+            })
+            .unwrap_or_default()
+    }
+
+    fn value(&self, cx: &gpui::App) -> String {
+        self.value_input.read(cx).value().to_string()
+    }
+}
+
+/// 自动识别出的变量名及来源。
+struct HttpImportParamSpec {
+    name: String,
+    source: HttpImportVarSource,
+}
+
+/// 本次执行请求的覆盖值；不落库，只随这一次后台任务流转。
+#[derive(Clone, Default)]
+struct HttpImportOverrides {
+    vars: Vec<(String, String)>,
+    body_override: String,
+}
+
+fn http_import_request_has_json_body(request: &fluxdb_core::SavedHttpRequest) -> bool {
+    HttpBodyKind::parse(&request.body_kind) == HttpBodyKind::Raw
+        && HttpRawLanguage::parse(&request.body_language) == HttpRawLanguage::Json
+}
+
+fn http_import_body_override_error(error: fluxdb_app::HttpJsonBodyMergeError) -> String {
+    use fluxdb_app::HttpJsonBodyMergeError;
+    match error {
+        HttpJsonBodyMergeError::BaseInvalid(detail) => {
+            tr("app.http.import_body_base_invalid").replace("%{error}", &detail)
+        }
+        HttpJsonBodyMergeError::OverrideInvalid(detail) => {
+            tr("app.http.import_body_invalid").replace("%{error}", &detail)
+        }
+        HttpJsonBodyMergeError::OverrideNotObject => {
+            tr("app.http.import_body_not_object").to_string()
+        }
+        HttpJsonBodyMergeError::Serialize(detail) => {
+            tr("app.http.import_body_serialize_failed").replace("%{error}", &detail)
         }
     }
 }
@@ -549,7 +674,57 @@ struct HttpImportDraft {
     format: HttpImportFormat,
     /// 从文件夹菜单打开时的目标文件夹。
     folder: Option<String>,
+    /// 导入目录策略；默认跟随文档结构。
+    folder_strategy: HttpImportFolderStrategy,
+    /// 「新建文件夹」策略下的文件夹名。
+    folder_name: Entity<InputState>,
     file: Option<std::path::PathBuf>,
+    /// cURL 直接粘贴的文本；不落盘，与其他格式的文件导入互斥。
+    curl_text: Entity<TextareaState>,
+    /// 自定义导入的 JS 转换脚本。
+    script: Option<HttpImportScriptSource>,
+    data_source: HttpImportDataSource,
+    /// 「已有请求」选中的已保存请求 id。
+    request_id: Option<String>,
+    /// 请求选择浮层锚点；`None` 表示收起。
+    request_picker_anchor: Option<Point<Pixels>>,
+    /// 请求搜索框；打开导入弹框时创建。
+    request_search: Entity<InputState>,
+    /// 非 GET/HEAD 请求需要再点一次确认，避免误触产生副作用。
+    confirm_run: bool,
+    /// 当前显示「变量」还是「Body 覆盖」。
+    params_tab: HttpImportParamsTab,
+    /// 自动识别 + 手动添加的本次变量行。
+    param_rows: Vec<HttpImportVarRow>,
+    /// raw JSON 的本次覆盖；选中请求时填入真实正文。
+    body_override: Entity<TextareaState>,
+    /// 预填的真实正文；文本未变化时忽略覆盖，避免无谓校验和重写。
+    body_override_initial: String,
+    /// Body 覆盖语法错误；修改后清空。
+    body_override_error: Option<String>,
+}
+
+/// 执行已保存请求所需的一次性快照；凭据只在内存中流转，不写日志。
+#[derive(Clone)]
+struct HttpImportRequestPlan {
+    method: HttpMethod,
+    url: String,
+    headers: String,
+    body_text: String,
+    body: Vec<u8>,
+    vars: BTreeMap<String, String>,
+    auth: Option<HttpAuthConfig>,
+    transport: fluxdb_core::HttpTransportSettings,
+    pre_sources: Vec<String>,
+}
+
+/// 「已有请求」执行失败的类型：状态码类错误在展示层按语言包映射。
+enum HttpImportRequestFailure {
+    Request(String),
+    Status(u16),
+    Truncated,
+    Empty,
+    Script(String),
 }
 
 #[derive(Clone)]
@@ -1805,6 +1980,43 @@ fn http_ensure_folder_path(
         });
     }
     parent
+}
+
+/// 按导入弹框的目录策略改写解析结果；写入前统一处理，避免各格式各写一套。
+fn apply_http_import_folder_strategy(
+    bundle: &mut fluxdb_app::HttpImportBundle,
+    placement: &HttpImportPlacement,
+) {
+    let clear_folders = |bundle: &mut fluxdb_app::HttpImportBundle| {
+        bundle.folders.clear();
+        for request in &mut bundle.requests {
+            request.folder_path.clear();
+        }
+    };
+    match placement.strategy {
+        HttpImportFolderStrategy::Document => {}
+        HttpImportFolderStrategy::CurrentFolder => clear_folders(bundle),
+        HttpImportFolderStrategy::NewFolder => {
+            let name = placement
+                .new_folder
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_default();
+            if name.is_empty() {
+                clear_folders(bundle);
+                return;
+            }
+            bundle.folders.clear();
+            bundle.folders.push(fluxdb_app::HttpImportFolder {
+                path: vec![name.to_string()],
+                sort_order: 0,
+            });
+            for request in &mut bundle.requests {
+                request.folder_path = vec![name.to_string()];
+            }
+        }
+    }
 }
 
 fn http_history_day_label(created_at_ms: u64) -> String {
@@ -3208,8 +3420,8 @@ fn http_sidebar_context_menu(
                 false,
                 |this, _, window, cx| {
                     this.http_sidebar_menu = None;
-                    let parent = this.http_focus_folder.clone();
-                    this.begin_http_new_folder(parent, window, cx);
+                    // 集合菜单固定建在集合最外层，不受当前聚焦文件夹影响。
+                    this.begin_http_new_folder(None, window, cx);
                     cx.stop_propagation();
                 },
             );
@@ -3242,9 +3454,9 @@ fn http_sidebar_context_menu(
                 AppIcon::FolderInput,
                 tr("app.http.import").to_string(),
                 false,
-                |this, _, _, cx| {
+                |this, _, window, cx| {
                     this.http_sidebar_menu = None;
-                    this.http_import_open(None, cx);
+                    this.http_import_open(window, None, cx);
                     cx.stop_propagation();
                 },
             );
@@ -3335,9 +3547,9 @@ fn http_sidebar_context_menu(
                 AppIcon::FolderInput,
                 tr("app.http.import").to_string(),
                 false,
-                move |this, _, _, cx| {
+                move |this, _, window, cx| {
                     this.http_sidebar_menu = None;
-                    this.http_import_open(Some(import_id.as_str()), cx);
+                    this.http_import_open(window, Some(import_id.as_str()), cx);
                     cx.stop_propagation();
                 },
             );
@@ -6169,11 +6381,11 @@ fn http_request_content(
                     .get(&(tab_id, index))
                     .cloned()
                     .expect("请求体 value 输入框必须已创建");
-                let content_type_input = this
-                    .http_body_content_type_inputs
+                let description_input = this
+                    .http_body_description_inputs
                     .get(&(tab_id, index))
                     .cloned()
-                    .expect("请求体 Content-Type 输入框必须已创建");
+                    .expect("请求体说明输入框必须已创建");
                 let enabled = this
                     .http_body_enabled
                     .get(&(tab_id, index))
@@ -6185,6 +6397,18 @@ fn http_request_content(
                     .copied()
                     .unwrap_or(false);
                 let form_data = kind == HttpBodyKind::FormData;
+                let file_field = form_data && is_file;
+                let file_path = value.read(cx).value().to_string();
+                // 文件行只展示文件名，完整路径留在 value 输入框里。
+                let file_label = if file_path.is_empty() {
+                    tr("app.http.body_choose_file").to_string()
+                } else {
+                    std::path::Path::new(&file_path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file_path.clone())
+                };
+                let owner = cx.entity().downgrade();
                 rows = rows.child(
                     div()
                         .id(SharedString::from(format!(
@@ -6224,7 +6448,7 @@ fn http_request_content(
                         )
                         .child(
                             div()
-                                .w(px(180.))
+                                .w(px(if form_data { 264. } else { 180. }))
                                 .flex_none()
                                 .h_full()
                                 .flex()
@@ -6246,26 +6470,25 @@ fn http_request_content(
                                                 .border_0()
                                                 .bg(gpui::transparent_black()),
                                         ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .border_r_1()
-                                .border_color(colors.border_soft)
+                                )
                                 .when(form_data, |this| {
                                     this.child(
+                                        div()
+                                            .w(px(84.))
+                                            .flex_none()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child({
+                                        let owner = owner.clone();
                                         Button::new(SharedString::from(format!(
-                                            "http-body-file-toggle-{}-{}",
+                                            "http-body-field-type-{}-{}",
                                             tab_id.0, index
                                         )))
                                         .debug_selector({
                                             let selector = format!(
-                                                "http-body-file-toggle:{}:{}",
+                                                "http-body-field-type:{}:{}",
                                                 tab_id.0, index
                                             );
                                             move || selector.clone()
@@ -6277,105 +6500,151 @@ fn http_request_content(
                                         })
                                         .xsmall()
                                         .ghost()
-                                        .on_click(cx.listener(
-                                            move |this, _, window, cx| {
-                                                if is_file {
-                                                    this.http_body_is_file
-                                                        .insert((tab_id, index), false);
-                                                    this.http_mark_dirty(tab_id, cx);
-                                                } else {
-                                                    this.http_body_is_file
-                                                        .insert((tab_id, index), true);
-                                                    this.http_pick_body_file(
-                                                        tab_id,
-                                                        HttpFileTarget::BodyField(index),
-                                                        window,
-                                                        cx,
+                                        .dropdown_caret(true)
+                                        .dropdown_menu_with_anchor(
+                                            Anchor::TopLeft,
+                                            move |menu, _, _| {
+                                                let mut menu = menu.min_w(px(120.));
+                                                for file in [false, true] {
+                                                    let selected = file == is_file;
+                                                    let owner = owner.clone();
+                                                    menu = menu.item(
+                                                        PopupMenuItem::element(move |_, _| {
+                                                            div()
+                                                                .w_full()
+                                                                .px_2()
+                                                                .py_1p5()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .text_size(ui_text_size(12.))
+                                                                .child(div().w(px(14.)).flex().items_center().when(
+                                                                    selected,
+                                                                    |this| {
+                                                                        this.child(app_icon_box(
+                                                                            AppIcon::Check,
+                                                                            12.,
+                                                                            10.,
+                                                                            colors.text,
+                                                                        ))
+                                                                    },
+                                                                ))
+                                                                .child(if file {
+                                                                    tr("app.http.body_field_file")
+                                                                } else {
+                                                                    tr("app.http.body_field_text")
+                                                                })
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            let _ = owner.update(cx, |this, cx| {
+                                                                this.http_body_is_file
+                                                                    .insert((tab_id, index), file);
+                                                                this.http_mark_dirty(tab_id, cx);
+                                                                cx.notify();
+                                                            });
+                                                        }),
                                                     );
                                                 }
-                                                cx.notify();
+                                                menu
                                             },
-                                        )),
-                                    )
+                                        )
+                                    }),
+                            )
                                 })
-                                .when(form_data && is_file, |this| {
-                                    this.child(
-                                        Button::new(SharedString::from(format!(
-                                            "http-body-file-pick-{}-{}",
-                                            tab_id.0, index
-                                        )))
-                                        .debug_selector({
-                                            let selector = format!(
-                                                "http-body-file-pick:{}:{}",
-                                                tab_id.0, index
-                                            );
-                                            move || selector.clone()
-                                        })
-                                        .label(tr("app.http.body_choose_file"))
-                                        .xsmall()
-                                        .ghost()
-                                        .on_click(cx.listener(
-                                            move |this, _, window, cx| {
-                                                this.http_pick_body_file(
-                                                    tab_id,
-                                                    HttpFileTarget::BodyField(index),
-                                                    window,
-                                                    cx,
-                                                );
-                                                cx.notify();
-                                            },
-                                        )),
-                                    )
-                                })
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .border_r_1()
+                                .border_color(colors.border_soft)
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w(px(0.))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
                                         .debug_selector({
                                             let selector =
                                                 format!("http-body-value:{}:{}", tab_id.0, index);
                                             move || selector.clone()
                                         })
+                                        .when(file_field, |this| {
+                                            this.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "http-body-file-pick-{}-{}",
+                                                    tab_id.0, index
+                                                )))
+                                                .debug_selector({
+                                                    let selector = format!(
+                                                        "http-body-file-pick:{}:{}",
+                                                        tab_id.0, index
+                                                    );
+                                                    move || selector.clone()
+                                                })
+                                                .label(file_label)
+                                                .xsmall()
+                                                .ghost()
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.http_pick_body_file(
+                                                            tab_id,
+                                                            HttpFileTarget::BodyField(index),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                            )
+                                        })
+                                        .when(!file_field, |this| {
+                                            this.child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .child(
+                                                        Input::new(&value)
+                                                            .h(px(28.))
+                                                            .border_0()
+                                                            .bg(gpui::transparent_black()),
+                                                    ),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(170.))
+                                .flex_none()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .border_r_1()
+                                .border_color(colors.border_soft)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .debug_selector({
+                                            let selector = format!(
+                                                "http-body-description:{}:{}",
+                                                tab_id.0, index
+                                            );
+                                            move || selector.clone()
+                                        })
                                         .child(
-                                            Input::new(&value)
+                                            Input::new(&description_input)
                                                 .h(px(28.))
                                                 .border_0()
                                                 .bg(gpui::transparent_black()),
                                         ),
                                 ),
                         )
-                        .when(form_data, |this| {
-                            this.child(
-                                div()
-                                    .w(px(170.))
-                                    .flex_none()
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    .border_r_1()
-                                    .border_color(colors.border_soft)
-                                    .when(is_file, |this| {
-                                        this.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.))
-                                                .debug_selector({
-                                                    let selector = format!(
-                                                        "http-body-content-type:{}:{}",
-                                                        tab_id.0, index
-                                                    );
-                                                    move || selector.clone()
-                                                })
-                                                .child(
-                                                    Input::new(&content_type_input)
-                                                        .h(px(28.))
-                                                        .border_0()
-                                                        .bg(gpui::transparent_black()),
-                                                ),
-                                        )
-                                    }),
-                            )
-                        })
                         .child(
                             div()
                                 .w(px(34.))
@@ -6438,7 +6707,13 @@ fn http_request_content(
                                 .child(div().w(px(34.)).flex_none().h_full())
                                 .child(
                                     div()
-                                        .w(px(180.))
+                                        .w(px(
+                                            if kind == HttpBodyKind::FormData {
+                                                264.
+                                            } else {
+                                                180.
+                                            },
+                                        ))
                                         .flex_none()
                                         .h_full()
                                         .flex()
@@ -6458,20 +6733,18 @@ fn http_request_content(
                                         .px_2()
                                         .child(tr("app.http.param_value")),
                                 )
-                                .when(kind == HttpBodyKind::FormData, |this| {
-                                    this.child(
-                                        div()
-                                            .w(px(170.))
-                                            .flex_none()
-                                            .h_full()
-                                            .flex()
-                                            .items_center()
-                                            .px_2()
-                                            .border_l_1()
-                                            .border_color(colors.border_soft)
-                                            .child(tr("app.http.body_content_type")),
-                                    )
-                                })
+                                .child(
+                                    div()
+                                        .w(px(170.))
+                                        .flex_none()
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .px_2()
+                                        .border_l_1()
+                                        .border_color(colors.border_soft)
+                                        .child(tr("app.http.param_description")),
+                                )
                                 .child(div().w(px(34.)).flex_none().h_full()),
                         )
                         .child(rows)
@@ -6500,7 +6773,13 @@ fn http_request_content(
                                 .child(div().w(px(34.)).flex_none().h_full())
                                 .child(
                                     div()
-                                        .w(px(180.))
+                                        .w(px(
+                                            if kind == HttpBodyKind::FormData {
+                                                264.
+                                            } else {
+                                                180.
+                                            },
+                                        ))
                                         .flex_none()
                                         .h_full()
                                         .flex()
@@ -6513,9 +6792,7 @@ fn http_request_content(
                                         .child(tr("app.http.body_add_field")),
                                 )
                                 .child(div().flex_1().h_full())
-                                .when(kind == HttpBodyKind::FormData, |this| {
-                                    this.child(div().w(px(170.)).flex_none().h_full())
-                                }),
+                                .child(div().w(px(170.)).flex_none().h_full()),
                         ),
                 )
                 .vertical_scrollbar(&scroll);
@@ -9086,21 +9363,21 @@ impl NavicatMain {
                     cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.http.param_value")))
                 })
                 .clone();
-            let content_type = self
-                .http_body_content_type_inputs
+            let description = self
+                .http_body_description_inputs
                 .entry((tab_id, index))
                 .or_insert_with(|| {
                     cx.new(|cx| {
-                        InputState::new(window, cx).placeholder(tr("app.http.body_content_type_hint"))
+                        InputState::new(window, cx).placeholder(tr("app.http.param_description"))
                     })
                 })
                 .clone();
             if let std::collections::btree_map::Entry::Vacant(entry) = self
-                .http_body_content_type_subscriptions
+                .http_body_description_subscriptions
                 .entry((tab_id, index))
             {
                 let subscription = cx.subscribe_in(
-                    &content_type,
+                    &description,
                     window,
                     move |this: &mut NavicatMain, _input, event: &InputEvent, _window, cx| {
                         if matches!(event, InputEvent::Change) {
@@ -9362,8 +9639,8 @@ impl NavicatMain {
                     .get(&(tab_id, index))
                     .copied()
                     .unwrap_or(true);
-                let content_type = self
-                    .http_body_content_type_inputs
+                let description = self
+                    .http_body_description_inputs
                     .get(&(tab_id, index))
                     .map(|input| input.read(cx).value().trim().to_string())
                     .unwrap_or_default();
@@ -9376,7 +9653,7 @@ impl NavicatMain {
                         .get(&(tab_id, index))
                         .copied()
                         .unwrap_or(false),
-                    content_type,
+                    description,
                 })
             })
             .collect()
@@ -9480,19 +9757,19 @@ impl NavicatMain {
                     .insert((tab_id, position), input);
             }
             if let Some(input) = self
-                .http_body_content_type_inputs
+                .http_body_description_inputs
                 .remove(&(tab_id, next))
             {
-                self.http_body_content_type_inputs
+                self.http_body_description_inputs
                     .insert((tab_id, position), input);
             }
             if let Some(subscription) = self
-                .http_body_content_type_subscriptions
+                .http_body_description_subscriptions
                 .remove(&(tab_id, next))
             {
-                self.http_body_content_type_subscriptions
+                self.http_body_description_subscriptions
                     .remove(&(tab_id, position));
-                self.http_body_content_type_subscriptions
+                self.http_body_description_subscriptions
                     .insert((tab_id, position), subscription);
             }
             let enabled = self
@@ -9522,9 +9799,9 @@ impl NavicatMain {
         self.http_body_value_inputs.remove(&(tab_id, last));
         self.http_body_enabled.remove(&(tab_id, last));
         self.http_body_is_file.remove(&(tab_id, last));
-        self.http_body_content_type_inputs
+        self.http_body_description_inputs
             .remove(&(tab_id, last));
-        self.http_body_content_type_subscriptions
+        self.http_body_description_subscriptions
             .remove(&(tab_id, last));
         self.http_body_row_subscriptions
             .retain(|(owner, row, _), _| !(*owner == tab_id && *row == last));
@@ -9557,8 +9834,8 @@ impl NavicatMain {
                 .entry((tab_id, index))
                 .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
                 .clone();
-            let content_type = self
-                .http_body_content_type_inputs
+            let description = self
+                .http_body_description_inputs
                 .entry((tab_id, index))
                 .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
                 .clone();
@@ -9568,8 +9845,8 @@ impl NavicatMain {
             value.update(cx, |input, cx| {
                 input.set_value(field.value.clone(), window, cx)
             });
-            content_type.update(cx, |input, cx| {
-                input.set_value(field.content_type.clone(), window, cx)
+            description.update(cx, |input, cx| {
+                input.set_value(field.description.clone(), window, cx)
             });
         }
     }
@@ -9987,6 +10264,7 @@ impl NavicatMain {
         let all_scripts: Vec<(String, String)> = self
             .http_scripts
             .iter()
+            .filter(|script| script.kind == fluxdb_core::HttpScriptKind::Request)
             .map(|script| (script.id.clone(), script.name.clone()))
             .collect();
         let mut cards = div().flex().flex_col().gap_2();
@@ -10344,7 +10622,11 @@ impl NavicatMain {
                             .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.http_script_library_open_modal(window, cx);
+                                this.http_script_library_open_modal(
+                                fluxdb_core::HttpScriptKind::Request,
+                                window,
+                                cx,
+                            );
                             })),
                         )
                 }
@@ -10380,7 +10662,10 @@ impl NavicatMain {
         let entries: Vec<(String, String)> = self
             .http_scripts
             .iter()
-            .filter(|script| !selected_ids.contains(&script.id.as_str()))
+            .filter(|script| {
+                script.kind == fluxdb_core::HttpScriptKind::Request
+                    && !selected_ids.contains(&script.id.as_str())
+            })
             .map(|script| (script.id.clone(), script.name.clone()))
             .collect();
         let has_entries = !entries.is_empty();
@@ -10506,7 +10791,11 @@ impl NavicatMain {
                     let owner = owner.clone();
                     move |_, window, cx| {
                         owner.update(cx, |this, cx| {
-                            this.http_script_library_open_modal(window, cx);
+                            this.http_script_library_open_modal(
+                                fluxdb_core::HttpScriptKind::Request,
+                                window,
+                                cx,
+                            );
                         });
                     }
                 }),
@@ -10528,7 +10817,11 @@ impl NavicatMain {
         .small()
         .ghost()
         .on_click(cx.listener(|this, _, window, cx| {
-            this.http_script_library_open_modal(window, cx);
+            this.http_script_library_open_modal(
+                                fluxdb_core::HttpScriptKind::Request,
+                                window,
+                                cx,
+                            );
         }));
         // 顶部工具栏：添加脚本、脚本库入口；下方是按执行顺序排列的条目。
         let toolbar = div()
@@ -10613,6 +10906,25 @@ impl NavicatMain {
                 .map(|env| env.base_url.trim().to_string())
         })
         .unwrap_or_default()
+    }
+
+    /// 导入「已有请求」使用它保存的环境；环境已删除时回退当前环境。
+    fn http_import_request_environment(
+        &self,
+        request: &fluxdb_core::SavedHttpRequest,
+    ) -> Option<String> {
+        request
+            .environment_id
+            .clone()
+            .filter(|id| {
+                self.controller
+                    .state()
+                    .settings
+                    .http_environments
+                    .iter()
+                    .any(|env| &env.id == id)
+            })
+            .or_else(|| self.http_active_environment.clone())
     }
 
     /// 拆分模式 Host 输入；初始值优先请求自定义 Host，否则跟随环境。
@@ -11101,29 +11413,30 @@ impl NavicatMain {
             .or_else(|| self.http_pending_folders.get(&tab_id).cloned().flatten())
     }
 
-    /// 请求所属文件夹链，从最外层到当前文件夹；继承按这个顺序逐层覆盖。
-    fn http_tab_folder_chain(&self, tab_id: TabId) -> Vec<String> {
-        let Some(folder) = self.http_tab_folder_id(tab_id) else {
-            return Vec::new();
-        };
-        http_folder_chain(&self.http_folders, Some(&folder))
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect()
-    }
-
     /// 继承链：集合根级共享配置在最外层，后面是请求所在文件夹链。
-    fn http_tab_inheritance_chain(&self, tab_id: TabId) -> Vec<String> {
+    /// 导入「已有请求」没有标签页，也要复用同一条链。
+    fn http_folder_inheritance_chain(&self, folder: Option<&str>) -> Vec<String> {
         let mut ids = vec![HTTP_ROOT_SETTINGS_ID.to_string()];
-        ids.extend(self.http_tab_folder_chain(tab_id));
+        ids.extend(
+            http_folder_chain(&self.http_folders, folder)
+                .into_iter()
+                .map(|(id, _)| id),
+        );
         ids
     }
 
+    fn http_tab_inheritance_chain(&self, tab_id: TabId) -> Vec<String> {
+        self.http_folder_inheritance_chain(self.http_tab_folder_id(tab_id).as_deref())
+    }
+
     /// 父级共享变量：越靠近请求的文件夹覆盖越外层；环境变量随后覆盖全部。
-    fn http_inherited_folder_variables(&self, tab_id: TabId) -> BTreeMap<String, String> {
+    fn http_inherited_folder_variables_for(
+        &self,
+        chain: &[String],
+    ) -> BTreeMap<String, String> {
         let mut vars = BTreeMap::new();
-        for folder_id in self.http_tab_inheritance_chain(tab_id) {
-            let Some(settings) = self.http_folder_settings.get(&folder_id) else {
+        for folder_id in chain {
+            let Some(settings) = self.http_folder_settings.get(folder_id) else {
                 continue;
             };
             for (name, value) in parse_http_variable_lines(&settings.variables) {
@@ -11133,12 +11446,16 @@ impl NavicatMain {
         vars
     }
 
+    fn http_inherited_folder_variables(&self, tab_id: TabId) -> BTreeMap<String, String> {
+        self.http_inherited_folder_variables_for(&self.http_tab_inheritance_chain(tab_id))
+    }
+
     /// 合并父级共享请求头：请求自身同名头优先，子文件夹覆盖父文件夹。
-    fn http_inherited_headers(&self, tab_id: TabId, headers: &str) -> String {
+    fn http_inherited_headers_for(&self, chain: &[String], headers: &str) -> String {
         let request_headers = parse_http_header_lines(headers);
         let mut inherited: Vec<(String, String)> = Vec::new();
-        for folder_id in self.http_tab_inheritance_chain(tab_id) {
-            let Some(settings) = self.http_folder_settings.get(&folder_id) else {
+        for folder_id in chain {
+            let Some(settings) = self.http_folder_settings.get(folder_id) else {
                 continue;
             };
             for (name, value) in parse_http_header_lines(&settings.headers) {
@@ -11170,6 +11487,10 @@ impl NavicatMain {
             merged.push_str(&value);
         }
         merged
+    }
+
+    fn http_inherited_headers(&self, tab_id: TabId, headers: &str) -> String {
+        self.http_inherited_headers_for(&self.http_tab_inheritance_chain(tab_id), headers)
     }
 
     /// 生成代码片段：优先用本次实际发送的请求（含脚本改写），否则用编辑区内容。
@@ -13269,6 +13590,7 @@ impl NavicatMain {
         let script_entries: Vec<(String, String, String)> = self
             .http_scripts
             .iter()
+            .filter(|script| script.kind == fluxdb_core::HttpScriptKind::Request)
             .map(|script| {
                 (
                     script.id.clone(),
@@ -14069,6 +14391,11 @@ impl NavicatMain {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (icon, icon_color) = format.icon();
+        let label = if format == HttpImportFormat::Custom {
+            tr("app.http.import_format_custom")
+        } else {
+            SharedString::from(format.label())
+        };
         let selector = format!("http-import-format:{}", format.as_str());
         div()
             .id(SharedString::from(selector.clone()))
@@ -14096,7 +14423,7 @@ impl NavicatMain {
                 div()
                     .text_size(ui_text_size(12.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format.label()),
+                    .child(label),
             )
             .when(selected, |this| {
                 this.child(
@@ -14115,50 +14442,40 @@ impl NavicatMain {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
+                    let was_custom = this
+                        .http_import_modal
+                        .as_ref()
+                        .is_some_and(|draft| draft.format == HttpImportFormat::Custom);
+                    if was_custom {
+                        this.http_import_persist_defaults(cx);
+                    }
                     if let Some(draft) = this.http_import_modal.as_mut() {
                         draft.format = format;
+                        draft.request_picker_anchor = None;
+                        draft.confirm_run = false;
+                    }
+                    if format == HttpImportFormat::Custom && !was_custom {
+                        this.http_import_restore_custom_defaults(window, cx);
                     }
                     cx.notify();
                 }),
             )
     }
 
-    fn http_import_modal(&mut self, colors: UiColors, cx: &mut Context<Self>) -> Div {
-        let Some(draft) = self.http_import_modal.clone() else {
-            return div();
-        };
-        let mut types = div().flex().flex_col().gap_2();
-        for row in [
-            [
-                HttpImportFormat::OpenApi,
-                HttpImportFormat::Swagger,
-                HttpImportFormat::Postman,
-            ],
-            [
-                HttpImportFormat::Curl,
-                HttpImportFormat::Har,
-                HttpImportFormat::YApi,
-            ],
-        ] {
-            let mut cards = div().flex().gap_2();
-            for format in row {
-                cards = cards.child(self.http_import_format_card(
-                    format,
-                    draft.format == format,
-                    colors,
-                    cx,
-                ));
-            }
-            types = types.child(cards);
-        }
-
+    /// 本地导入文件选择行；自定义导入与非自定义导入共用。
+    fn http_import_file_row(
+        &self,
+        draft: &HttpImportDraft,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let file_text = draft
             .file
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| tr("app.http.import_no_file").to_string());
-        let file_row = div()
+        div()
             .flex()
             .items_center()
             .gap_2()
@@ -14193,6 +14510,995 @@ impl NavicatMain {
                     .label(tr("app.http.import_choose_file"))
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.http_import_choose_file(cx))),
+            )
+    }
+
+    /// 本次执行参数：自动识别变量、环境值预填、手动增删，以及 raw JSON 覆盖。
+    fn http_import_params_section(
+        &self,
+        draft: &HttpImportDraft,
+        request: &fluxdb_core::SavedHttpRequest,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let has_body = http_import_request_has_json_body(request);
+        let active_tab = if has_body {
+            draft.params_tab
+        } else {
+            HttpImportParamsTab::Variables
+        };
+        let tab_button = |tab: HttpImportParamsTab,
+                          label: SharedString,
+                          selector: &'static str,
+                          selected: bool,
+                          colors: UiColors,
+                          cx: &mut Context<Self>| {
+            div()
+                .id(selector)
+                .debug_selector(move || selector.to_string())
+                .h(px(22.))
+                .px_1p5()
+                .rounded(px(3.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(ui_text_size(10.5))
+                .text_color(if selected { colors.text } else { colors.muted })
+                .when(selected, |this| {
+                    this.bg(colors.panel_bg)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .shadow_sm()
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(draft) = this.http_import_modal.as_mut() {
+                            draft.params_tab = tab;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(label)
+        };
+        let tabs = div()
+            .flex()
+            .gap_0p5()
+            .p_0p5()
+            .rounded(px(4.))
+            .bg(colors.panel_alt)
+            .child(tab_button(
+                HttpImportParamsTab::Variables,
+                tr("app.http.import_params_variables"),
+                "http-import-params-tab:variables",
+                active_tab == HttpImportParamsTab::Variables,
+                colors,
+                cx,
+            ))
+            .when(has_body, |this| {
+                this.child(tab_button(
+                    HttpImportParamsTab::Body,
+                    tr("app.http.import_params_body"),
+                    "http-import-params-tab:body",
+                    active_tab == HttpImportParamsTab::Body,
+                    colors,
+                    cx,
+                ))
+            });
+
+        let header = div()
+            .h(px(28.))
+            .px_2()
+            .border_b_1()
+            .border_color(colors.border_soft)
+            .bg(colors.panel_bg)
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_size(ui_text_size(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(tr("app.http.import_params_title")),
+            )
+            .child(
+                div()
+                    .h(px(17.))
+                    .px_1()
+                    .rounded(px(3.))
+                    .bg(colors.panel_alt)
+                    .text_size(ui_text_size(9.5))
+                    .text_color(colors.muted)
+                    .flex()
+                    .items_center()
+                    .child(tr("app.http.import_params_run_only")),
+            )
+            .child(div().flex_1())
+            .child(tabs)
+            .when(
+                active_tab == HttpImportParamsTab::Variables,
+                |this| {
+                    this.child(
+                        Button::new("http-import-params-add")
+                            .debug_selector(|| "http-import-params-add".to_string())
+                            .label(tr("app.http.import_params_add"))
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.http_import_add_param_row(window, cx);
+                            })),
+                    )
+                },
+            );
+
+        let panel = if active_tab == HttpImportParamsTab::Body {
+            let border_color = if draft.body_override_error.is_some() {
+                colors.danger
+            } else {
+                colors.border
+            };
+            div()
+                .p_2()
+                .debug_selector(|| "http-import-params-body".to_string())
+                .child(
+                    div()
+                        .rounded(colors.radius)
+                        .border_1()
+                        .border_color(border_color)
+                        .bg(colors.input_bg)
+                        .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                        .child(Textarea::new(&draft.body_override).h(px(78.))),
+                )
+        } else {
+            let mut rows = div().flex().flex_col();
+            if draft.param_rows.is_empty() {
+                rows = rows.child(
+                    div()
+                        .px_2()
+                        .py_3()
+                        .text_size(ui_text_size(11.))
+                        .text_color(colors.muted)
+                        .child(tr("app.http.import_params_empty")),
+                );
+            }
+            for (index, row) in draft.param_rows.iter().enumerate() {
+                let source = match row.source {
+                    HttpImportVarSource::Url => tr("app.http.import_params_source_url"),
+                    HttpImportVarSource::Header => tr("app.http.import_params_source_header"),
+                    HttpImportVarSource::Body => tr("app.http.import_params_source_body"),
+                    HttpImportVarSource::Custom => tr("app.http.import_params_source_custom"),
+                };
+                let key = if let Some(name) = &row.name {
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                        .text_size(ui_text_size(10.5))
+                        .child(SharedString::from(format!("{{{{{name}}}}}")))
+                } else if let Some(name_input) = &row.name_input {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(26.))
+                        .px_1()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.input_bg)
+                        .flex()
+                        .items_center()
+                        .child(
+                            Input::new(name_input)
+                                .h(px(24.))
+                                .border_0()
+                                .bg(gpui::transparent_black()),
+                        )
+                } else {
+                    div()
+                };
+                let mut row_el = div()
+                    .py_1()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .when(index > 0, |this| {
+                        this.border_t_1().border_color(colors.border_soft)
+                    })
+                    .child(
+                        div()
+                            .w(px(178.))
+                            .flex_none()
+                            .min_w(px(0.))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().min_w(px(0.)).child(key))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .rounded(px(3.))
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.panel_bg)
+                                    .px_1()
+                                    .py_0p5()
+                                    .text_size(ui_text_size(9.))
+                                    .text_color(colors.muted)
+                                    .child(source),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h(px(26.))
+                            .px_1()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.input_bg)
+                            .flex()
+                            .items_center()
+                            .child(
+                                Input::new(&row.value_input)
+                                    .h(px(24.))
+                                    .border_0()
+                                    .bg(gpui::transparent_black()),
+                            ),
+                    );
+                if row.source == HttpImportVarSource::Custom {
+                    let remove_selector = format!("http-import-param-remove:{index}");
+                    row_el = row_el.child(
+                        Button::new(SharedString::from(format!(
+                            "http-import-param-remove-{index}"
+                        )))
+                        .debug_selector(move || remove_selector.clone())
+                        .xsmall()
+                        .ghost()
+                        .tooltip(tr("app.http.import_params_delete"))
+                        .child(app_icon(AppIcon::Trash, 12., colors.muted))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.http_import_remove_param_row(index, cx);
+                        })),
+                    );
+                }
+                rows = rows.child(row_el);
+            }
+            rows
+        };
+
+        let body_error = (active_tab == HttpImportParamsTab::Body)
+            .then(|| draft.body_override_error.clone())
+            .flatten();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_alt)
+                    .overflow_hidden()
+                    .child(header)
+                    .child(panel),
+            )
+            .when_some(body_error, |this, error| {
+                this.child(
+                    div()
+                        .text_size(ui_text_size(10.5))
+                        .text_color(colors.danger)
+                        .child(SharedString::from(error)),
+                )
+            })
+    }
+
+    fn http_import_modal(&mut self, colors: UiColors, cx: &mut Context<Self>) -> Div {
+        let Some(draft) = self.http_import_modal.clone() else {
+            return div();
+        };
+        let mut types = div().flex().flex_col().gap_2();
+        for row in [
+            vec![
+                HttpImportFormat::OpenApi,
+                HttpImportFormat::Swagger,
+                HttpImportFormat::Postman,
+                HttpImportFormat::Custom,
+            ],
+            vec![
+                HttpImportFormat::Curl,
+                HttpImportFormat::Har,
+                HttpImportFormat::YApi,
+            ],
+        ] {
+            let mut cards = div().flex().gap_2();
+            for format in row {
+                cards = cards.child(self.http_import_format_card(
+                    format,
+                    draft.format == format,
+                    colors,
+                    cx,
+                ));
+            }
+            types = types.child(cards);
+        }
+
+        // 自定义导入的数据来源：本地文件或已有请求。选择请求后执行它并只取响应正文。
+        let selected_request = draft.request_id.as_ref().and_then(|id| {
+            self.http_saved_requests
+                .iter()
+                .find(|request| &request.id == id && !request.is_websocket())
+                .cloned()
+        });
+        let data_source_section = (draft.format == HttpImportFormat::Custom).then(|| {
+            let source_tab = |source: HttpImportDataSource,
+                             label: SharedString,
+                             selector: &'static str,
+                             selected: bool,
+                             colors: UiColors,
+                             cx: &mut Context<Self>| {
+                let mut tab = div()
+                    .id(selector)
+                    .debug_selector(move || selector.to_string())
+                    .flex_1()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(colors.radius)
+                    .cursor_pointer()
+                    .text_size(ui_text_size(12.))
+                    .text_color(if selected { colors.text } else { colors.muted })
+                    .when(selected, |this| this.bg(colors.panel_bg).shadow_sm())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(draft) = this.http_import_modal.as_mut() {
+                                draft.data_source = source;
+                                draft.confirm_run = false;
+                                draft.request_picker_anchor = None;
+                            }
+                            this.http_import_persist_defaults(cx);
+                            cx.notify();
+                        }),
+                    );
+                tab = tab.child(label);
+                tab
+            };
+            let tabs = div()
+                .flex()
+                .gap_1()
+                .p_1()
+                .rounded(colors.radius)
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.panel_alt)
+                .child(source_tab(
+                    HttpImportDataSource::File,
+                    tr("app.http.import_source_file"),
+                    "http-import-source:file",
+                    draft.data_source == HttpImportDataSource::File,
+                    colors,
+                    cx,
+                ))
+                .child(source_tab(
+                    HttpImportDataSource::Request,
+                    tr("app.http.import_source_request"),
+                    "http-import-source:request",
+                    draft.data_source == HttpImportDataSource::Request,
+                    colors,
+                    cx,
+                ));
+
+            let request_content = if let Some(request) = &selected_request {
+                let method = HttpMethod::parse(&request.method).unwrap_or(HttpMethod::Get);
+                let method_color = http_method_color(method, colors);
+                let env_name = self
+                    .http_import_request_environment(request)
+                    .and_then(|id| {
+                        self.controller
+                            .state()
+                            .settings
+                            .http_environments
+                            .iter()
+                            .find(|env| env.id == id)
+                            .map(|env| env.name.clone())
+                    })
+                    .unwrap_or_else(|| tr("app.http.import_request_no_env").to_string());
+                div()
+                    .debug_selector(|| "http-import-request".to_string())
+                    .h(px(44.))
+                    .px_2()
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.input_bg)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(move |style| style.border_color(colors.muted))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            if let Some(draft) = this.http_import_modal.as_mut() {
+                                draft.request_picker_anchor =
+                                    if draft.request_picker_anchor.is_some() {
+                                        None
+                                    } else {
+                                        Some(event.position)
+                                    };
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .text_size(ui_text_size(10.5))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(method_color)
+                            .child(SharedString::from(method.as_str().to_string())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(ui_text_size(12.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(SharedString::from(request.name.clone())),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(ui_text_size(10.5))
+                                    .text_color(colors.muted)
+                                    .child(SharedString::from(request.url.clone())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(96.))
+                            .truncate()
+                            .rounded(px(4.))
+                            .bg(colors.panel_alt)
+                            .px_1p5()
+                            .py_0p5()
+                            .text_size(ui_text_size(10.))
+                            .text_color(colors.muted)
+                            .child(SharedString::from(env_name)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(ui_text_size(11.))
+                            .text_color(colors.info)
+                            .child(tr("app.http.import_request_change")),
+                    )
+            } else {
+                div()
+                    .debug_selector(|| "http-import-request-pick".to_string())
+                    .h(px(44.))
+                    .px_2()
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.input_bg)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(move |style| style.border_color(colors.muted))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            if let Some(draft) = this.http_import_modal.as_mut() {
+                                draft.request_picker_anchor =
+                                    if draft.request_picker_anchor.is_some() {
+                                        None
+                                    } else {
+                                        Some(event.position)
+                                    };
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(app_icon_box(AppIcon::Globe, 14., 10., colors.muted))
+                    .child(
+                        div()
+                            .text_size(ui_text_size(12.))
+                            .text_color(colors.muted)
+                            .child(tr("app.http.import_request_pick")),
+                    )
+            };
+
+            let params_section = (draft.data_source == HttpImportDataSource::Request)
+                .then_some(selected_request.as_ref())
+                .flatten()
+                .map(|request| self.http_import_params_section(&draft, request, colors, cx));
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(ui_text_size(12.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(tr("app.http.import_data_source")),
+                )
+                .child(tabs)
+                .child(match draft.data_source {
+                    HttpImportDataSource::File => self.http_import_file_row(&draft, colors, cx),
+                    HttpImportDataSource::Request => request_content,
+                })
+                .when_some(params_section, |this, section| this.child(section))
+        });
+
+        let request_picker = draft.request_picker_anchor.map(|anchor| {
+            let query = draft.request_search.read(cx).value().trim().to_lowercase();
+            let entries: Vec<(
+                String,
+                String,
+                HttpMethod,
+                String,
+                String,
+                String,
+            )> = self
+                .http_saved_requests
+                .iter()
+                .filter(|request| !request.is_websocket())
+                .filter_map(|request| {
+                    let folder = http_folder_path(&self.http_folders, request.folder_id.as_deref());
+                    let method = HttpMethod::parse(&request.method).unwrap_or(HttpMethod::Get);
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        request.name,
+                        request.url,
+                        folder,
+                        method.as_str()
+                    )
+                    .to_lowercase();
+                    if !query.is_empty() && !haystack.contains(&query) {
+                        return None;
+                    }
+                    Some((
+                        request.id.clone(),
+                        request.name.clone(),
+                        method,
+                        request.url.clone(),
+                        folder,
+                        request.method.clone(),
+                    ))
+                })
+                .collect();
+            let mut rows = div()
+                .id("http-import-request-list")
+                .debug_selector(|| "http-import-request-list".to_string())
+                .max_h(px(238.))
+                .overflow_y_scroll()
+                .p_1()
+                .flex()
+                .flex_col()
+                .gap_0p5();
+            if entries.is_empty() {
+                rows = rows.child(
+                    div()
+                        .px_2()
+                        .py_4()
+                        .text_size(ui_text_size(11.))
+                        .text_color(colors.muted)
+                        .child(tr("app.http.import_request_empty")),
+                );
+            }
+            for (id, name, method, url, folder, raw_method) in entries {
+                let selector = format!("http-import-request-option:{id}");
+                let click_id = id.clone();
+                let search = draft.request_search.clone();
+                rows = rows.child(
+                    div()
+                        .id(SharedString::from(format!("http-import-request-row:{id}")))
+                        .debug_selector({
+                            let selector = selector.clone();
+                            move || selector.clone()
+                        })
+                        .h(px(46.))
+                        .px_2()
+                        .rounded(colors.radius * 0.5)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(colors.hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.http_import_select_request(click_id.clone(), window, cx);
+                                search.update(cx, |input, cx| {
+                                    input.set_value(String::new(), window, cx)
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(42.))
+                                .text_size(ui_text_size(10.5))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(http_method_color(method, colors))
+                                .child(SharedString::from(raw_method)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(ui_text_size(12.))
+                                        .child(SharedString::from(name)),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(ui_text_size(10.5))
+                                        .text_color(colors.muted)
+                                        .child(SharedString::from(if folder.is_empty() {
+                                            url
+                                        } else {
+                                            format!("{folder} · {url}")
+                                        })),
+                                ),
+                        ),
+                );
+            }
+            let mut popup = div()
+                .w(px(420.))
+                .rounded(colors.radius_lg)
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.panel_bg)
+                .shadow_md()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .p_2()
+                        .border_b_1()
+                        .border_color(colors.border_soft)
+                        .bg(colors.panel_alt)
+                        .child(
+                            div()
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(colors.radius)
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.input_bg)
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(app_icon(AppIcon::Search, 13., colors.muted))
+                                .child(
+                                    Input::new(&draft.request_search)
+                                        .h(px(26.))
+                                        .border_0()
+                                        .bg(gpui::transparent_black()),
+                                ),
+                        ),
+                )
+                .child(rows);
+            popup = popup.debug_selector(|| "http-import-request-picker".to_string());
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .position(point(anchor.x, anchor.y + px(4.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(popup),
+            )
+            .with_priority(2)
+        });
+
+        let import_scripts: Vec<(String, String)> = self
+            .http_scripts
+            .iter()
+            .filter(|script| script.kind == fluxdb_core::HttpScriptKind::Import)
+            .map(|script| (script.id.clone(), script.name.clone()))
+            .collect();
+        let script_library_owner = cx.entity();
+        let script_section = (draft.format == HttpImportFormat::Custom).then(|| {
+            let script_text = match draft.script.as_ref() {
+                Some(HttpImportScriptSource::File(path)) => path.display().to_string(),
+                Some(HttpImportScriptSource::Library { id }) => self
+                    .http_scripts
+                    .iter()
+                    .find(|script| {
+                        &script.id == id && script.kind == fluxdb_core::HttpScriptKind::Import
+                    })
+                    .map(|script| {
+                        format!(
+                            "{} · {}",
+                            tr("app.http.import_script_library"),
+                            script.name
+                        )
+                    })
+                    .unwrap_or_else(|| tr("app.http.import_script_missing").to_string()),
+                None => tr("app.http.import_no_script").to_string(),
+            };
+            let has_script = draft.script.is_some();
+            let entries = import_scripts.clone();
+            let has_entries = !entries.is_empty();
+            let owner_for_menu = script_library_owner.clone();
+            let library_button = Button::new("http-import-choose-library")
+                .debug_selector(|| "http-import-choose-library".to_string())
+                .label(tr("app.http.import_script_library"))
+                .small()
+                .dropdown_caret(true)
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    let mut menu = menu.min_w(px(240.));
+                    for (script_id, name) in entries.clone() {
+                        let owner = owner_for_menu.clone();
+                        let click_id = script_id.clone();
+                        let item_selector = format!("http-import-script-library:{script_id}");
+                        menu = menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                div()
+                                    .debug_selector({
+                                        let selector = item_selector.clone();
+                                        move || selector.clone()
+                                    })
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_2()
+                                    .py_2()
+                                    .child(app_icon_box(
+                                        AppIcon::FileSql,
+                                        14.,
+                                        11.,
+                                        colors.muted,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(ui_text_size(12.))
+                                            .child(name.clone()),
+                                    )
+                            })
+                            .on_click(move |_, _, cx| {
+                                let script_id = click_id.clone();
+                                owner.update(cx, |this, cx| {
+                                    if let Some(draft) = this.http_import_modal.as_mut() {
+                                        draft.script =
+                                            Some(HttpImportScriptSource::Library {
+                                                id: script_id,
+                                            });
+                                    }
+                                    this.http_import_persist_defaults(cx);
+                                    cx.notify();
+                                });
+                            }),
+                        );
+                    }
+                    if !has_entries {
+                        menu = menu.item(PopupMenuItem::element(move |_, _| {
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_2()
+                                .child(app_icon_box(
+                                    AppIcon::FileSql,
+                                    14.,
+                                    11.,
+                                    colors.muted,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(ui_text_size(12.))
+                                        .text_color(colors.muted)
+                                        .child(tr("app.http.script_library_import_empty_title")),
+                                )
+                        }));
+                    }
+                    let owner = owner_for_menu.clone();
+                    menu.separator().item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_2()
+                                .child(app_icon_box(
+                                    AppIcon::List,
+                                    14.,
+                                    11.,
+                                    colors.muted,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(ui_text_size(12.))
+                                        .child(tr("app.http.script_library_manage")),
+                                )
+                        })
+                        .on_click(move |_, window, cx| {
+                            owner.update(cx, |this, cx| {
+                                this.http_script_library_open_modal(
+                                    fluxdb_core::HttpScriptKind::Import,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                    )
+                });
+            let script_row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .debug_selector(|| "http-import-script-file".to_string())
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(30.))
+                        .px_2()
+                        .rounded(colors.radius)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.input_bg)
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(ui_text_size(11.5))
+                                .text_color(if has_script {
+                                    colors.text
+                                } else {
+                                    colors.muted
+                                })
+                                .child(SharedString::from(script_text)),
+                        ),
+                )
+                .child(
+                    Button::new("http-import-choose-script")
+                        .debug_selector(|| "http-import-choose-script".to_string())
+                        .label(tr("app.http.import_choose_file"))
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.http_import_choose_script(cx))),
+                )
+                .child(library_button);
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(ui_text_size(12.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(tr("app.http.import_script_file")),
+                )
+                .child(script_row)
+        });
+
+        let folder_option = |strategy: HttpImportFolderStrategy,
+                             label: SharedString,
+                             selector: &'static str,
+                             selected: bool,
+                             colors: UiColors,
+                             cx: &mut Context<Self>| {
+            div()
+                .id(selector)
+                .debug_selector(move || selector.to_string())
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .truncate()
+                .rounded(colors.radius)
+                .cursor_pointer()
+                .text_size(ui_text_size(11.))
+                .text_color(if selected { colors.text } else { colors.muted })
+                .when(selected, |this| this.bg(colors.panel_bg).shadow_sm())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(draft) = this.http_import_modal.as_mut() {
+                            draft.folder_strategy = strategy;
+                        }
+                        this.http_import_persist_defaults(cx);
+                        cx.notify();
+                    }),
+                )
+                .child(label)
+        };
+        let current_folder_label = if draft.folder.is_some() {
+            tr("app.http.import_folder_current")
+        } else {
+            tr("app.http.import_folder_root")
+        };
+        let folder_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(ui_text_size(12.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(tr("app.http.import_folder")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .p_1()
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.panel_alt)
+                    .child(folder_option(
+                        HttpImportFolderStrategy::Document,
+                        tr("app.http.import_folder_document"),
+                        "http-import-folder:document",
+                        draft.folder_strategy == HttpImportFolderStrategy::Document,
+                        colors,
+                        cx,
+                    ))
+                    .child(folder_option(
+                        HttpImportFolderStrategy::NewFolder,
+                        tr("app.http.import_folder_new"),
+                        "http-import-folder:new",
+                        draft.folder_strategy == HttpImportFolderStrategy::NewFolder,
+                        colors,
+                        cx,
+                    ))
+                    .child(folder_option(
+                        HttpImportFolderStrategy::CurrentFolder,
+                        current_folder_label,
+                        "http-import-folder:current",
+                        draft.folder_strategy == HttpImportFolderStrategy::CurrentFolder,
+                        colors,
+                        cx,
+                    )),
+            )
+            .when(
+                draft.folder_strategy == HttpImportFolderStrategy::NewFolder,
+                |this| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "http-import-folder-name".to_string())
+                            .rounded(colors.radius)
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.input_bg)
+                            .child(
+                                Input::new(&draft.folder_name)
+                                    .h(px(30.))
+                                    .border_0()
+                                    .bg(gpui::transparent_black()),
+                            ),
+                    )
+                },
             );
 
         let header = div()
@@ -14229,7 +15535,11 @@ impl NavicatMain {
             );
 
         let content = div()
+            .id("http-import-content")
             .p_4()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_4()
@@ -14246,20 +15556,82 @@ impl NavicatMain {
                     )
                     .child(types),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
+            .when(
+                draft.format != HttpImportFormat::Custom,
+                |content| {
+                    // cURL 是命令文本，直接粘贴即可，不再要求先存成文件。
+                    let is_curl = draft.format == HttpImportFormat::Curl;
+                    content.child(
                         div()
-                            .text_size(ui_text_size(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(tr("app.http.import_file")),
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(12.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(if is_curl {
+                                        tr("app.http.import_curl_text")
+                                    } else {
+                                        tr("app.http.import_file")
+                                    }),
+                            )
+                            .when(is_curl, |this| {
+                                this.child(
+                                    div()
+                                        .debug_selector(|| "http-import-curl-text".to_string())
+                                        .rounded(colors.radius)
+                                        .border_1()
+                                        .border_color(colors.border)
+                                        .bg(colors.input_bg)
+                                        .font_family(crate::PLATFORM_MONOSPACE_FONT)
+                                        .child(Textarea::new(&draft.curl_text).h(px(110.))),
+                                )
+                            })
+                            .when(!is_curl, |this| {
+                                this.child(self.http_import_file_row(&draft, colors, cx))
+                            }),
                     )
-                    .child(file_row),
-            );
+                },
+            )
+            .when_some(data_source_section, |content, section| {
+                content.child(section)
+            })
+            .when_some(script_section, |content, section| content.child(section))
+            .child(folder_section);
 
+        let folder_name_missing = draft.folder_strategy == HttpImportFolderStrategy::NewFolder
+            && draft.folder_name.read(cx).value().trim().is_empty();
+        let import_disabled = folder_name_missing
+            || if draft.format == HttpImportFormat::Curl {
+                draft.curl_text.read(cx).value().trim().is_empty()
+            } else if draft.format == HttpImportFormat::Custom
+                && draft.data_source == HttpImportDataSource::Request
+            {
+                draft.request_id.is_none() || draft.script.is_none()
+            } else {
+                draft.file.is_none()
+                    || (draft.format == HttpImportFormat::Custom && draft.script.is_none())
+            };
+        let confirm_hint = draft.confirm_run.then(|| {
+            let method = selected_request
+                .as_ref()
+                .map(|request| request.method.clone())
+                .unwrap_or_default();
+            div()
+                .mx_4()
+                .mb_3()
+                .px_2()
+                .py_1p5()
+                .rounded(colors.radius)
+                .bg(colors.warning.opacity(0.12))
+                .text_size(ui_text_size(11.))
+                .text_color(colors.warning)
+                .child(
+                    tr("app.http.import_request_confirm")
+                        .replace("%{method}", &method.to_uppercase()),
+                )
+        });
         let footer = div()
             .h(px(60.))
             .flex_none()
@@ -14282,7 +15654,7 @@ impl NavicatMain {
                     .label(tr("app.http.import"))
                     .small()
                     .primary()
-                    .disabled(draft.file.is_none())
+                    .disabled(import_disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.http_import_run(cx))),
             );
 
@@ -14305,6 +15677,7 @@ impl NavicatMain {
             .child(
                 div()
                     .w(px(560.))
+                    .max_h(gpui::relative(0.88))
                     .rounded(colors.radius_lg)
                     .border_1()
                     .border_color(colors.border)
@@ -14321,10 +15694,30 @@ impl NavicatMain {
                     .flex()
                     .flex_col()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(draft.request_picker_anchor.is_some(), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(draft) = this.http_import_modal.as_mut() {
+                                            draft.request_picker_anchor = None;
+                                        }
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }),
+                                ),
+                        )
+                    })
                     .child(header)
                     .child(content)
+                    .when_some(confirm_hint, |this, hint| this.child(hint))
                     .child(footer),
             )
+            .when_some(request_picker, |this, popup| this.child(popup))
     }
 
     fn http_cookie_modal(
@@ -15527,7 +16920,7 @@ impl NavicatMain {
                     value: value.into_owned(),
                     enabled: true,
                     is_file: false,
-                    content_type: String::new(),
+                    description: String::new(),
                 })
                 .collect();
         }
@@ -15762,6 +17155,7 @@ impl NavicatMain {
             .get(folder_id)
             .cloned()
             .unwrap_or_else(|| http_new_id("http-folder"));
+        let copy_name = self.http_copy_folder_name(&original.name, parent.as_deref());
         let mut new_folders = Vec::new();
         for folder in &subtree {
             let new_parent = if folder.id == *folder_id {
@@ -15775,7 +17169,11 @@ impl NavicatMain {
             new_folders.push(fluxdb_core::HttpFolder {
                 id: id_map.get(&folder.id).cloned().unwrap_or_default(),
                 parent_id: new_parent,
-                name: folder.name.clone(),
+                name: if folder.id == *folder_id {
+                    copy_name.clone()
+                } else {
+                    folder.name.clone()
+                },
                 sort_order: folder.sort_order,
             });
         }
@@ -15844,6 +17242,21 @@ impl NavicatMain {
         self.http_focus_folder = Some(new_root);
         self.show_message(tr("app.http.duplicated"), AppMessageKind::Info, cx);
         cx.notify();
+    }
+
+    /// 复制文件夹的名称：原名 + copy；同父级已存在时追加序号。
+    fn http_copy_folder_name(&self, base: &str, parent: Option<&str>) -> String {
+        let mut index = 1;
+        loop {
+            let mut candidate = tr("app.http.copy_suffix").replace("%{name}", base);
+            if index > 1 {
+                candidate.push_str(&format!(" {index}"));
+            }
+            if self.http_child_folder_id(parent, &candidate, &[]).is_none() {
+                return candidate;
+            }
+            index += 1;
+        }
     }
 
     /// 拖拽移动：`pos` 决定插到目标前 / 内 / 后；非法落点直接忽略。
@@ -16858,17 +18271,186 @@ impl NavicatMain {
     }
 
     /// 打开导入弹框；文件夹菜单打开时导入内容挂到该文件夹下。
-    fn http_import_open(&mut self, folder: Option<&str>, cx: &mut Context<Self>) {
+    fn http_import_open(
+        &mut self,
+        window: &mut Window,
+        folder: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self._http_import_task = None;
+        let request_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("app.http.import_request_search"))
+        });
+        self._http_import_search_subscription = Some(cx.subscribe(
+            &request_search,
+            |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        let body_override = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+        self._http_import_body_subscription = Some(cx.subscribe(
+            &body_override,
+            |this: &mut NavicatMain, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Some(draft) = this.http_import_modal.as_mut()
+                {
+                    draft.body_override_error = None;
+                    cx.notify();
+                }
+            },
+        ));
+        let curl_text = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(5)
+                .placeholder(tr("app.http.import_curl_placeholder"))
+        });
+        self._http_import_curl_subscription = Some(cx.subscribe(
+            &curl_text,
+            |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        let folder_name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("app.http.import_folder_name_placeholder"))
+        });
+        self._http_import_folder_subscription = Some(cx.subscribe(
+            &folder_name,
+            |_: &mut NavicatMain, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
         self.http_import_modal = Some(HttpImportDraft {
             format: HttpImportFormat::OpenApi,
             folder: folder.map(str::to_string),
+            folder_strategy: HttpImportFolderStrategy::Document,
+            folder_name,
             file: None,
+            curl_text,
+            script: None,
+            data_source: HttpImportDataSource::File,
+            request_id: None,
+            request_picker_anchor: None,
+            request_search,
+            confirm_run: false,
+            params_tab: HttpImportParamsTab::Variables,
+            param_rows: Vec::new(),
+            body_override,
+            body_override_initial: String::new(),
+            body_override_error: None,
         });
         cx.notify();
     }
 
+    /// 切到自定义导入时恢复上次的数据来源、请求、脚本与目录策略；失效引用直接清空。
+    fn http_import_restore_custom_defaults(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let defaults = self
+            .controller
+            .state()
+            .settings
+            .http_import_defaults
+            .clone();
+        let source = match defaults.source.as_str() {
+            "request" => HttpImportDataSource::Request,
+            _ => HttpImportDataSource::File,
+        };
+        let strategy = match defaults.folder_strategy.as_str() {
+            "new" => HttpImportFolderStrategy::NewFolder,
+            "current" => HttpImportFolderStrategy::CurrentFolder,
+            _ => HttpImportFolderStrategy::Document,
+        };
+        let request_id = defaults.request_id.filter(|id| {
+            self.http_saved_requests
+                .iter()
+                .any(|request| &request.id == id && !request.is_websocket())
+        });
+        let script = defaults
+            .script_id
+            .filter(|id| {
+                self.http_scripts.iter().any(|script| {
+                    &script.id == id && script.kind == fluxdb_core::HttpScriptKind::Import
+                })
+            })
+            .map(|id| HttpImportScriptSource::Library { id })
+            .or_else(|| {
+                defaults
+                    .script_path
+                    .filter(|path| std::path::Path::new(path).is_file())
+                    .map(|path| HttpImportScriptSource::File(path.into()))
+            });
+        let folder_name = self.http_import_modal.as_mut().map(|draft| {
+            draft.data_source = source;
+            draft.folder_strategy = strategy;
+            draft.request_id = request_id.clone();
+            draft.script = script;
+            draft.folder_name.clone()
+        });
+        if let Some(input) = folder_name
+            && !defaults.folder_name.is_empty()
+        {
+            input.update(cx, |input, cx| input.set_value(defaults.folder_name, window, cx));
+        }
+        if let Some(request_id) = request_id {
+            self.http_import_select_request(request_id, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 持久化导入弹框的选择；变量、Body 覆盖、请求头和凭据一律不落库。
+    fn http_import_persist_defaults(&mut self, cx: &mut Context<Self>) {
+        let defaults = {
+            let Some(draft) = self.http_import_modal.as_ref() else {
+                return;
+            };
+            // 只记自定义导入，避免普通格式导入覆盖上次的自定义配置。
+            if draft.format != HttpImportFormat::Custom {
+                return;
+            }
+            let (script_id, script_path) = match draft.script.as_ref() {
+                Some(HttpImportScriptSource::Library { id }) => (Some(id.clone()), None),
+                Some(HttpImportScriptSource::File(path)) => {
+                    (None, Some(path.display().to_string()))
+                }
+                None => (None, None),
+            };
+            fluxdb_core::HttpImportDefaults {
+                source: http_import_source_key(draft.data_source).to_string(),
+                request_id: draft.request_id.clone(),
+                script_id,
+                script_path,
+                folder_strategy: http_import_folder_strategy_key(draft.folder_strategy)
+                    .to_string(),
+                folder_name: draft.folder_name.read(cx).value().trim().to_string(),
+            }
+        };
+        let mut settings = self.controller.state().settings.clone();
+        if settings.http_import_defaults == defaults {
+            return;
+        }
+        settings.http_import_defaults = defaults;
+        let _ = self.controller.dispatch(AppCommand::SaveSettings(settings));
+        let _ = self
+            .storage
+            .save_settings(&self.controller.state().settings);
+    }
+
     fn http_import_close(&mut self, cx: &mut Context<Self>) {
+        self.http_import_persist_defaults(cx);
+        self._http_import_task = None;
         self.http_import_modal = None;
+        self._http_import_search_subscription = None;
+        self._http_import_body_subscription = None;
+        self._http_import_curl_subscription = None;
+        self._http_import_folder_subscription = None;
         cx.notify();
     }
 
@@ -16920,11 +18502,365 @@ impl NavicatMain {
         cx.notify();
     }
 
+    /// 选择自定义导入的 JS 转换脚本。
+    fn http_import_choose_script(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("app.http.import_choose_script")),
+        });
+        self._file_picker_task = Some(cx.spawn(async move |view, cx| {
+            let result = receiver.await;
+            cx.update(|cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(path) = paths.into_iter().next()
+                                && let Some(draft) = this.http_import_modal.as_mut()
+                            {
+                                draft.script = Some(HttpImportScriptSource::File(path));
+                            }
+                            this.http_import_persist_defaults(cx);
+                        }
+                        Ok(Ok(None)) => {}
+                        Ok(Err(error)) => {
+                            this.show_message(
+                                tr("app.http.import_choose_failed")
+                                    .replace("%{error}", &error.to_string()),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            this.show_message(
+                                tr("app.http.import_choose_failed")
+                                    .replace("%{error}", &error.to_string()),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        }));
+        cx.notify();
+    }
+
+    /// 选中已有请求时重建本次参数：自动识别的变量用环境值预填，缺失则留空。
+    fn http_import_select_request(
+        &mut self,
+        request_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(saved) = self
+            .http_saved_requests
+            .iter()
+            .find(|request| request.id == request_id && !request.is_websocket())
+            .cloned()
+        else {
+            return;
+        };
+        let env_values = self
+            .http_import_request_environment(&saved)
+            .map(|id| self.http_env_values_for_send(&id))
+            .unwrap_or_default();
+        let specs = self.http_import_param_specs(&saved);
+        let mut rows = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let value = env_values.get(&spec.name).cloned().unwrap_or_default();
+            let value_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr("app.http.import_params_value_placeholder"))
+                    .default_value(value)
+            });
+            rows.push(HttpImportVarRow {
+                name: Some(spec.name),
+                name_input: None,
+                value_input,
+                source: spec.source,
+            });
+        }
+        let has_json_body = http_import_request_has_json_body(&saved);
+        let body_text = if has_json_body {
+            saved.body.clone()
+        } else {
+            String::new()
+        };
+        let body_override = self
+            .http_import_modal
+            .as_ref()
+            .map(|draft| draft.body_override.clone());
+        if let Some(draft) = self.http_import_modal.as_mut() {
+            draft.request_id = Some(request_id);
+            draft.request_picker_anchor = None;
+            draft.confirm_run = false;
+            draft.param_rows = rows;
+            draft.body_override_initial = body_text.clone();
+            draft.body_override_error = None;
+            draft.params_tab = if draft.param_rows.is_empty() && has_json_body {
+                HttpImportParamsTab::Body
+            } else {
+                HttpImportParamsTab::Variables
+            };
+        }
+        if let Some(body_override) = body_override {
+            body_override.update(cx, |input, cx| input.set_value(body_text, window, cx));
+        }
+        self.http_import_persist_defaults(cx);
+        cx.notify();
+    }
+
+    /// 扫描 URL、继承后的请求头和正文里的 `{{name}}`；动态变量不进入本次参数。
+    fn http_import_param_specs(
+        &self,
+        saved: &fluxdb_core::SavedHttpRequest,
+    ) -> Vec<HttpImportParamSpec> {
+        let chain = self.http_folder_inheritance_chain(saved.folder_id.as_deref());
+        let headers = self.http_inherited_headers_for(&chain, &saved.headers);
+        let mut seen = BTreeSet::new();
+        let mut specs = Vec::new();
+        let mut push = |text: &str, source: HttpImportVarSource| {
+            for (_, name) in http_template_spans(text) {
+                let name = name.trim();
+                if name.is_empty()
+                    || fluxdb_app::http_is_dynamic_variable(name)
+                    || !seen.insert(name.to_string())
+                {
+                    continue;
+                }
+                specs.push(HttpImportParamSpec {
+                    name: name.to_string(),
+                    source,
+                });
+            }
+        };
+        push(&saved.url, HttpImportVarSource::Url);
+        push(&headers, HttpImportVarSource::Header);
+        push(&saved.body, HttpImportVarSource::Body);
+        for field in saved.body_fields.iter().filter(|field| field.enabled) {
+            push(&field.value, HttpImportVarSource::Body);
+        }
+        for param in &saved.path_params {
+            push(&param.value, HttpImportVarSource::Url);
+        }
+        specs
+    }
+
+    /// 添加一条自定义本次参数；变量名与值都只存在弹框草稿里。
+    fn http_import_add_param_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("app.http.import_params_name_placeholder"))
+        });
+        let value_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("app.http.import_params_value_placeholder"))
+        });
+        if let Some(draft) = self.http_import_modal.as_mut() {
+            draft.param_rows.push(HttpImportVarRow {
+                name: None,
+                name_input: Some(name_input),
+                value_input,
+                source: HttpImportVarSource::Custom,
+            });
+            draft.params_tab = HttpImportParamsTab::Variables;
+        }
+        cx.notify();
+    }
+
+    fn http_import_remove_param_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(draft) = self.http_import_modal.as_mut()
+            && index < draft.param_rows.len()
+        {
+            draft.param_rows.remove(index);
+        }
+        cx.notify();
+    }
+
+    /// 读取本次参数与 Body 覆盖；空值保留，不做必填校验。
+    fn http_import_overrides(
+        &self,
+        draft: &HttpImportDraft,
+        cx: &Context<Self>,
+    ) -> HttpImportOverrides {
+        HttpImportOverrides {
+            vars: draft
+                .param_rows
+                .iter()
+                .filter_map(|row| {
+                    let name = row.name(cx);
+                    (!name.is_empty()).then(|| (name, row.value(cx)))
+                })
+                .collect(),
+            body_override: {
+                let text = draft.body_override.read(cx).value().to_string();
+                if text == draft.body_override_initial {
+                    String::new()
+                } else {
+                    text
+                }
+            },
+        }
+    }
+
+    /// Body 覆盖只接受 JSON 对象；语法错误时切回 Body 面板并把错误留在行内。
+    fn http_import_validate_body_override(
+        &mut self,
+        saved: &fluxdb_core::SavedHttpRequest,
+        overrides: &HttpImportOverrides,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text = overrides.body_override.trim();
+        if text.is_empty() {
+            if let Some(draft) = self.http_import_modal.as_mut() {
+                draft.body_override_error = None;
+            }
+            return true;
+        }
+        let error = if !http_import_request_has_json_body(saved) {
+            Some(tr("app.http.import_body_not_json_request").to_string())
+        } else {
+            match serde_json::from_str::<serde_json::Value>(text) {
+                Ok(serde_json::Value::Object(_)) => None,
+                Ok(_) => Some(tr("app.http.import_body_not_object").to_string()),
+                Err(error) => Some(
+                    tr("app.http.import_body_invalid")
+                        .replace("%{error}", &error.to_string()),
+                ),
+            }
+        };
+        if let Some(error) = error {
+            if let Some(draft) = self.http_import_modal.as_mut() {
+                draft.params_tab = HttpImportParamsTab::Body;
+                draft.body_override_error = Some(error);
+            }
+            cx.notify();
+            false
+        } else {
+            if let Some(draft) = self.http_import_modal.as_mut() {
+                draft.body_override_error = None;
+            }
+            true
+        }
+    }
+
     /// 读取所选文件并导入；成功后关闭弹框，失败保留以便重选。
     fn http_import_run(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = self.http_import_modal.clone() else {
             return;
         };
+        let new_folder = if draft.folder_strategy == HttpImportFolderStrategy::NewFolder {
+            let name = draft.folder_name.read(cx).value().trim().to_string();
+            if name.is_empty() {
+                self.show_message(
+                    tr("app.http.import_folder_name_required"),
+                    AppMessageKind::Warning,
+                    cx,
+                );
+                return;
+            }
+            Some(name)
+        } else {
+            None
+        };
+        let placement = HttpImportPlacement {
+            target_folder: draft.folder.clone(),
+            strategy: draft.folder_strategy,
+            new_folder,
+        };
+        self.http_import_persist_defaults(cx);
+        if draft.format == HttpImportFormat::Custom {
+            let Some(source) = draft.script.clone() else {
+                self.show_message(
+                    tr("app.http.import_script_missing"),
+                    AppMessageKind::Warning,
+                    cx,
+                );
+                return;
+            };
+            let script = match source {
+                HttpImportScriptSource::File(path) => HttpImportScriptPayload::File(path),
+                HttpImportScriptSource::Library { id } => {
+                    let Some(script) = self.http_scripts.iter().find(|script| {
+                        script.id == id && script.kind == fluxdb_core::HttpScriptKind::Import
+                    }) else {
+                        // 脚本可能在弹框打开后被删除。
+                        self.show_message(
+                            tr("app.http.import_script_missing"),
+                            AppMessageKind::Warning,
+                            cx,
+                        );
+                        return;
+                    };
+                    HttpImportScriptPayload::Source(script.source.clone())
+                }
+            };
+            match draft.data_source {
+                HttpImportDataSource::File => {
+                    let Some(path) = draft.file else {
+                        return;
+                    };
+                    self.http_import_run_custom(path, script, placement, cx);
+                }
+                HttpImportDataSource::Request => {
+                    let Some(saved) = draft.request_id.as_ref().and_then(|id| {
+                        self.http_saved_requests
+                            .iter()
+                            .find(|request| &request.id == id && !request.is_websocket())
+                            .cloned()
+                    }) else {
+                        self.show_message(
+                            tr("app.http.import_request_missing"),
+                            AppMessageKind::Warning,
+                            cx,
+                        );
+                        return;
+                    };
+                    let overrides = self.http_import_overrides(&draft, cx);
+                    if !self.http_import_validate_body_override(&saved, &overrides, cx) {
+                        return;
+                    }
+                    let method = HttpMethod::parse(&saved.method).unwrap_or(HttpMethod::Get);
+                    // 非查询请求可能产生副作用，要求再次点击确认。
+                    if !matches!(method, HttpMethod::Get | HttpMethod::Head)
+                        && !draft.confirm_run
+                    {
+                        if let Some(draft) = self.http_import_modal.as_mut() {
+                            draft.confirm_run = true;
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(draft) = self.http_import_modal.as_mut() {
+                        draft.confirm_run = false;
+                    }
+                    self.http_import_run_saved(saved, script, overrides, placement, cx);
+                }
+            }
+            return;
+        }
+        if draft.format == HttpImportFormat::Curl {
+            let text = draft.curl_text.read(cx).value().to_string();
+            if text.trim().is_empty() {
+                self.show_message(
+                    tr("app.http.import_curl_empty"),
+                    AppMessageKind::Warning,
+                    cx,
+                );
+                return;
+            }
+            if self.http_import_requests(&text, &placement, cx) {
+                self.http_import_modal = None;
+                cx.notify();
+            }
+            return;
+        }
         let Some(path) = draft.file else {
             return;
         };
@@ -16941,19 +18877,515 @@ impl NavicatMain {
                 return;
             }
         };
-        if self.http_import_requests(&text, draft.folder.as_deref(), cx) {
+        if self.http_import_requests(&text, &placement, cx) {
             self.http_import_modal = None;
             cx.notify();
         }
     }
 
-    /// 自动识别文件内容并导入到新的顶层文件夹下，绝不覆盖已有数据。
-    /// 导入到集合或指定文件夹：文件夹菜单导入时，顶层内容挂到该文件夹下，
-    /// 无路径的请求直接落在该文件夹。返回是否导入成功。
+    /// 已保存请求的前置脚本：文件夹继承在前，内联脚本与脚本库条目按保存顺序执行。
+    fn http_import_saved_pre_sources(
+        &self,
+        saved: &fluxdb_core::SavedHttpRequest,
+        chain: &[String],
+    ) -> Vec<String> {
+        let mut sources: Vec<String> = chain
+            .iter()
+            .filter_map(|folder_id| self.http_folder_settings.get(folder_id))
+            .map(|settings| settings.pre_request_source.clone())
+            .filter(|source| !source.trim().is_empty())
+            .collect();
+        let mut selections = saved.pre_request_scripts.clone();
+        normalize_http_script_selections(&mut selections, &saved.pre_request_source);
+        let mut inline_listed = false;
+        for selection in selections {
+            if !selection.enabled {
+                continue;
+            }
+            if selection.script_id.is_empty() {
+                inline_listed = true;
+                if !saved.pre_request_source.trim().is_empty() {
+                    sources.push(saved.pre_request_source.clone());
+                }
+            } else if let Some(script) = self.http_scripts.iter().find(|script| {
+                script.id == selection.script_id
+                    && script.kind == fluxdb_core::HttpScriptKind::Request
+            }) {
+                sources.push(script.source.clone());
+            }
+        }
+        if !inline_listed && !saved.pre_request_source.trim().is_empty() {
+            sources.insert(0, saved.pre_request_source.clone());
+        }
+        sources
+    }
+
+    /// 已保存请求的鉴权：自身配置优先；`inherit` 时从最近文件夹向外找第一个显式配置。
+    fn http_import_saved_auth_config(
+        &self,
+        saved: &fluxdb_core::SavedHttpRequest,
+        chain: &[String],
+    ) -> HttpAuthConfig {
+        let kind = if saved.auth_kind.trim().is_empty() {
+            HttpAuthKind::Inherit
+        } else {
+            HttpAuthKind::from_str(&saved.auth_kind)
+        };
+        if kind == HttpAuthKind::Inherit {
+            for folder_id in chain.iter().rev() {
+                let Some(settings) = self.http_folder_settings.get(folder_id) else {
+                    continue;
+                };
+                let folder_kind = http_folder_auth_kind(settings);
+                if folder_kind == HttpAuthKind::Inherit {
+                    continue;
+                }
+                let mut config = HttpAuthConfig::new(folder_kind);
+                for spec in http_auth_field_specs(folder_kind) {
+                    config.fields.insert(
+                        spec.key.to_string(),
+                        settings
+                            .auth_fields
+                            .get(spec.key)
+                            .cloned()
+                            .unwrap_or_else(|| spec.default.to_string()),
+                    );
+                }
+                return config;
+            }
+            return HttpAuthConfig::new(HttpAuthKind::None);
+        }
+        let mut config = HttpAuthConfig::new(kind);
+        for spec in http_auth_field_specs(kind) {
+            config.fields.insert(
+                spec.key.to_string(),
+                saved
+                    .auth_fields
+                    .get(spec.key)
+                    .cloned()
+                    .unwrap_or_else(|| spec.default.to_string()),
+            );
+        }
+        config
+    }
+
+    /// 把已保存请求展开成一次可执行快照：环境、文件夹继承、Cookie、全局参数、
+    /// 鉴权和传输设置与工作台发送保持一致；不修改已保存记录。
+    fn http_import_saved_request_plan(
+        &mut self,
+        saved: &fluxdb_core::SavedHttpRequest,
+        overrides: &HttpImportOverrides,
+    ) -> Result<HttpImportRequestPlan, String> {
+        let method = HttpMethod::parse(&saved.method).unwrap_or(HttpMethod::Get);
+        let env_id = self.http_import_request_environment(saved);
+        let env_vars = env_id
+            .as_deref()
+            .map(|id| self.http_env_values_for_send(id))
+            .unwrap_or_default();
+        let chain = self.http_folder_inheritance_chain(saved.folder_id.as_deref());
+        let mut vars = self.http_inherited_folder_variables_for(&chain);
+        vars.extend(env_vars);
+        // 本次执行参数最后写入，同名变量覆盖环境/文件夹值；空值也按用户输入生效。
+        vars.extend(overrides.vars.iter().cloned());
+
+        let raw_url = saved.url.trim().to_string();
+        if raw_url.is_empty() {
+            return Err(tr("app.http.import_request_url_missing").to_string());
+        }
+        let target = if http_url_is_absolute(&raw_url) {
+            raw_url.clone()
+        } else {
+            let host = saved
+                .host_override
+                .clone()
+                .unwrap_or_else(|| self.http_env_base_url(env_id.as_deref()));
+            if host.trim().is_empty() {
+                return Err(tr("app.http.host_missing").to_string());
+            }
+            http_join_host_path(&host, &raw_url)
+        };
+
+        let body_kind = HttpBodyKind::parse(&saved.body_kind);
+        let body_language = HttpRawLanguage::parse(&saved.body_language);
+        let fields: Vec<fluxdb_core::HttpBodyField> = saved
+            .body_fields
+            .iter()
+            .filter(|field| field.enabled)
+            .cloned()
+            .collect();
+        let (mut url, mut headers, mut body_text, wire_body) = {
+            let mut dynamic_cache = std::collections::BTreeMap::new();
+            let mut resolve = |text: &str| {
+                let env_resolved = resolve_http_env_template_lossy(text, &vars);
+                fluxdb_app::resolve_http_dynamic_variables(&env_resolved, &mut dynamic_cache)
+            };
+            let path_names = http_path_variable_names(&target);
+            let mut path_values = std::collections::BTreeMap::new();
+            let mut missing = Vec::new();
+            for name in &path_names {
+                let value = saved
+                    .path_params
+                    .iter()
+                    .find(|param| &param.name == name)
+                    .map(|param| param.value.clone())
+                    .unwrap_or_default();
+                if value.trim().is_empty() {
+                    missing.push(name.clone());
+                    continue;
+                }
+                path_values.insert(name.clone(), http_encode_path_segment(&resolve(&value)));
+            }
+            if !missing.is_empty() {
+                return Err(tr("app.http.path_variables_missing")
+                    .replace("%{names}", &missing.join(", ")));
+            }
+            let url = resolve(&http_apply_path_variables(&target, &path_values));
+            let headers = resolve(&self.http_inherited_headers_for(&chain, &saved.headers));
+            let pairs = fields
+                .iter()
+                .map(|field| (field.name.clone(), field.value.clone()))
+                .collect::<Vec<_>>();
+            let (body_text, content_type) =
+                http_body_payload(body_kind, body_language, &saved.body, &pairs);
+            let mut headers = headers;
+            if let Some(content_type) = content_type
+                && matches!(
+                    method,
+                    HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
+                )
+                && !headers.lines().any(|line| {
+                    line.split_once(':')
+                        .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("content-type"))
+                })
+            {
+                headers = if headers.trim().is_empty() {
+                    format!("Content-Type: {content_type}")
+                } else {
+                    format!("{headers}\nContent-Type: {content_type}")
+                };
+            }
+            let body_text = resolve(&body_text);
+            let wire_body = if (body_kind == HttpBodyKind::FormData
+                && fields.iter().any(|field| field.is_file))
+                || body_kind == HttpBodyKind::Binary
+            {
+                let mut resolved_fields = fields.clone();
+                for field in &mut resolved_fields {
+                    if !field.is_file {
+                        field.value = resolve(&field.value);
+                    }
+                }
+                let boundary = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    if !name.trim().eq_ignore_ascii_case("content-type") {
+                        return None;
+                    }
+                    value
+                        .trim()
+                        .strip_prefix("multipart/form-data; boundary=")
+                        .map(str::to_string)
+                });
+                let (bytes, _) = http_body_wire_payload(
+                    body_kind,
+                    body_language,
+                    &body_text,
+                    &resolved_fields,
+                    boundary.as_deref(),
+                )?;
+                Some(bytes)
+            } else {
+                None
+            };
+            (url, headers, body_text, wire_body)
+        };
+
+        let transport = saved
+            .transport
+            .effective(&self.controller.state().settings.http_network);
+        if transport.use_cookie_jar {
+            let cookie_header = crate::http_cookie_header(&url, &self.http_cookies);
+            let has_cookie_header = headers.lines().any(|line| {
+                line.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("cookie:")
+            });
+            if !cookie_header.is_empty() && !has_cookie_header {
+                headers = if headers.trim().is_empty() {
+                    format!("Cookie: {cookie_header}")
+                } else {
+                    format!("{headers}\nCookie: {cookie_header}")
+                };
+            }
+        }
+        let global_params = resolve_http_global_params(&self.http_global_params, &vars);
+        let body_before_global_params = body_text.clone();
+        (url, headers, body_text) =
+            fluxdb_app::apply_http_global_params(&url, &headers, &body_text, &global_params);
+        if !overrides.body_override.trim().is_empty() {
+            body_text = fluxdb_app::merge_http_json_body(&body_text, &overrides.body_override)
+                .map_err(http_import_body_override_error)?;
+            // 预填正文可能仍含 `{{name}}`；合并后统一展开，避免覆盖回未解析值。
+            let mut dynamic_cache = std::collections::BTreeMap::new();
+            body_text = fluxdb_app::resolve_http_dynamic_variables(
+                &resolve_http_env_template_lossy(&body_text, &vars),
+                &mut dynamic_cache,
+            );
+        }
+        let body = wire_body
+            .filter(|_| body_text == body_before_global_params)
+            .unwrap_or_else(|| body_text.clone().into_bytes());
+        let auth = Some(self.http_import_saved_auth_config(saved, &chain));
+        let pre_sources = self.http_import_saved_pre_sources(saved, &chain);
+        Ok(HttpImportRequestPlan {
+            method,
+            url,
+            headers,
+            body_text,
+            body,
+            vars,
+            auth,
+            transport,
+            pre_sources,
+        })
+    }
+
+    /// 执行「已有请求」数据源：先跑它保存的前置脚本，再后台发请求并把响应正文交给转换脚本。
+    fn http_import_run_saved(
+        &mut self,
+        saved: fluxdb_core::SavedHttpRequest,
+        script: HttpImportScriptPayload,
+        overrides: HttpImportOverrides,
+        placement: HttpImportPlacement,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = match self.http_import_saved_request_plan(&saved, &overrides) {
+            Ok(plan) => plan,
+            Err(message) => {
+                self.show_message(message, AppMessageKind::Warning, cx);
+                return;
+            }
+        };
+        let file_name = format!("{}.json", saved.name);
+        if plan.pre_sources.is_empty() {
+            self.http_import_execute_saved(plan, script, file_name, placement, cx);
+            return;
+        }
+        let sources = plan.pre_sources.clone();
+        let before_headers = parse_http_header_lines(&plan.headers);
+        let input = fluxdb_http_script::ScriptInput {
+            method: plan.method.as_str().to_string(),
+            url: plan.url.clone(),
+            body: plan.body_text.clone(),
+            headers: before_headers.clone(),
+            variables: plan.vars.clone(),
+            response: None,
+        };
+        let libraries = self.http_script_libraries();
+        let script_http = http_script_http_executor(plan.transport.clone());
+        let next = plan.clone();
+        let task = self.spawn_background_task(
+            move || {
+                fluxdb_http_script::run_scripts_with_libraries_and_http(
+                    &sources,
+                    &input,
+                    &libraries,
+                    Some(script_http),
+                )
+            },
+            move |this, result, cx| {
+                this._http_import_task = None;
+                match result {
+                    Ok(output) => {
+                        let mut plan = next;
+                        plan.headers =
+                            apply_http_js_headers(&plan.headers, &before_headers, &output.headers);
+                        plan.method = HttpMethod::parse(&output.method).unwrap_or(plan.method);
+                        if !output.url.trim().is_empty() {
+                            plan.url = output.url;
+                        }
+                        plan.body = if output.body == plan.body_text {
+                            plan.body.clone()
+                        } else {
+                            output.body.clone().into_bytes()
+                        };
+                        plan.body_text = output.body;
+                        this.http_import_execute_saved(
+                            plan,
+                            script,
+                            file_name,
+                            placement,
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.show_message(
+                            tr("app.http.scripts_error")
+                                .replace("%{message}", error.message()),
+                            AppMessageKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        self._http_import_task = Some(task);
+        cx.notify();
+    }
+
+    /// 后台执行请求并转换；非 2xx、截断或空正文都给出明确错误。
+    fn http_import_execute_saved(
+        &mut self,
+        plan: HttpImportRequestPlan,
+        script: HttpImportScriptPayload,
+        file_name: String,
+        placement: HttpImportPlacement,
+        cx: &mut Context<Self>,
+    ) {
+        let fallback = tr("app.http.import_untitled_folder").to_string();
+        let work_fallback = fallback.clone();
+        let task = self.spawn_background_task(
+            move || -> Result<fluxdb_app::HttpImportBundle, HttpImportRequestFailure> {
+                let script = match script {
+                    HttpImportScriptPayload::File(path) => std::fs::read_to_string(&path)
+                        .map_err(|error| {
+                            HttpImportRequestFailure::Script(format!(
+                                "读取转换脚本失败: {error}"
+                            ))
+                        })?,
+                    HttpImportScriptPayload::Source(source) => source,
+                };
+                let response = fluxdb_app::execute_http_request(
+                    plan.method,
+                    &plan.url,
+                    &plan.headers,
+                    &plan.body,
+                    HTTP_USER_AGENT,
+                    &[],
+                    plan.auth.as_ref(),
+                    plan.transport,
+                )
+                .map_err(|error| HttpImportRequestFailure::Request(error.message))?;
+                if response.truncated {
+                    return Err(HttpImportRequestFailure::Truncated);
+                }
+                if !(200..300).contains(&response.status) {
+                    return Err(HttpImportRequestFailure::Status(response.status));
+                }
+                if response.body.trim().is_empty() {
+                    return Err(HttpImportRequestFailure::Empty);
+                }
+                fluxdb_app::parse_custom_http_import(
+                    &script,
+                    &response.body,
+                    &file_name,
+                    &work_fallback,
+                )
+                .map_err(HttpImportRequestFailure::Script)
+            },
+            move |this, result, cx| {
+                this._http_import_task = None;
+                match result {
+                    Ok(bundle) => {
+                        if this.http_import_bundle(bundle, &placement, cx) {
+                            this.http_import_modal = None;
+                        }
+                    }
+                    Err(HttpImportRequestFailure::Script(error)) => {
+                        tracing::warn!(%error, "已有请求转换导入失败");
+                        this.show_message(
+                            tr("app.http.import_script_error").replace("%{error}", &error),
+                            AppMessageKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(failure) => {
+                        let message = match failure {
+                            HttpImportRequestFailure::Status(status) => tr(
+                                "app.http.import_request_status",
+                            )
+                            .replace("%{status}", &status.to_string()),
+                            HttpImportRequestFailure::Truncated => {
+                                tr("app.http.import_request_truncated").to_string()
+                            }
+                            HttpImportRequestFailure::Empty => {
+                                tr("app.http.import_request_empty_body").to_string()
+                            }
+                            HttpImportRequestFailure::Request(error) => {
+                                tr("app.http.import_request_failed")
+                                    .replace("%{error}", &error)
+                            }
+                            HttpImportRequestFailure::Script(_) => unreachable!(),
+                        };
+                        tracing::warn!(%message, "已有请求导入失败");
+                        this.show_message(message, AppMessageKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        self._http_import_task = Some(task);
+        cx.notify();
+    }
+
+    /// 自定义导入在后台读取文件并执行 JS，避免最长 5 秒的转换阻塞 UI。
+    fn http_import_run_custom(
+        &mut self,
+        path: std::path::PathBuf,
+        script: HttpImportScriptPayload,
+        placement: HttpImportPlacement,
+        cx: &mut Context<Self>,
+    ) {
+        let fallback = tr("app.http.import_untitled_folder").to_string();
+        let work_fallback = fallback.clone();
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let task = self.spawn_background_task(
+            move || -> Result<fluxdb_app::HttpImportBundle, String> {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| format!("读取数据文件失败: {error}"))?;
+                let script = match script {
+                    HttpImportScriptPayload::File(path) => std::fs::read_to_string(&path)
+                        .map_err(|error| format!("读取脚本文件失败: {error}"))?,
+                    HttpImportScriptPayload::Source(source) => source,
+                };
+                fluxdb_app::parse_custom_http_import(&script, &text, &file_name, &work_fallback)
+            },
+            move |this, result, cx| {
+                this._http_import_task = None;
+                match result {
+                    Ok(bundle) => {
+                        if this.http_import_bundle(bundle, &placement, cx) {
+                            this.http_import_modal = None;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "自定义脚本导入失败");
+                        this.show_message(
+                            tr("app.http.import_script_error").replace("%{error}", &error),
+                            AppMessageKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        self._http_import_task = Some(task);
+        cx.notify();
+    }
+
+    /// 自动识别文件内容，按目录策略写入目标文件夹，绝不覆盖已有数据。
+    /// 返回是否导入成功。
     fn http_import_requests(
         &mut self,
         text: &str,
-        target_folder: Option<&str>,
+        placement: &HttpImportPlacement,
         cx: &mut Context<Self>,
     ) -> bool {
         if text.trim().is_empty() {
@@ -16969,7 +19401,19 @@ impl NavicatMain {
                 return false;
             }
         };
+        self.http_import_bundle(bundle, placement, cx)
+    }
+
+    /// 把解析后的 bundle 写入存储；自定义脚本与自动识别共用这一段落库逻辑。
+    fn http_import_bundle(
+        &mut self,
+        mut bundle: fluxdb_app::HttpImportBundle,
+        placement: &HttpImportPlacement,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        apply_http_import_folder_strategy(&mut bundle, placement);
         let format = bundle.format.map(|format| format.label()).unwrap_or("HTTP");
+        let target_folder = placement.target_folder.as_deref();
         let mut folder_paths: Vec<Vec<String>> = bundle
             .folders
             .iter()
@@ -16992,31 +19436,31 @@ impl NavicatMain {
                 top_names.push(name.clone());
             }
         }
-        if top_names.is_empty() {
-            top_names.push(if bundle.root_name.trim().is_empty() {
-                fallback
-            } else {
-                bundle.root_name.clone()
-            });
-        }
+        // 没有目录结构的导入（如单条 cURL）直接放到目标文件夹/集合根，不臆造文件夹。
         let mut created_folders: Vec<fluxdb_core::HttpFolder> = Vec::new();
         let mut created_requests: Vec<fluxdb_core::SavedHttpRequest> = Vec::new();
         let mut path_ids: BTreeMap<String, String> = BTreeMap::new();
         let mut roots: BTreeMap<String, String> = BTreeMap::new();
         for top in &top_names {
-            let name = self.http_unique_folder_name(top);
-            let root = fluxdb_core::HttpFolder {
-                id: http_new_id("http-folder"),
-                parent_id: target_folder.map(str::to_string),
-                name,
-                sort_order: self.http_next_sibling_order(target_folder)
-                    + created_folders
-                        .iter()
-                        .filter(|folder| folder.parent_id.as_deref() == target_folder)
-                        .count() as i64,
-            };
-            roots.insert(top.clone(), root.id.clone());
-            created_folders.push(root);
+            // 同父级已有同名文件夹时合并进去，不新建、不改名。
+            let root_id = self
+                .http_child_folder_id(target_folder, top, &created_folders)
+                .unwrap_or_else(|| {
+                    let root = fluxdb_core::HttpFolder {
+                        id: http_new_id("http-folder"),
+                        parent_id: target_folder.map(str::to_string),
+                        name: top.clone(),
+                        sort_order: self.http_next_sibling_order(target_folder)
+                            + created_folders
+                                .iter()
+                                .filter(|folder| folder.parent_id.as_deref() == target_folder)
+                                .count() as i64,
+                    };
+                    let id = root.id.clone();
+                    created_folders.push(root);
+                    id
+                });
+            roots.insert(top.clone(), root_id);
         }
         for path in &folder_paths {
             let Some(top) = path.first() else {
@@ -17032,28 +19476,36 @@ impl NavicatMain {
                     parent = existing.clone();
                     continue;
                 }
-                let folder = fluxdb_core::HttpFolder {
-                    id: http_new_id("http-folder"),
-                    parent_id: Some(parent.clone()),
-                    name: path[end - 1].clone(),
-                    sort_order: created_folders
-                        .iter()
-                        .filter(|folder| folder.parent_id.as_deref() == Some(parent.as_str()))
-                        .count() as i64,
+                let existing = self.http_child_folder_id(
+                    Some(parent.as_str()),
+                    &path[end - 1],
+                    &created_folders,
+                );
+                let folder_id = match existing {
+                    Some(id) => id,
+                    None => {
+                        let folder = fluxdb_core::HttpFolder {
+                            id: http_new_id("http-folder"),
+                            parent_id: Some(parent.clone()),
+                            name: path[end - 1].clone(),
+                            sort_order: created_folders
+                                .iter()
+                                .filter(|folder| {
+                                    folder.parent_id.as_deref() == Some(parent.as_str())
+                                })
+                                .count() as i64,
+                        };
+                        let id = folder.id.clone();
+                        created_folders.push(folder);
+                        id
+                    }
                 };
-                path_ids.insert(key, folder.id.clone());
-                parent = folder.id.clone();
-                created_folders.push(folder);
+                path_ids.insert(key, folder_id.clone());
+                parent = folder_id;
             }
         }
-        let empty_folder_id = match target_folder {
-            Some(target) => target.to_string(),
-            None => roots
-                .values()
-                .next()
-                .cloned()
-                .unwrap_or_else(|| http_new_id("http-folder")),
-        };
+        // 无目录的请求只落到导入目标；目标为空时落集合根，不能借用第一个 tag 目录。
+        let empty_folder_id = target_folder.map(str::to_string);
         let mut request_orders: BTreeMap<String, i64> = BTreeMap::new();
         let mut requests = bundle.requests;
         requests.sort_by(|a, b| {
@@ -17075,9 +19527,12 @@ impl NavicatMain {
                             .first()
                             .and_then(|top| roots.get(top).cloned())
                     })
-                    .unwrap_or_else(|| empty_folder_id.clone())
+                    .or_else(|| empty_folder_id.clone())
             };
-            let local_path = http_folder_path(&created_folders, Some(folder_id.as_str()));
+            let local_path = match folder_id.as_deref() {
+                Some(folder_id) => http_folder_path(&created_folders, Some(folder_id)),
+                None => String::new(),
+            };
             let collection = match target_folder {
                 Some(target) => {
                     let base = http_folder_path(&self.http_folders, Some(target));
@@ -17089,7 +19544,9 @@ impl NavicatMain {
                 }
                 None => local_path,
             };
-            let order = request_orders.entry(folder_id.clone()).or_insert(0);
+            let order = request_orders
+                .entry(folder_id.clone().unwrap_or_default())
+                .or_insert(0);
             let sort_order = *order;
             *order += 1;
             created_requests.push(fluxdb_core::SavedHttpRequest {
@@ -17115,7 +19572,7 @@ impl NavicatMain {
                 body_fields: request.body_fields,
                 path_params: request.path_params,
                 collection,
-                folder_id: Some(folder_id),
+                folder_id,
                 sort_order,
                 environment_id: None,
                 auth_kind: String::new(),
@@ -17167,30 +19624,18 @@ impl NavicatMain {
         true
     }
 
-    /// 导入顶层文件夹重名时追加后缀，不覆盖、不合并。
-    fn http_unique_folder_name(&self, base: &str) -> String {
-        let taken = |name: &str| {
-            self.http_folders
-                .iter()
-                .any(|folder| folder.parent_id.is_none() && folder.name == name)
-        };
-        let base = if base.trim().is_empty() {
-            tr("app.http.import_untitled_folder").to_string()
-        } else {
-            base.to_string()
-        };
-        if !taken(&base) {
-            return base;
-        }
-        for index in 2.. {
-            let candidate = tr("app.http.import_folder_suffix")
-                .replace("%{n}", &index.to_string())
-                .replacen("%{name}", &base, 1);
-            if !taken(&candidate) {
-                return candidate;
-            }
-        }
-        base
+    /// 同一父级下按名称查找已有文件夹；导入时复用，实现同名文件夹合并。
+    fn http_child_folder_id(
+        &self,
+        parent: Option<&str>,
+        name: &str,
+        created: &[fluxdb_core::HttpFolder],
+    ) -> Option<String> {
+        self.http_folders
+            .iter()
+            .chain(created.iter())
+            .find(|folder| folder.parent_id.as_deref() == parent && folder.name == name)
+            .map(|folder| folder.id.clone())
     }
 
     /// 把响应正文按原始字节另存为本地文件；截断时只写入已保留部分。
@@ -18587,14 +21032,14 @@ mod http_multipart_file_tests {
                 value: "hi".into(),
                 enabled: true,
                 is_file: false,
-                content_type: String::new(),
+                description: String::new(),
             },
             fluxdb_core::HttpBodyField {
                 name: "file".into(),
                 value: path.display().to_string(),
                 enabled: true,
                 is_file: true,
-                content_type: String::new(),
+                description: String::new(),
             },
         ];
         let (payload, content_type) = http_body_wire_payload(
