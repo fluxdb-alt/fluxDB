@@ -121,8 +121,10 @@ plutil -create xml1 "$INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleInfoDictionaryVersion string 6.0" "$INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleName string $PRODUCT_NAME" "$INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$INFO_PLIST"
+# CFBundleVersion 只允许数字和点；特殊分支版本（如 0.1.22-http.1）去掉后缀。
+BUNDLE_VERSION="${VERSION%%-*}"
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$INFO_PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $VERSION" "$INFO_PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUNDLE_VERSION" "$INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Add :LSApplicationCategoryType string public.app-category.developer-tools" "$INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$INFO_PLIST"
 # `.sql` 文档类型：声明自有 UTI 并登记为候选项（LSHandlerRank=Alternate），

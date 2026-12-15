@@ -37,10 +37,14 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           crate_version="$(awk -F '"' '/^version = / { print $2; exit }' apps/fluxdb-desktop/Cargo.toml)"
-          test "$version" = "$crate_version" || {
-            echo "Tag version $version does not match apps/fluxdb-desktop/Cargo.toml version $crate_version" >&2
-            exit 1
-          }
+          # 特殊分支版本用 <正式版本>-<后缀> tag（如 v0.1.22-http.1），Cargo 版本保持正式号。
+          case "$version" in
+            "$crate_version" | "$crate_version"-*) ;;
+            *)
+              echo "Tag version $version does not match apps/fluxdb-desktop/Cargo.toml version $crate_version" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Install Linux system build dependencies
         if: runner.os == 'Linux'
@@ -121,6 +125,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             ${{ env.portable_artifact }}
           fail_on_unmatched_files: true
@@ -180,6 +185,7 @@ jobs:
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             ${{ env.artifact }}
           fail_on_unmatched_files: true
@@ -197,6 +203,8 @@ jobs:
 
   publish-manifest:
     needs: build
+    # 特殊分支版本不发布更新清单，正式版 releases/latest 的更新策略保持不变。
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
