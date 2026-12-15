@@ -8,6 +8,8 @@ FluxDB 内置的 HTTP 客户端，用于调试 REST / WebSocket 接口、管理�
 - 顶部栏「新建 API 请求」或命令面板可新建请求标签页。
 - 设置中可控制模块显隐、管理 API 环境与全局网络配置。
 
+![工作台：数据库与 API 请求模块入口](screenshots/http/workbench.jpg)
+
 ## 请求构建
 
 - 方法与 URL 分离编辑，支持环境 Host 与路径变量；URL 查询参数可表格编辑或批量文本编辑（逗号 / 冒号 / 等号三种格式）。
@@ -31,6 +33,8 @@ FluxDB 内置的 HTTP 客户端，用于调试 REST / WebSocket 接口、管理�
 - 优先级：环境变量与脚本变量高于文件夹变量，请求自身同名请求头优先于文件夹头。
 - 全局 Cookie Jar 可统一读取和保存 Cookie。
 
+![环境变量管理：环境列表、Base URL 与变量](screenshots/http/env-manager.jpg)
+
 ## 脚本
 
 - 前置 / 后置操作支持在线脚本（CommonJS）与脚本库复用，内置常用 `pm` 接口与 `crypto-js`。
@@ -44,12 +48,16 @@ FluxDB 内置的 HTTP 客户端，用于调试 REST / WebSocket 接口、管理�
 - 支持导出接口文档，按格式与范围选择接口。
 - 代码片段支持生成 cURL（含 Windows 版本）与 Python requests。
 
+![导入接口：OpenAPI 文件、导入选项与请求预览](screenshots/http/import.jpg)
+
 ## WebSocket
 
 - 支持 `ws://` / `wss://` 连接、握手请求头、代理与 TLS 配置。
 - 支持文本与二进制消息收发、消息记录清空与连接状态展示。
 
 ## 其他
+
+![请求界面：集合、请求编辑与响应查看](screenshots/http/request.jpg)
 
 - 请求集合、文件夹、历史记录、环境与脚本保存在本地数据目录；密码与敏感字段走现有加密存储。
 - 支持工作区标签与草稿恢复。
