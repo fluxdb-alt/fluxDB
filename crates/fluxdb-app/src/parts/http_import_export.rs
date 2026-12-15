@@ -59,6 +59,19 @@ pub struct HttpImportBundle {
     pub folders: Vec<HttpImportFolder>,
     pub requests: Vec<HttpImportRequest>,
     pub warnings: Vec<String>,
+    /// OpenAPI 文档声明的 `servers[].url`，供导入弹框选择接口地址。
+    pub server_urls: Vec<String>,
+    /// HAR 过滤选项跳过并提示的请求数。
+    pub har_skipped_static: usize,
+    pub har_skipped_non_xhr: usize,
+}
+
+/// 导入解析选项；默认值与历史行为一致（第一个 server、不过滤 HAR）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HttpImportParseOptions {
+    pub server_index: usize,
+    pub har_only_xhr: bool,
+    pub har_skip_static: bool,
 }
 
 /// 「已有请求」导入时对 raw JSON 正文的本次增量覆盖失败原因。
@@ -130,6 +143,15 @@ fn merge_json_values(
 
 /// 自动识别格式并解析；cURL 走文本，其余按 JSON 或 YAML 读取。
 pub fn parse_http_import(text: &str, fallback_name: &str) -> Result<HttpImportBundle, String> {
+    parse_http_import_with_options(text, fallback_name, HttpImportParseOptions::default())
+}
+
+/// 带格式选项的自动识别解析；默认值保持 `parse_http_import` 的既有行为。
+pub fn parse_http_import_with_options(
+    text: &str,
+    fallback_name: &str,
+    options: HttpImportParseOptions,
+) -> Result<HttpImportBundle, String> {
     let text = text.trim_start_matches('\u{feff}').trim();
     if text.is_empty() {
         return Err("内容为空".to_string());
@@ -147,13 +169,13 @@ pub fn parse_http_import(text: &str, fallback_name: &str) -> Result<HttpImportBu
         .or_else(|_| serde_norway::from_str(text))
         .map_err(|error| format!("JSON/YAML 解析失败: {error}"))?;
     if value.get("openapi").is_some() {
-        return parse_openapi(&value, fallback, false);
+        return parse_openapi(&value, fallback, false, options.server_index);
     }
     if value.get("swagger").is_some() {
-        return parse_openapi(&value, fallback, true);
+        return parse_openapi(&value, fallback, true, 0);
     }
     if value.pointer("/log/entries").is_some() {
-        return parse_har(&value, fallback);
+        return parse_har(&value, fallback, options);
     }
     if value
         .pointer("/info/schema")
@@ -212,7 +234,7 @@ pub fn parse_custom_http_import(
     } else {
         fallback
     };
-    parse_openapi(&value, fallback, false)
+    parse_openapi(&value, fallback, false, 0)
 }
 
 fn value_text(value: &Value) -> Option<String> {
@@ -558,7 +580,11 @@ fn postman_body(body: &Value) -> (String, String, String, Vec<fluxdb_core::HttpB
     }
 }
 
-fn parse_har(root: &Value, fallback: &str) -> Result<HttpImportBundle, String> {
+fn parse_har(
+    root: &Value,
+    fallback: &str,
+    options: HttpImportParseOptions,
+) -> Result<HttpImportBundle, String> {
     let mut bundle = HttpImportBundle {
         format: Some(HttpImportFormat::Har),
         root_name: fallback.to_string(),
@@ -578,6 +604,19 @@ fn parse_har(root: &Value, fallback: &str) -> Result<HttpImportBundle, String> {
             .and_then(value_text)
             .unwrap_or_default();
         if url.trim().is_empty() {
+            continue;
+        }
+        let resource_type = har_resource_type(entry, request);
+        if options.har_skip_static
+            && har_entry_is_static(entry, &url, resource_type.as_deref())
+        {
+            bundle.har_skipped_static += 1;
+            continue;
+        }
+        if options.har_only_xhr
+            && !har_entry_is_xhr(entry, request, resource_type.as_deref())
+        {
+            bundle.har_skipped_non_xhr += 1;
             continue;
         }
         let method = request
@@ -626,6 +665,91 @@ fn parse_har(root: &Value, fallback: &str) -> Result<HttpImportBundle, String> {
         });
     }
     finish_bundle(bundle)
+}
+
+fn har_resource_type(entry: &Value, request: &Value) -> Option<String> {
+    entry
+        .get("_resourceType")
+        .and_then(value_text)
+        .or_else(|| request.get("_resourceType").and_then(value_text))
+        .map(|kind| kind.trim().to_ascii_lowercase())
+        .filter(|kind| !kind.is_empty())
+}
+
+fn har_entry_is_static(
+    entry: &Value,
+    url: &str,
+    resource_type: Option<&str>,
+) -> bool {
+    if let Some(kind) = resource_type {
+        if matches!(
+            kind,
+            "image" | "font" | "stylesheet" | "css" | "script" | "media" | "video" | "audio"
+        ) {
+            return true;
+        }
+        if matches!(kind, "xhr" | "fetch" | "document") {
+            return false;
+        }
+    }
+    let mime = entry
+        .pointer("/response/content/mimeType")
+        .and_then(value_text)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if mime.starts_with("image/")
+        || mime.starts_with("font/")
+        || mime.starts_with("video/")
+        || mime.starts_with("audio/")
+        || mime.contains("text/css")
+        || mime.contains("javascript")
+    {
+        return true;
+    }
+    // 无 resourceType/mime 时按常见静态资源后缀兜底。
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    const STATIC_EXTENSIONS: &[&str] = &[
+        ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".bmp", ".woff",
+        ".woff2", ".ttf", ".otf", ".eot", ".css", ".js", ".mjs", ".map", ".mp3", ".mp4", ".webm",
+        ".wav", ".ogg",
+    ];
+    STATIC_EXTENSIONS.iter().any(|ext| path.ends_with(ext))
+}
+
+fn har_entry_is_xhr(entry: &Value, request: &Value, resource_type: Option<&str>) -> bool {
+    if let Some(kind) = resource_type {
+        return matches!(kind, "xhr" | "fetch");
+    }
+    let mime = entry
+        .pointer("/response/content/mimeType")
+        .and_then(value_text)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if mime.contains("json") || mime.contains("xml") {
+        return true;
+    }
+    request
+        .get("headers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|header| {
+            header
+                .get("name")
+                .and_then(value_text)
+                .is_some_and(|name| name.eq_ignore_ascii_case("accept"))
+                && header
+                    .get("value")
+                    .and_then(value_text)
+                    .is_some_and(|value| {
+                        let value = value.to_ascii_lowercase();
+                        value.contains("json") || value.contains("xml")
+                    })
+        })
 }
 
 fn har_request_name(method: &str, url: &str, index: usize) -> String {
@@ -831,6 +955,9 @@ fn parse_curl(text: &str, fallback: &str) -> Result<HttpImportBundle, String> {
             sort_order: 0,
         }],
         warnings: Vec::new(),
+        server_urls: Vec::new(),
+        har_skipped_static: 0,
+        har_skipped_non_xhr: 0,
     })
 }
 
@@ -1116,4 +1243,83 @@ return {
         assert_eq!(request.body_fields[0].name, "sku");
     }
 
+    #[test]
+    fn openapi_servers_option_selects_server_and_exposes_urls() {
+        let text = r#"{
+          "openapi": "3.0.3",
+          "info": {"title": "Pets", "version": "1"},
+          "servers": [
+            {"url": "https://api.test/v1"},
+            {"url": "https://staging.test/v2"}
+          ],
+          "paths": {"/pets": {"get": {"summary": "List"}}}
+        }"#;
+        let first = parse_http_import(text, "fallback").expect("openapi default");
+        assert_eq!(
+            first.server_urls,
+            vec!["https://api.test/v1", "https://staging.test/v2"]
+        );
+        assert_eq!(first.requests[0].url, "https://api.test/v1/pets");
+        let second = parse_http_import_with_options(
+            text,
+            "fallback",
+            HttpImportParseOptions {
+                server_index: 1,
+                ..Default::default()
+            },
+        )
+        .expect("openapi second server");
+        assert_eq!(second.requests[0].url, "https://staging.test/v2/pets");
+        let fallback = parse_http_import_with_options(
+            text,
+            "fallback",
+            HttpImportParseOptions {
+                server_index: 9,
+                ..Default::default()
+            },
+        )
+        .expect("openapi out of range");
+        assert_eq!(fallback.requests[0].url, "https://api.test/v1/pets");
+    }
+
+    #[test]
+    fn har_filters_skip_static_and_non_xhr_entries() {
+        let text = r#"{
+          "log": {"entries": [
+            {"_resourceType": "xhr", "request": {"method": "GET", "url": "https://api.test/users", "headers": []}},
+            {"_resourceType": "fetch", "request": {"method": "POST", "url": "https://api.test/orders", "headers": []}},
+            {"_resourceType": "image", "request": {"method": "GET", "url": "https://api.test/logo.png", "headers": []}},
+            {"_resourceType": "document", "request": {"method": "GET", "url": "https://api.test/", "headers": []}},
+            {"request": {"method": "GET", "url": "https://api.test/app.js", "headers": []}},
+            {"request": {"method": "GET", "url": "https://api.test/feed", "headers": [{"name": "Accept", "value": "application/json"}]}}
+          ]}
+        }"#;
+        let unfiltered = parse_http_import(text, "capture").expect("har unfiltered");
+        assert_eq!(unfiltered.requests.len(), 6);
+        let filtered = parse_http_import_with_options(
+            text,
+            "capture",
+            HttpImportParseOptions {
+                har_only_xhr: true,
+                har_skip_static: true,
+                ..Default::default()
+            },
+        )
+        .expect("har filtered");
+        let urls: Vec<&str> = filtered
+            .requests
+            .iter()
+            .map(|request| request.url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://api.test/users",
+                "https://api.test/orders",
+                "https://api.test/feed"
+            ]
+        );
+        assert_eq!(filtered.har_skipped_static, 2);
+        assert_eq!(filtered.har_skipped_non_xhr, 1);
+    }
 }

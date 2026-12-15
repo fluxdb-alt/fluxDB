@@ -2,16 +2,30 @@
 //
 // 只读取传输所需字段；服务描述里的示例值用于填充可编辑请求，不在此处发起请求。
 
-fn parse_openapi(root: &Value, fallback: &str, swagger2: bool) -> Result<HttpImportBundle, String> {
+fn parse_openapi(
+    root: &Value,
+    fallback: &str,
+    swagger2: bool,
+    server_index: usize,
+) -> Result<HttpImportBundle, String> {
     let root_name = root
         .pointer("/info/title")
         .and_then(value_text)
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| fallback.to_string());
+    let server_urls = if swagger2 {
+        Vec::new()
+    } else {
+        openapi_server_urls(root)
+    };
     let base = if swagger2 {
         swagger_base_url(root)
     } else {
-        openapi_base_url(root)
+        server_urls
+            .get(server_index)
+            .or_else(|| server_urls.first())
+            .cloned()
+            .unwrap_or_default()
     };
     let consumes = root
         .get("consumes")
@@ -27,6 +41,7 @@ fn parse_openapi(root: &Value, fallback: &str, swagger2: bool) -> Result<HttpImp
             HttpImportFormat::OpenApi
         }),
         root_name: root_name.clone(),
+        server_urls,
         ..Default::default()
     };
     let Some(paths) = root.get("paths").and_then(Value::as_object) else {
@@ -148,13 +163,14 @@ fn parse_openapi(root: &Value, fallback: &str, swagger2: bool) -> Result<HttpImp
     finish_bundle(bundle)
 }
 
-fn openapi_base_url(root: &Value) -> String {
+fn openapi_server_urls(root: &Value) -> Vec<String> {
     root.get("servers")
         .and_then(Value::as_array)
-        .and_then(|servers| servers.first())
-        .and_then(|server| server.get("url"))
-        .and_then(value_text)
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|server| server.get("url").and_then(value_text))
+        .filter(|url| !url.trim().is_empty())
+        .collect()
 }
 
 fn swagger_base_url(root: &Value) -> String {

@@ -5687,6 +5687,206 @@ pm.request.body.update("changed-body");"#,
     }
 
     #[gpui::test]
+    fn import_modal_preview_folder_picker_and_har_filters(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        click_collection_action(cx, "新建文件夹", selector("http-new-folder".into()));
+        type_input(cx, &view, |app| app.http_collection_input.clone(), "Team");
+        click(cx, "确认文件夹", selector("http-collection-add".into()));
+        let team_id = wait_until(cx, "Team 文件夹落库", |_| {
+            storage.load_http_folders().ok().and_then(|folders| {
+                folders
+                    .into_iter()
+                    .find(|folder| folder.name == "Team")
+                    .map(|folder| folder.id)
+            })
+        });
+
+        let spec = storage.root_dir().join("capture.har");
+        std::fs::write(
+            &spec,
+            r#"{"log":{"version":"1.2","entries":[
+                {"_resourceType":"xhr","request":{"method":"GET","url":"https://api.test/users","headers":[]}},
+                {"_resourceType":"image","request":{"method":"GET","url":"https://api.test/logo.png","headers":[]}},
+                {"_resourceType":"document","request":{"method":"GET","url":"https://api.test/page","headers":[]}}
+            ]}}"#,
+        )
+        .expect("write har");
+
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(cx, "HAR", selector("http-import-format:har".into()));
+        click(cx, "选择导入文件", selector("http-import-choose".into()));
+        let path = spec.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![path.clone()]));
+        wait_until(cx, "HAR 预览解析完成", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_preview
+                    .as_ref()
+                    .and_then(|preview| preview.bundle.as_ref().ok())
+                    .filter(|bundle| bundle.requests.len() == 1)
+                    .map(|bundle| (bundle.har_skipped_static, bundle.har_skipped_non_xhr))
+            })
+        });
+        let (skipped_static, skipped_non_xhr) = cx.update(|_, cx| {
+            let preview = view
+                .read(cx)
+                .http_import_preview
+                .as_ref()
+                .expect("preview");
+            let bundle = preview.bundle.as_ref().expect("bundle");
+            (bundle.har_skipped_static, bundle.har_skipped_non_xhr)
+        });
+        assert_eq!((skipped_static, skipped_non_xhr), (1, 1));
+
+        click(cx, "查看预览", selector("http-import-preview-toggle".into()));
+        assert!(
+            redraw_and_bounds(cx, selector("http-import-preview".into())).is_some(),
+            "点击查看预览后应显示预览面板"
+        );
+
+        click(cx, "目标文件夹", selector("http-import-target".into()));
+        assert!(
+            redraw_and_bounds(cx, selector("http-import-folder-popover".into())).is_some(),
+            "点击更改应打开目标文件夹浮层"
+        );
+        click(
+            cx,
+            "选择 Team 文件夹",
+            selector(format!("http-import-folder-option:{team_id}")),
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("http-import-folder-popover".into())).is_none(),
+            "选择文件夹后浮层应关闭"
+        );
+        let selected_folder = cx.update(|_, cx| {
+            view.read(cx)
+                .http_import_modal
+                .as_ref()
+                .and_then(|draft| draft.folder.clone())
+        });
+        assert_eq!(selected_folder, Some(team_id.clone()));
+
+        click(
+            cx,
+            "跳过静态资源",
+            selector("http-import-har-skip-static".into()),
+        );
+        wait_until(cx, "关闭静态资源过滤", |cx| {
+            cx.update(|_, cx| {
+                let bundle = view
+                    .read(cx)
+                    .http_import_preview
+                    .as_ref()
+                    .and_then(|preview| preview.bundle.as_ref().ok())?;
+                (bundle.har_skipped_static == 0 && bundle.har_skipped_non_xhr == 2)
+                    .then_some(())
+            })
+        });
+        click(
+            cx,
+            "只导入 XHR",
+            selector("http-import-har-only-xhr".into()),
+        );
+        wait_until(cx, "关闭 XHR 过滤", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_preview
+                    .as_ref()
+                    .and_then(|preview| preview.bundle.as_ref().ok())
+                    .filter(|bundle| bundle.requests.len() == 3)
+                    .map(|_| ())
+            })
+        });
+
+        click(cx, "执行导入", selector("http-import-run".into()));
+        wait_until(cx, "导入完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_import_modal.is_none())
+                .then_some(())
+        });
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("requests after har import");
+        assert_eq!(imported.len(), 3);
+        assert!(
+            imported
+                .iter()
+                .all(|request| request.collection.starts_with("Team")),
+            "导入结果应落在选中的目标文件夹下"
+        );
+    }
+
+    #[gpui::test]
+    fn openapi_import_selects_server_option(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let spec = storage.root_dir().join("servers.json");
+        std::fs::write(
+            &spec,
+            r#"{"openapi":"3.0.0","info":{"title":"Spec","version":"1"},"servers":[{"url":"https://one.test"},{"url":"https://two.test"}],"paths":{"/ping":{"get":{"summary":"Ping"}}}}"#,
+        )
+        .expect("write openapi");
+
+        click(cx, "集合菜单", selector("http-collections-more".into()));
+        click(cx, "导入", selector("http-menu-import".into()));
+        click(cx, "选择导入文件", selector("http-import-choose".into()));
+        let path = spec.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![path.clone()]));
+        wait_until(cx, "OpenAPI 预览解析完成", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_preview
+                    .as_ref()
+                    .and_then(|preview| preview.bundle.as_ref().ok())
+                    .filter(|bundle| bundle.server_urls.len() == 2)
+                    .map(|_| ())
+            })
+        });
+        click(
+            cx,
+            "选择接口地址",
+            selector("http-import-server-select".into()),
+        );
+        click(
+            cx,
+            "第二个接口地址",
+            selector("http-import-server-option:1".into()),
+        );
+        wait_until(cx, "切换接口地址", |cx| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_import_preview
+                    .as_ref()
+                    .and_then(|preview| preview.bundle.as_ref().ok())
+                    .filter(|bundle| {
+                        bundle.requests.len() == 1
+                            && bundle.requests[0].url.starts_with("https://two.test")
+                    })
+                    .map(|_| ())
+            })
+        });
+        click(cx, "执行导入", selector("http-import-run".into()));
+        wait_until(cx, "导入完成", |cx| {
+            cx.update(|_, cx| view.read(cx).http_import_modal.is_none())
+                .then_some(())
+        });
+        let imported = storage
+            .load_http_saved_requests()
+            .expect("requests after openapi import");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].url, "https://two.test/ping");
+    }
+
+    #[gpui::test]
     fn custom_script_import_converts_file_to_openapi(cx: &mut TestAppContext) {
         let settings = Settings {
             locale: "en".into(),

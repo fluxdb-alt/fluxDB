@@ -1351,10 +1351,14 @@ struct NavicatMain {
     _http_export_search_subscription: Option<Subscription>,
     /// 接口文档导入弹框；选择文件后按内容自动识别格式。
     http_import_modal: Option<HttpImportDraft>,
+    /// 导入预览：按当前来源与选项解析出的 bundle，供结果提示、汇总与预览树使用。
+    http_import_preview: Option<HttpImportPreviewState>,
     /// 自定义脚本导入的后台转换任务；再次导入时替换旧任务。
     _http_import_task: Option<Task<()>>,
     /// 导入弹框里「已有请求」选择器的搜索框订阅。
     _http_import_search_subscription: Option<Subscription>,
+    /// 导入弹框里目标文件夹选择器的搜索框订阅。
+    _http_import_folder_search_subscription: Option<Subscription>,
     /// 导入弹框里 Body 覆盖文本框订阅；修改后清掉语法错误。
     _http_import_body_subscription: Option<Subscription>,
     /// 导入弹框里 cURL 粘贴文本框订阅；修改后刷新「导入」按钮可用态。
