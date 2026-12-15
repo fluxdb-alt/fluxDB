@@ -110,8 +110,7 @@ fn er_diagram_content(
         .bg(colors.canvas_bg)
         .text_color(colors.text)
         .child(er_toolbar(tab_id, er, this, colors, cx))
-        .child(er_search_bar(tab_id, this, colors, cx))
-        .child(er_group_bar(tab_id, this, window, colors, cx))
+        .child(er_secondary_bar(tab_id, this, window, colors, cx))
         .child(
             if let Some(error) = this.er_errors.get(&tab_id) {
                 er_error_state(tab_id, er, error.clone(), colors, cx).into_any_element()
@@ -170,6 +169,8 @@ fn er_diagram_content(
                         row_hover: c.er_row_hover.get(&tab_id).cloned().flatten(),
                         port_hover: c.er_port_hover.get(&tab_id).cloned().flatten(),
                         link_drag: c.er_link_drag.clone(),
+                        hover_table: c.er_hover_table.get(&tab_id).cloned().flatten(),
+                        hover_edge: c.er_hover_edge.get(&tab_id).cloned().flatten(),
                     }
                 };
                 let canvas = er_canvas_view(
@@ -217,6 +218,7 @@ fn er_diagram_content(
                             div().into_any_element()
                         },
                     )
+                    .child(er_group_dialog(tab_id, this, window, colors, cx))
                     .into_any_element()
             },
         )

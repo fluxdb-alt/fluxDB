@@ -142,6 +142,46 @@ fn er_parse_literal(text: &str) -> Option<fluxdb_core::ErLiteral> {
 }
 
 impl NavicatMain {
+    /// 表是否属于当前分组视图（全部视图=全量；schema 分组=该 schema；自定义组=组成员）。
+    fn er_table_visible_in_group(
+        &self,
+        tab_id: TabId,
+        table: &fluxdb_core::ErTableNode,
+    ) -> bool {
+        let Some(group) = self.er_group.get(&tab_id).cloned().flatten() else {
+            return true;
+        };
+        if let Some(name) = group.strip_prefix("\0custom:") {
+            return self
+                .er_custom_groups
+                .get(&tab_id)
+                .and_then(|groups| groups.get(name))
+                .is_some_and(|members| members.contains(&table.name));
+        }
+        table.reference.schema.as_deref() == Some(group.as_str())
+    }
+
+    /// 当前分组视图内可选表（关系表单左右表下拉只允许组内表）。
+    fn er_group_tables(&self, tab_id: TabId) -> Vec<fluxdb_core::ErTableNode> {
+        self.er_full_tables
+            .get(&tab_id)
+            .into_iter()
+            .flatten()
+            .filter(|table| self.er_table_visible_in_group(tab_id, table))
+            .cloned()
+            .collect()
+    }
+
+    fn er_group_has_tables(&self, tab_id: TabId) -> bool {
+        self.er_full_tables
+            .get(&tab_id)
+            .is_some_and(|tables| {
+                tables
+                    .iter()
+                    .any(|table| self.er_table_visible_in_group(tab_id, table))
+            })
+    }
+
     fn er_form_table_by_id(
         &self,
         tab_id: TabId,
@@ -183,7 +223,26 @@ impl NavicatMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tables = self.er_full_tables.get(&tab_id).cloned().unwrap_or_default();
+        let mut tables = self.er_group_tables(tab_id);
+        // 编辑组外已有关系时保留当前左右表，避免分组过滤把已有选择清空。
+        for select in [
+            self.er_relationship_form_left_tables.get(&tab_id),
+            self.er_relationship_form_right_tables.get(&tab_id),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let Some(id) = select.read(cx).selected_value().cloned() else {
+                continue;
+            };
+            if !tables
+                .iter()
+                .any(|table| er_entity_id(&table.reference) == id)
+                && let Some(table) = self.er_form_table_by_id(tab_id, Some(&id))
+            {
+                tables.push(table);
+            }
+        }
         let table_options = er_table_options(&tables);
         // 表选项签名：仅在选项集合真正变化时才刷新左右表下拉。表单随面板每次 render
         // 重建而重跑本函数，若每次都 set_items + set_selected_value（后者会 clear_query），
@@ -401,6 +460,21 @@ impl NavicatMain {
         }
     }
 
+    /// 删除一条附加关联条件。
+    fn er_remove_relationship_filter(
+        &mut self,
+        tab_id: TabId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(filters) = self.er_relationship_form_filters.get_mut(&tab_id)
+            && index < filters.len()
+        {
+            filters.remove(index);
+            cx.notify();
+        }
+    }
+
     fn er_add_relationship_filter(
         &mut self,
         tab_id: TabId,
@@ -529,6 +603,7 @@ impl NavicatMain {
         cx: &mut Context<Self>,
     ) {
         self.ensure_er_relationship_form_controls(tab_id, window, cx);
+        self.er_relationship_errors.remove(&tab_id);
         self.er_relationship_form_editing.insert(tab_id, None);
         if let Some(input) = self.er_relationship_form_role_inputs.get(&tab_id) {
             input.update(cx, |input, cx| input.set_value(String::new(), window, cx));
@@ -634,6 +709,7 @@ impl NavicatMain {
         cx: &mut Context<Self>,
     ) {
         self.ensure_er_relationship_form_controls(tab_id, window, cx);
+        self.er_relationship_errors.remove(&tab_id);
         self.er_relationship_form_open.insert(tab_id);
         self.er_relationship_form_editing
             .insert(tab_id, Some(relationship.id.clone()));

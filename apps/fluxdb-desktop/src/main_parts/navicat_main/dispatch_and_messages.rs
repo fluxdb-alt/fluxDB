@@ -1159,7 +1159,14 @@ impl NavicatMain {
                 self.er_search_sel.remove(tab_id);
                 self.er_group.remove(tab_id);
                 self.er_custom_groups.remove(tab_id);
+                self.er_group_positions.remove(tab_id);
                 self.er_group_inputs.remove(tab_id);
+                self.er_group_dialog_open.remove(tab_id);
+                self.er_group_dialog_focus.remove(tab_id);
+                self.er_group_table_inputs.remove(tab_id);
+                self.er_group_table_subs.remove(tab_id);
+                self.er_group_table_query.remove(tab_id);
+                self.er_group_members_only.remove(tab_id);
                 self.er_group_built.remove(tab_id);
                 self.er_canvas.borrow_mut().er_minimap_rect.remove(tab_id);
                 self.er_export_open.remove(tab_id);
