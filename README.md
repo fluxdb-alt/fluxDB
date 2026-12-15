@@ -50,6 +50,7 @@ Raw samples, scripts and the measurement notes are in [`bench-results/`](./bench
 - **Back up before you break it.** Native `mysqldump` / `pg_dump` / `mongodump` / `VACUUM INTO` paths, plus a built-in consistent-snapshot logical backup with SHA-256 verification when the tools are not installed.
 - **Generate test data.** 40+ generators per column, foreign keys drawn from the real parent table, up to 200,000 rows, previewable as data, SQL or a task log.
 - **Work with MongoDB and Redis like first-class citizens.** A MongoDB collection workspace (filter, projection, aggregation, indexes) and a Redis workbench with key editing, CLI and Pub/Sub — not a grid bolted onto a SQL client.
+- **Debug APIs alongside your databases.** A built-in HTTP / WebSocket workbench with collections, environments and variables, multiple auth schemes, JavaScript scripts, Cookie Jar, response timing breakdown, and OpenAPI / Swagger / Postman / HAR / cURL / YApi import and export. See the [HTTP client guide](./docs/http-client.md) for the preview build.
 - **Let AI help without handing it the keys.** The Agent reads only bounded slices of your schema, edits only the editor range you authorize, and needs approval before `db.run` or `redis.execute`.
 - **Stay in your language.** English and Simplified Chinese, switchable at runtime.
 
@@ -115,6 +116,12 @@ Native backup/restore for MySQL, MariaDB, TiDB, PostgreSQL and MongoDB depends o
 After installation, choose "Add connection", select a database type, enter the connection details and test the connection. See the [user guide](./docs/user-guide.md); it currently uses Chinese screenshots and macOS shortcuts.
 
 ## Latest changes
+
+### v0.1.22-http.1 (preview build)
+
+A special branch build from `feat/http-client`, independent of the stable release and not part of the auto-update channel. Adds a built-in HTTP / API request workbench: collections, environments and variables, multiple auth schemes, JavaScript scripts, Cookie Jar, WebSocket debugging, response timing analysis, and OpenAPI / Swagger / Postman / HAR / cURL / YApi / custom-script import and export.
+
+[Download preview build](https://github.com/fluxdb-alt/fluxDB/releases/tag/v0.1.22-http.1) · [HTTP client guide](./docs/http-client.md)
 
 ### v0.1.22
 
