@@ -602,11 +602,16 @@ impl AppController {
                 tab_id,
                 offset,
                 limit,
+                from_end,
             } => {
                 if let Some(tab) = self.find_tab_mut(tab_id)
                     && let TabKind::DataEditor(editor) = &mut tab.kind
                 {
-                    editor.pagination = Pagination::new(offset, limit);
+                    editor.pagination = if from_end {
+                        Pagination::from_end(offset, limit)
+                    } else {
+                        Pagination::new(offset, limit)
+                    };
                     AppEvent::TabActivated(tab_id)
                 } else {
                     self.fail(Error::new(ErrorKind::Internal, "数据编辑器标签页不存在"))
@@ -2103,6 +2108,10 @@ impl AppController {
                 }
                 AppEvent::TabActivated(tab_id)
             }
+            AppCommand::StartObjectListLoad(..)
+            | AppCommand::LoadObjectList(..)
+            | AppCommand::FinishObjectListLoad { .. }
+            | AppCommand::SetObjectListSearch { .. } => self.dispatch_object_list_command(command),
             AppCommand::LoadServerPanel(..)
             | AppCommand::StartServerPanelLoad(..)
             | AppCommand::FinishServerPanelLoad { .. }
@@ -2528,9 +2537,14 @@ impl AppController {
         if let Some(message) = create.validation_error() {
             return Err(Error::new(ErrorKind::Query, message));
         }
-        // 达梦不支持 `BEGIN; … COMMIT;` 这种 SQL 事务包装；设计表按批次直接执行，
+        // 达梦/ClickHouse 不支持 `BEGIN; … COMMIT;` 这种 SQL 事务包装；设计表按批次直接执行，
         // 保存前仍做外部 DDL 一致性检查，避免用旧快照覆盖别人的改动。
-        if create.database_kind == DatabaseKind::Dameng && create.is_design() {
+        if create.is_design()
+            && matches!(
+                create.database_kind,
+                DatabaseKind::Dameng | DatabaseKind::ClickHouse
+            )
+        {
             self.ensure_design_not_stale(&create)?;
             let sql = create
                 .sql_preview()

@@ -566,6 +566,10 @@ impl TableDelegate for DataPageTableDelegate {
             selection_row_count: 0,
             selection_copy_label: None,
             selection_export_label: None,
+            batch_edit_source_rows: Vec::new(),
+            cell_editable: editable_cell,
+            cell_null: null_cell,
+            edit_state,
         };
         let row_context_menu = DataRowContextMenu {
             tab_id,
@@ -844,10 +848,20 @@ impl TableDelegate for DataPageTableDelegate {
                     },
                 ))
             })
-            .on_mouse_move(cx.listener(move |table, _, _, cx| {
+            .on_mouse_move(cx.listener(move |table, event: &MouseMoveEvent, _, cx| {
                 let delegate = table.delegate_mut();
+                let mut changed = false;
+                if !event.dragging() {
+                    // 松开鼠标后指针再移动（可能停在表格外），结束拖动框选。
+                    delegate.drag_selecting = false;
+                } else if delegate.drag_select_to(row_ix, col_ix) {
+                    changed = true;
+                }
                 if delegate.hovered_cell != Some((row_ix, col_ix)) {
                     delegate.hovered_cell = Some((row_ix, col_ix));
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }))
@@ -890,6 +904,13 @@ impl TableDelegate for DataPageTableDelegate {
                             delegate.select_cell_for_click(row_ix, col_ix, additive);
                         }
                     }
+                    // 普通单击才起拖；Shift 扩展和 Cmd 追加都不应把后续移动变成框选。
+                    delegate.drag_selecting =
+                        !additive && !range_select && event.click_count == 1;
+                    // 单击表格即把焦点交给主视图，方向键才能落到 NavicatMain 的按键处理。
+                    let _ = view_for_edit.update(cx, |this, cx| {
+                        this.focus_handle.focus(window, cx);
+                    });
                     if !is_row_index_col && event.click_count >= 2 {
                         if redis_cell {
                             // Redis 列暂不提供单元格详情/编辑入口，只保留操作列删除。
@@ -910,38 +931,9 @@ impl TableDelegate for DataPageTableDelegate {
                             });
                             table.delegate_mut().editing_cell = Some(edit_state.clone());
                             table.refresh(cx);
-                        } else if !cells_editable {
-                            let _ = view_for_edit.update(cx, |this, cx| {
-                                this.query_result_cell_detail.insert(
-                                    QueryPaneKey::new(tab_id, pane_id),
-                                    QueryResultCellDetail {
-                                        row: source_row_ix,
-                                        column: source_col_ix,
-                                    },
-                                );
-                                cx.notify();
-                            });
                         } else {
                             let _ = view_for_edit.update(cx, |this, cx| {
-                                this.dispatch(
-                                    AppCommand::OpenCellDetail {
-                                        tab_id,
-                                        row: source_row_ix,
-                                        column: source_col_ix,
-                                    },
-                                    cx,
-                                );
-                                let event = this
-                                    .controller
-                                    .dispatch(AppCommand::StartCellDetailEdit(tab_id));
-                                if let AppEvent::Failed(error) = &event {
-                                    this.show_message(
-                                        error.message.clone(),
-                                        AppMessageKind::Warning,
-                                        cx,
-                                    );
-                                }
-                                this.apply_app_event(&event, cx);
+                                this.open_data_cell_detail(edit_state, cells_editable, cx);
                             });
                         }
                     }
@@ -949,7 +941,16 @@ impl TableDelegate for DataPageTableDelegate {
                     cx.stop_propagation();
                 }),
             )
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|table, _: &MouseUpEvent, _, cx| {
+                    if table.delegate_mut().drag_selecting {
+                        table.delegate_mut().drag_selecting = false;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |table, event: &MouseDownEvent, window, cx| {
@@ -968,6 +969,7 @@ impl TableDelegate for DataPageTableDelegate {
                     }
                     table.clear_selection(cx);
                     let delegate = table.delegate_mut();
+                    delegate.drag_selecting = false;
                     if is_row_index_col {
                         if !delegate.has_row_selected(row_ix) {
                             delegate.select_row_for_click(row_ix, false);
@@ -983,14 +985,22 @@ impl TableDelegate for DataPageTableDelegate {
                             this.show_data_row_context_menu(menu, window, cx);
                         });
                     } else {
-                        if !delegate.has_cell_selected(row_ix, col_ix) {
-                            delegate.select_cell_for_click(row_ix, col_ix, false);
-                        } else {
-                            delegate.selected_cell = Some((row_ix, col_ix));
+                        // 多行选中后右键行内单元格：保留行选区，批量操作才有目标。
+                        let keep_row_selection = delegate.selected_row_count() > 1
+                            && delegate.has_row_selected(row_ix);
+                        if !keep_row_selection {
+                            if !delegate.has_cell_selected(row_ix, col_ix) {
+                                delegate.select_cell_for_click(row_ix, col_ix, false);
+                            } else {
+                                delegate.selected_cell = Some((row_ix, col_ix));
+                            }
                         }
                         let mut menu = context_menu.clone();
                         menu.position = event.position;
                         menu.value = delegate.data_cell_full_text(row_ix, col_ix);
+                        menu.cell_null = delegate
+                            .null_cells
+                            .contains(&(menu.source_row, menu.source_col));
                         menu.value_truncated = delegate
                             .page
                             .rows
@@ -1000,6 +1010,10 @@ impl TableDelegate for DataPageTableDelegate {
                         menu.selection_row_count = delegate.selected_row_count();
                         menu.selection_copy_label = delegate.selection_copy_label();
                         menu.selection_export_label = delegate.selection_export_label();
+                        if editable_cell {
+                            menu.batch_edit_source_rows =
+                                delegate.batch_edit_source_rows(row_ix, col_ix);
+                        }
                         let _ = view_for_menu.update(cx, |this, cx| {
                             this.show_data_cell_context_menu(menu, window, cx);
                         });
@@ -1009,6 +1023,7 @@ impl TableDelegate for DataPageTableDelegate {
                 }),
             )
             .on_click(cx.listener(|table, _, _, cx| {
+                table.delegate_mut().drag_selecting = false;
                 table.clear_selection(cx);
                 cx.stop_propagation();
             }))
@@ -1035,6 +1050,8 @@ impl TableDelegate for DataPageTableDelegate {
         div()
             .id(("row", row_ix))
             .relative()
+            // 斑马纹只画真实行；组件自带的 stripe 会补假行，故由 delegate 提供底色。
+            .when(row_ix % 2 == 1, |this| this.bg(table_row_stripe_bg(cx)))
             .when(hovered_row && !selected_row, |this| this.bg(hovered_row_bg))
             // gpui-component 会在行元素上再追加一层 hover 背景（它只在自身 selected_row 时跳过，
             // 而本表格的选中态由 delegate 自己维护），直接设置 bg 会在鼠标悬停时被覆盖掉。

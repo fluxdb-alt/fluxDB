@@ -543,6 +543,7 @@ fn user_admin_privilege_database_options(state: &AppState, admin: &UserAdminStat
                 }
                 ObjectKind::Table
                 | ObjectKind::View
+                | ObjectKind::Dictionary
                 | ObjectKind::Procedure
                 | ObjectKind::Function => {
                     if let Some(name) = &object.path.database

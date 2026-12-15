@@ -67,7 +67,7 @@ use fluxdb_core::{
     SqlDialect as _, SqlServerPrincipalKind, TableShortcutGroup, TableShortcutTarget,
     Theme as AppTheme, TriggerInfo, UserFacingError, UserResourceLimits, WorkbenchHistoryItem,
     WorkbenchHistoryScope, WorkbenchHistoryStore, data_table_page_size_max,
-    database_user_admin_provider, database_user_admin_supported_for_version,
+    database_user_admin_provider, database_user_admin_supported_for_version, reversed_sort_specs,
     role_memberships_from_grants, sql_dialect, sqlite_attached_database_path,
     supports_database_user_admin,
 };
@@ -75,14 +75,14 @@ use fluxdb_storage::{
     FileStorage, QueryHistoryRecord, RedisKeySearchHistoryRecord, RedisWorkbenchHistoryRecord,
     Storage, TaskHistoryRecord,
 };
-use futures::FutureExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::prelude::*;
 use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, AssetSource, Bounds, ClipboardItem,
-    Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, Hsla, IntoElement,
-    KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, ListAlignment, ListState, Menu, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PathPromptOptions, Pixels, Point,
-    Render, Role, ScrollHandle, ScrollStrategy, SharedString, Size, Stateful,
+    Context, Div, DragMoveEvent, Empty, Entity, ExternalPaths, FocusHandle, Focusable, Hsla,
+    IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, ListAlignment, ListState, Menu,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PathPromptOptions, Pixels,
+    Point, Render, Role, ScrollHandle, ScrollStrategy, SharedString, Size, Stateful,
     StatefulInteractiveElement, Subscription, Task, TitlebarOptions, Transformation,
     UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
     actions, anchored, canvas, deferred, div, ease_in_out, hsla, img, list, opaque_grey,
@@ -190,6 +190,7 @@ include!("main_parts/http_scripts.rs");
 include!("main_parts/http_code_snippet.rs");
 include!("main_parts/http_request_view.rs");
 include!("main_parts/websocket_request_view.rs");
+include!("main_parts/object_list.rs");
 include!("main_parts/query_plan_view.rs");
 include!("main_parts/mongo_collection.rs");
 include!("main_parts/mongo_query_completion.rs");
@@ -222,6 +223,8 @@ include!("main_parts/tree_helpers.rs");
 include!("main_parts/sidebar_visible_rows.rs");
 include!("main_parts/logging.rs");
 include!("main_parts/single_instance.rs");
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+include!("main_parts/sql_file_picker.rs");
 // Linux 首版不启用系统托盘（tray-icon 在 Linux 会无条件链接 GTK），托盘实现仅限 macOS/Windows。
 #[cfg(not(target_os = "linux"))]
 include!("main_parts/tray_icon.rs");
@@ -265,7 +268,8 @@ include!("main_parts/sidebar_refresh_tests.rs");
 include!("main_parts/mongo_sidebar_tests.rs");
 #[cfg(test)]
 include!("main_parts/http_env_e2e_tests.rs");
-
+#[cfg(test)]
+include!("main_parts/object_list_tests.rs");
 #[cfg(test)]
 include!("main_parts/theme_tests.rs");
 #[cfg(test)]
@@ -274,3 +278,5 @@ include!("main_parts/selectable_styled_text_tests.rs");
 include!("main_parts/terminal_menu_tests.rs");
 #[cfg(test)]
 include!("main_parts/terminal_completion_tests.rs");
+#[cfg(test)]
+include!("main_parts/sql_file_open_tests.rs");

@@ -179,7 +179,10 @@ fn content(
         }
 
         Some(tab) if matches!(tab.kind, TabKind::ObjectList(_)) => {
-            object_list_content(state, colors, cx)
+            let TabKind::ObjectList(list) = &tab.kind else {
+                unreachable!();
+            };
+            object_list_content(tab.id, list, this, window, colors, cx)
         }
         Some(tab) if matches!(tab.kind, TabKind::BackupList(_)) => {
             let TabKind::BackupList(list) = &tab.kind else {
@@ -1464,6 +1467,7 @@ fn home_recent_http_row(
 include!("settings/navigation.rs");
 include!("settings/editor.rs");
 include!("settings/appearance.rs");
+include!("settings/personalization.rs");
 include!("settings/theme_editor.rs");
 include!("settings/zed_theme.rs");
 include!("settings/vscode_theme.rs");
@@ -1475,23 +1479,6 @@ include!("settings/rows.rs");
 include!("settings/ai.rs");
 include!("settings/preferences.rs");
 
-fn object_list_content(state: &AppState, colors: UiColors, cx: &mut Context<NavicatMain>) -> Div {
-    let mut content = div()
-        .flex_1()
-        .bg(colors.panel_bg)
-        .border_r_1()
-        .border_color(colors.border)
-        .flex()
-        .flex_col()
-        .child(object_toolbar(colors))
-        .child(table_header(colors));
-
-    for object in visible_objects(state) {
-        content = content.child(object_row(object, colors, cx));
-    }
-
-    content
-}
 
 fn data_editor_content(
     tab_id: TabId,
@@ -1509,6 +1496,7 @@ fn data_editor_content(
     let filter_open = show_table_tools && this.data_filter_panels.contains(&tab_id);
     let search_open = show_table_tools && this.data_search_panels.contains(&tab_id);
     let field_filter_open = show_table_tools && this.field_filter_popover == Some(tab_id);
+    let field_jump_open = show_table_tools && this.field_jump_popover == Some(tab_id);
     if filter_open {
         this.sync_data_filter_text_inputs(tab_id, window, cx);
     }
@@ -1542,6 +1530,10 @@ fn data_editor_content(
     let filter_popover = this.data_filter_popover;
     let field_filter_search = this.field_filter_search.clone();
     let field_filter_search_input = this.field_filter_search_input.clone();
+    let field_jump_search = this.field_jump_search.clone();
+    let field_jump_search_input = this.field_jump_search_input.clone();
+    let field_jump_selected = this.field_jump_selected;
+    let field_jump_scroll = this.field_jump_scroll.clone();
     let value_search = this.data_filter_value_search.clone();
     let value_search_loading = this.data_filter_value_search_loading_until.is_some();
     let data_filter_value_input = this.data_filter_value_input.clone();
@@ -1610,6 +1602,7 @@ fn data_editor_content(
                 this.connection_database_kind(editor.object.connection_id),
                 search_open,
                 field_filter_open,
+                false,
                 None,
                 None,
                 None,
@@ -1642,7 +1635,7 @@ fn data_editor_content(
                 .small()
                 .outline()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.request_data_editor_refresh(tab_id, cx);
+                    this.request_data_editor_manual_refresh(tab_id, cx);
                 }))
                 .into_any_element();
             return content.child(
@@ -1682,6 +1675,7 @@ fn data_editor_content(
         sort_text.as_str(),
         page.offset,
         page.limit,
+        editor.pagination.from_end,
         db_kind,
     );
     let all_field_names = page
@@ -1739,6 +1733,7 @@ fn data_editor_content(
             db_kind,
             search_open,
             field_filter_open,
+            field_jump_open,
             field_count,
             Some(this.data_view_mode(tab_id)),
             Some(this.data_relation_panels.contains(&tab_id)),
@@ -1942,13 +1937,18 @@ fn data_editor_content(
         data_editor_footer(
             tab_id,
             page,
+            editor.pagination.from_end,
             sql,
             data_sql_footer_selection,
             data_page_input,
+            this.data_total_rows.get(&tab_id).copied(),
+            this._data_total_count_tasks.contains_key(&tab_id),
             change_count,
             change_sql_preview_open,
             selected_source_row,
+            this.data_tab_supports_edit(tab_id),
             editor.submitting,
+            this.auto_commit_data_tabs.contains(&tab_id),
             colors,
             window,
             cx,
@@ -2048,7 +2048,18 @@ fn data_editor_content(
         ));
     }
     let content = content.child(data_row);
-    let content = if field_filter_open {
+    let content = if field_jump_open {
+        content.child(field_jump_popover_layer(
+            tab_id,
+            page.columns.as_slice(),
+            field_jump_search.as_str(),
+            field_jump_selected,
+            field_jump_search_input,
+            field_jump_scroll,
+            colors,
+            cx,
+        ))
+    } else if field_filter_open {
         content.child(field_filter_popover_layer(
             tab_id,
             all_field_names.as_slice(),
@@ -4343,18 +4354,8 @@ fn query_output_panel(
     }
 
     let database_kind = this.query_editor_database_kind(tab_id);
-    let selected = this
-        .query_output_tabs
-        .get(&key)
-        .copied()
-        .filter(|tab| query_output_tab_exists(*tab, pane, database_kind))
-        .unwrap_or_else(|| {
-            if query_result_entry_count(pane) > 0 {
-                QueryOutputTab::Result(0)
-            } else {
-                QueryOutputTab::Summary
-            }
-        });
+    let selected =
+        selected_query_output_tab(pane, this.query_output_tabs.get(&key).copied(), database_kind);
     let size = match placement {
         ResultsPlacement::Bottom => query_output_height(key, this, window),
         ResultsPlacement::Right => query_output_width(key, this, window),
@@ -4611,6 +4612,23 @@ fn collapsed_query_output_button(
         ResultsPlacement::Bottom => container.h(px(0.)).child(button),
         ResultsPlacement::Right => container.w(px(0.)).h_full().child(button),
     }
+}
+
+/// 当前实际展示的输出页签：记住的页签失效时回退到第一个结果或摘要页。
+fn selected_query_output_tab(
+    pane: &QueryPaneState,
+    stored: Option<QueryOutputTab>,
+    database_kind: DatabaseKind,
+) -> QueryOutputTab {
+    stored
+        .filter(|tab| query_output_tab_exists(*tab, pane, database_kind))
+        .unwrap_or_else(|| {
+            if query_result_entry_count(pane) > 0 {
+                QueryOutputTab::Result(0)
+            } else {
+                QueryOutputTab::Summary
+            }
+        })
 }
 
 fn query_output_tab_exists(
@@ -5502,30 +5520,30 @@ fn query_result_page_footer(
                 can_previous,
                 colors,
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener({
-                    let sql = sql.clone();
-                    move |this, _, window, cx| {
-                        if can_previous {
-                            this.sync_data_page_input_value(0, page_size, window, cx);
-                            this.start_query_result_page_refresh(
-                                QueryResultRefreshRequest {
-                                    tab_id: key.tab_id,
-                                    pane_id: key.pane_id,
-                                    result_index,
-                                    page_index,
-                                    sql: sql.clone(),
-                                    offset: 0,
-                                    limit: page_size,
-                                },
-                                cx,
-                            );
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener({
+                        let sql = sql.clone();
+                        move |this, _, window, cx| {
+                            if can_previous {
+                                this.sync_data_page_input_value(0, page_size, false, window, cx);
+                                this.start_query_result_page_refresh(
+                                    QueryResultRefreshRequest {
+                                        tab_id: key.tab_id,
+                                        pane_id: key.pane_id,
+                                        result_index,
+                                        page_index,
+                                        sql: sql.clone(),
+                                        offset: 0,
+                                        limit: page_size,
+                                    },
+                                    cx,
+                                );
+                            }
+                            cx.stop_propagation();
                         }
-                        cx.stop_propagation();
-                    }
-                }),
-            ),
+                    }),
+                ),
         )
         .child(
             query_result_page_button(
@@ -5534,33 +5552,43 @@ fn query_result_page_footer(
                 can_previous,
                 colors,
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener({
-                    let sql = sql.clone();
-                    move |this, _, window, cx| {
-                        if can_previous {
-                            this.sync_data_page_input_value(previous_offset, page_size, window, cx);
-                            this.start_query_result_page_refresh(
-                                QueryResultRefreshRequest {
-                                    tab_id: key.tab_id,
-                                    pane_id: key.pane_id,
-                                    result_index,
-                                    page_index,
-                                    sql: sql.clone(),
-                                    offset: previous_offset,
-                                    limit: page_size,
-                                },
-                                cx,
-                            );
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener({
+                        let sql = sql.clone();
+                        move |this, _, window, cx| {
+                            if can_previous {
+                                this.sync_data_page_input_value(
+                                    previous_offset,
+                                    page_size,
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                                this.start_query_result_page_refresh(
+                                    QueryResultRefreshRequest {
+                                        tab_id: key.tab_id,
+                                        pane_id: key.pane_id,
+                                        result_index,
+                                        page_index,
+                                        sql: sql.clone(),
+                                        offset: previous_offset,
+                                        limit: page_size,
+                                    },
+                                    cx,
+                                );
+                            }
+                            cx.stop_propagation();
                         }
-                        cx.stop_propagation();
-                    }
-                }),
-            ),
+                    }),
+                ),
         )
         .child(data_editor_page_input(
-            page_no, page_input, colors, window, cx,
+            Some(page_no),
+            page_input,
+            colors,
+            window,
+            cx,
         ))
         .child(
             query_result_page_button(
@@ -5569,30 +5597,30 @@ fn query_result_page_footer(
                 can_next,
                 colors,
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener({
-                    let sql = sql.clone();
-                    move |this, _, window, cx| {
-                        if can_next {
-                            this.sync_data_page_input_value(next_offset, page_size, window, cx);
-                            this.start_query_result_page_refresh(
-                                QueryResultRefreshRequest {
-                                    tab_id: key.tab_id,
-                                    pane_id: key.pane_id,
-                                    result_index,
-                                    page_index,
-                                    sql: sql.clone(),
-                                    offset: next_offset,
-                                    limit: page_size,
-                                },
-                                cx,
-                            );
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener({
+                        let sql = sql.clone();
+                        move |this, _, window, cx| {
+                            if can_next {
+                                this.sync_data_page_input_value(next_offset, page_size, false, window, cx);
+                                this.start_query_result_page_refresh(
+                                    QueryResultRefreshRequest {
+                                        tab_id: key.tab_id,
+                                        pane_id: key.pane_id,
+                                        result_index,
+                                        page_index,
+                                        sql: sql.clone(),
+                                        offset: next_offset,
+                                        limit: page_size,
+                                    },
+                                    cx,
+                                );
+                            }
+                            cx.stop_propagation();
                         }
-                        cx.stop_propagation();
-                    }
-                }),
-            ),
+                    }),
+                ),
         )
         .child(
             query_result_page_button(
@@ -6597,57 +6625,6 @@ fn single_line_summary_text(text: String) -> String {
 
 include!("query_toolbar.rs");
 
-fn object_toolbar(colors: UiColors) -> impl IntoElement {
-    div()
-        .h(px(36.))
-        .border_b_1()
-        .border_color(colors.border)
-        .flex()
-        .items_center()
-        .justify_between()
-        .px_3()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(ui_text_size(17.))
-                .text_color(rgb(0x1687ff))
-                .child(app_icon_box(AppIcon::Square, 22., 17., rgb(0x1687ff)))
-                .child(app_icon_box(AppIcon::Edit, 22., 17., rgb(0x1687ff)))
-                .child(app_icon_box(AppIcon::Plus, 22., 17., rgb(0x1687ff)))
-                .child(app_icon_box(AppIcon::Minus, 22., 17., rgb(0x1687ff)))
-                .child(app_icon_box(AppIcon::Undo, 22., 17., rgb(0x1687ff)))
-                .child(app_icon_box(AppIcon::Redo, 22., 17., rgb(0x1687ff)))
-                .child(app_icon_box(AppIcon::Refresh, 22., 17., rgb(0x1687ff))),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(app_icon_box(AppIcon::List, 22., 18., rgb(0x1687ff)))
-                .child(app_icon_box(AppIcon::Table, 22., 18., colors.muted))
-                .child(
-                    div()
-                        .w(px(180.))
-                        .h(px(28.))
-                        .rounded(colors.radius_lg)
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.input_bg)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .text_size(ui_text_size(13.))
-                        .text_color(colors.muted)
-                        .child(app_icon(AppIcon::Search, 13., colors.muted))
-                        .child(tr("app.placeholder.search")),
-                ),
-        )
-}
-
 /// 展示模式双态 segmented control（平铺 / Folder）：位于左侧列表顶部状态栏最左侧，纯图标无文字。
 /// 未选中段使用普通底 + hover；选中段填充高亮色（亮/暗主题均取 UiColors 适配色）。
 /// 展示仅用 lucide 风格语义图标：`AppIcon::List`（平铺）/ `AppIcon::Folder`（Folder），不出现文字。
@@ -7158,6 +7135,7 @@ fn data_editor_toolbar(
     database_kind: DatabaseKind,
     search_open: bool,
     field_filter_open: bool,
+    field_jump_open: bool,
     field_count: Option<(usize, usize)>,
     view_mode: Option<DataViewMode>,
     relations_open: Option<bool>,
@@ -7330,38 +7308,47 @@ fn data_editor_toolbar(
                             }),
                     )
                 })
-                .when(show_table_tools, |this| {
-                    this.child(
-                        data_editor_action(tr("app.data.toolbar.field_filter"), colors)
-                            .when(field_filter_open, |this| {
-                                this.border_color(rgb(0x7db4ff)).bg(if colors.is_dark {
-                                    rgb(0x16345f)
-                                } else {
-                                    rgb(0xe8f2ff)
-                                })
+                .when(show_table_tools && field_count.is_some(), |this| this.child(
+                    data_editor_action(tr("app.data.toolbar.go_to_field"), colors)
+                        .debug_selector(|| "field-jump-toggle".into())
+                        .when(field_jump_open, |this| {
+                            this.border_color(rgb(0x7db4ff)).bg(if colors.is_dark {
+                                rgb(0x16345f)
+                            } else {
+                                rgb(0xe8f2ff)
                             })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.toggle_field_filter_popover(tab_id, cx);
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    )
-                })
-                .when(show_table_tools, |this| {
-                    this.when_some(view_mode, |this, mode| {
-                        this.child(data_editor_view_switch(tab_id, mode, colors, cx))
-                    })
-                })
-                .when(show_table_tools, |this| {
-                    this.when_some(relations_open, |this, active| {
-                        this.child(
-                            data_editor_action_state(
-                                tr("app.data.toolbar.relations"),
-                                active,
-                                colors,
-                            )
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.toggle_field_jump_popover(tab_id, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                ))
+                .when(show_table_tools, |this| this.child(
+                    data_editor_action(tr("app.data.toolbar.field_filter"), colors)
+                        .when(field_filter_open, |this| {
+                            this.border_color(rgb(0x7db4ff)).bg(if colors.is_dark {
+                                rgb(0x16345f)
+                            } else {
+                                rgb(0xe8f2ff)
+                            })
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.toggle_field_filter_popover(tab_id, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                ))
+                .when(show_table_tools, |this| this.when_some(view_mode, |this, mode| {
+                    this.child(data_editor_view_switch(tab_id, mode, colors, cx))
+                }))
+                .when(show_table_tools, |this| this.when_some(relations_open, |this, active| {
+                    this.child(
+                        data_editor_action_state(tr("app.data.toolbar.relations"), active, colors)
                             .id(("relations-toggle", tab_id.0))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -7370,34 +7357,27 @@ fn data_editor_toolbar(
                                     cx.stop_propagation();
                                 }),
                             ),
-                        )
-                    })
-                })
-                .when(show_table_tools, |this| {
-                    this.when_some(table_info_open, |this, active| {
-                        this.child(
-                            data_editor_action_state(
-                                tr("app.data.toolbar.table_info"),
-                                active,
-                                colors,
-                            )
+                    )
+                }))
+                .when(show_table_tools, |this| this.when_some(table_info_open, |this, active| {
+                    this.child(
+                        data_editor_action_state(tr("app.data.toolbar.table_info"), active, colors)
                             .id(("table-info-toggle", tab_id.0))
                             .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.dispatch(
-                                        AppCommand::ToggleTableInfo {
-                                            tab_id,
-                                            tab: TableInfoTab::Columns,
-                                        },
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                        )
-                    })
-                }),
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.dispatch(
+                                    AppCommand::ToggleTableInfo {
+                                        tab_id,
+                                        tab: TableInfoTab::Columns,
+                                    },
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    )
+                })),
         )
 }
 

@@ -22,10 +22,14 @@ fn display_database_modal(
     let databases = connection
         .map(all_connection_database_names)
         .unwrap_or_default();
+    let kind = connection.map(|connection| connection.config.kind);
     let search_lower = search.trim().to_ascii_lowercase();
     let shown_databases = databases
         .iter()
-        .filter(|database| show_system || !is_system_database(database))
+        .filter(|database| {
+            show_system
+                || !kind.is_some_and(|kind| kind.is_system_database_name(database))
+        })
         .filter(|database| {
             search_lower.is_empty() || database.to_ascii_lowercase().contains(&search_lower)
         })

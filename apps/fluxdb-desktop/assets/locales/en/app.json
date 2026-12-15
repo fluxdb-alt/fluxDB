@@ -194,6 +194,7 @@
   },
   "context": {
     "backup": "Backup",
+    "batch_fill_selected_rows": "Fill selected rows",
     "clear_filter_sort": "Remove all filters & sorts",
     "clipboard_empty": "Clipboard has no text to paste",
     "clone_row": "Clone as new row",
@@ -214,6 +215,7 @@
     "delete_selected_rows": "Delete selected rows",
     "design_table": "Design table",
     "drop_table": "Drop table",
+    "edit_cell": "Edit",
     "export": "Export",
     "export_data": "Export data",
     "export_database": "Export database",
@@ -499,6 +501,8 @@
     },
     "title": "Filter",
     "field_filter": "Field filter",
+    "go_to_field": "Go to field",
+    "go_to_field_hint": "↑↓ select · Enter jump · Esc close",
     "keep_one_column": "Keep at least one column visible.",
     "invert": "Invert",
     "show_all": "Show all",
@@ -520,6 +524,7 @@
       "dialect": "%{dialect} keyword"
     },
     "no_pending_sql_comment": "-- No pending SQL",
+    "clickhouse_guard_comment": "-- ClickHouse verifies that exactly one row matches before running; this preview omits that check and SETTINGS mutations_sync = 2, so do not run the copied SQL directly.",
     "filter_value": "Filter value",
     "input_value": "Input value"
   },
@@ -582,7 +587,7 @@
     "timing": "Timing"
   },
   "routine_ddl": {
-    "title": "Routine DDL: %{name}"
+    "title": "Object DDL: %{name}"
   },
   "cell_detail": {
     "binary_hint": "Binary data, %{bytes} bytes. Use Download to save it.",
@@ -2069,6 +2074,7 @@
           "schema": "Schema",
           "table": "Table",
           "view": "View",
+          "dictionary": "Dictionary",
           "collection": "Collection",
           "redis_db": "Redis DB",
           "redis_key": "Redis Key",
@@ -2451,6 +2457,7 @@
       "queries": "Queries",
       "tables": "Tables",
       "views": "Views",
+      "dictionaries": "Dictionaries",
       "procedures": "Stored procedures",
       "functions": "Functions",
       "backup": "Backup",
@@ -2520,6 +2527,7 @@
     "previous": "Previous page",
     "next": "Next page",
     "last": "Last page",
+    "last_short": "Last",
     "last_unknown": "Last page cannot be determined",
     "page_size": "Per page",
     "incomplete": "Page incomplete: %{reason}",
@@ -2531,6 +2539,13 @@
     "submitting": "Submitting changes...",
     "field_count": "%{total} fields",
     "field_count_filtered": "%{visible}/%{total} fields",
+    "total": {
+      "calculate": "Count total",
+      "counting": "Counting...",
+      "rows": "%{count} rows",
+      "tooltip": "Count rows matching the current filter",
+      "recalculate": "Recalculate total rows"
+    },
     "data_import": {
       "title": "Import table data",
       "tab_general": "General",
@@ -2578,7 +2593,7 @@
       "no_file": "No file selected",
       "choose_file": "Choose file",
       "change_file": "Click to change",
-      "file_hint": "TXT, CSV, JSON or XML — click to choose",
+      "file_hint": "TXT, CSV, JSON, XML or Excel — click to choose",
       "choose_first": "Choose an import file first",
       "no_rows": "The file has no importable rows",
       "encoding": "File encoding",
@@ -2770,6 +2785,7 @@
       "import": "Import",
       "export": "Export",
       "generate": "Generate data",
+      "go_to_field": "Go to field",
       "field_filter": "Field filter",
       "table_info": "Table properties",
       "relations": "Relations",
@@ -2828,7 +2844,9 @@
       "submit_changes": "Submit changes",
       "discard_changes": "Discard changes",
       "refresh": "Refresh",
-      "stop": "Stop"
+      "stop": "Stop",
+      "auto_commit": "Auto-commit",
+      "auto_commit_tooltip": "Commit each edit immediately; off by default and enabled per tab"
     },
     "placeholder": {
       "find": "Find",
@@ -3025,15 +3043,24 @@
       "array_format": "Invalid array format; enter something like [1, \"Alice\"]",
       "json_array": "Enter a JSON array",
       "submit": "Submit failed",
-      "file_picker": "File selection failed"
+      "file_picker": "File selection failed",
+      "only_sql_files": "Only .sql files can be opened",
+      "no_connection_sql_file": "Create and connect to a database before opening an SQL file."
+    },
+    "delete": {
+      "title": "Delete saved query",
+      "message": "Delete query \"%{name}\"? This cannot be undone."
     },
     "toast": {
       "stop_requested": "Stop requested",
       "saved_local": "SQL saved locally",
       "saved_to_connection": "SQL saved to the connection",
       "saved": "SQL saved",
+      "renamed": "Query renamed",
+      "deleted": "Query deleted",
       "sql_copied": "SQL copied",
-      "opened_new_tab": "SQL opened in a new tab; not executed yet"
+      "opened_new_tab": "SQL opened in a new tab; not executed yet",
+      "sql_association_tip": "You can also double-click a .sql file in your file manager. If it does not open FluxDB, set FluxDB as the default app for .sql files in system settings."
     },
     "result_fallback": "Query result %{index}",
     "parameter_label": "Parameter %{index}",
@@ -3225,8 +3252,10 @@
       "name": "Field name",
       "type": "Type",
       "length": "Length",
+      "length_unit": "Unit",
       "nullable": "Nullable",
       "primary_key": "Primary key",
+      "sort_key": "Sort key",
       "default": "Default",
       "comment": "Comment",
       "operations": "Actions"
@@ -3331,7 +3360,12 @@
       "avg_row_length": "Average row length",
       "max_rows": "Maximum rows",
       "min_rows": "Minimum rows",
-      "key_block_size": "Key block size"
+      "key_block_size": "Key block size",
+      "order_by": "Sort key",
+      "order_by_example": "e.g. id, created_at",
+      "partition_by": "Partition key",
+      "ttl": "TTL",
+      "settings": "SETTINGS"
     },
     "partition": {
       "dameng_read_only": "Graphical partition editing is not available for Dameng. Saving field changes leaves the existing partition definition unchanged; manage partitions in the SQL editor.",
@@ -3832,6 +3866,8 @@
     "execute_or_apply_detail": "Run the query or apply the current edit",
     "search_data": "Search data",
     "search_data_detail": "Open the search panel for the current data page",
+    "go_to_field": "Go to field",
+    "go_to_field_detail": "Jump to a field in the current data page",
     "search_history": "Quick SQL history search",
     "search_history_detail": "Search and reuse previous queries",
     "quick_open_table": "Quick open table",
@@ -4475,6 +4511,7 @@
       "editor": "Query editor",
       "shortcuts": "Shortcuts",
       "appearance": "Appearance",
+      "personalization": "Personalization",
       "system": "System",
       "modules": "Modules",
       "http_env": "Network & proxy",
@@ -4491,6 +4528,7 @@
       "editor": "SQL execution, result layout, and editor behavior",
       "shortcuts": "Review application and editor shortcuts",
       "appearance": "Theme, language, and application appearance",
+      "personalization": "Data tables, editor line numbers, and window close behavior",
       "system": "Startup, diagnostics, local data, and advanced options",
       "modules": "Enable or disable modules; entries and related settings are hidden when disabled, and data is kept.",
       "http_env": "Shared by HTTP requests that use the global network configuration",
@@ -4508,7 +4546,8 @@
       "enabled": "Enabled",
       "disabled": "Disabled",
       "developing": "In development",
-      "supported": "Supported"
+      "supported": "Supported",
+      "unsupported": "Not supported"
     },
     "message": {
       "saved": "Settings saved",
@@ -4522,7 +4561,29 @@
       "update_reset": "Update defaults restored. Save to apply.",
       "data_reset": "Data defaults restored. Save to apply.",
       "appearance_reset": "Appearance defaults restored. Save to apply.",
+      "personalization_reset": "Personalization defaults restored. Save to apply.",
       "word_wrap_updated": "Word wrapping updated"
+    },
+    "personalization": {
+      "group": {
+        "table": "Data table",
+        "editor": "Editor",
+        "window": "Window"
+      },
+      "striped": "Zebra striping",
+      "striped_detail": "Alternate row backgrounds in data tables for easier horizontal tracking",
+      "depth": {
+        "light": "Light",
+        "medium": "Medium",
+        "strong": "Strong"
+      },
+      "auto_fit_columns": "Fit column widths to content",
+      "auto_fit_columns_detail": "Newly opened data pages size columns from headers and content; manually dragged widths are kept",
+      "line_numbers": "Show line numbers",
+      "line_numbers_detail": "Show the line-number gutter in the SQL editor and Redis / Mongo workbench editors",
+      "close_to_tray": "Minimize to tray when closing",
+      "close_to_tray_detail": "When on, closing the main window hides it to the system tray; when off, the app quits and still confirms unsaved work",
+      "close_to_tray_unsupported": "This platform does not support minimizing to the tray; closing the window follows the system default"
     },
     "appearance": {
       "group": {
@@ -4763,7 +4824,9 @@
       "mongo_source": "Built-in MongoDB connector",
       "mongo_detail": "Supports connection string import, collection and document browsing, document editing, query building, aggregation, and import/export",
       "redis_source": "Built-in Redis connector",
-      "redis_detail": "Supports key browsing, key editing, TTL, command execution, and Pub/Sub"
+      "redis_detail": "Supports key browsing, key editing, TTL, command execution, and Pub/Sub",
+      "clickhouse_source": "Built-in ClickHouse connector",
+      "clickhouse_detail": "Supports connection tests, object browsing, data viewing and editing, SQL execution, table design, and backup/restore"
     },
     "about": {
       "group": {
@@ -4813,6 +4876,7 @@
         "invalid_manifest": "The update manifest is invalid",
         "invalid_signature": "The update manifest signature is invalid; installation was refused",
         "unsupported_platform": "In-app updates are not supported on this platform",
+        "portable": "In-app updates are not available in portable mode. Download the new portable package manually.",
         "download": "Failed to download the update package",
         "checksum": "The update package checksum is invalid; installation was refused",
         "install": "Failed to start the update installer"
@@ -5110,9 +5174,9 @@
   "table": {
     "import": {
       "running": "A table import is already running",
-      "choose_file": "Choose a TXT, CSV, JSON or XML file",
+      "choose_file": "Choose a TXT, CSV, JSON, XML or Excel file",
       "choose_file_failed": "Could not choose the import file",
-      "format_unsupported": "The import file must be TXT, CSV, JSON or XML",
+      "format_unsupported": "The import file must be TXT, CSV, JSON, XML or Excel",
       "started": "Importing %{format} data...",
       "succeeded": "Imported %{rows} rows",
       "no_result": "The import returned no result"
@@ -5548,6 +5612,14 @@
   },
   "statusbar": {
     "objects": "%{count} objects",
+    "rows": "%{count} rows on this page",
+    "rows_range": "Rows %{start}–%{end}",
+    "total_rows": "%{count} rows",
+    "estimated_rows": "~%{count} rows",
+    "incomplete": "Page truncated",
+    "loading": "Loading…",
+    "load_failed": "Load failed",
+    "ready": "Ready",
     "redis": {
       "server_version": "Redis server version",
       "version": "Version",
@@ -5654,7 +5726,23 @@
     "mongo_server_panel": "Server · %{name}",
     "http_request": "API request",
     "http": "HTTP",
-    "websocket": "WebSocket"
+    "websocket": "WebSocket",
+    "object_list": "%{scope} · Tables"
+  },
+  "object_list": {
+    "columns": {
+      "name": "Name",
+      "comment": "Comment",
+      "rows": "Rows",
+      "size": "Size",
+      "modified": "Modified"
+    },
+    "loading": "Loading tables…",
+    "empty": "No tables in this database",
+    "empty_search": "No matching tables",
+    "load_failed": "Failed to load tables",
+    "status_count": "%{count} tables",
+    "status_hint": "Double-click a table to open its data"
   },
   "backend_error": {
     "sqlserver_connection_task_failed": "SQL Server connection task terminated unexpectedly",
@@ -6176,6 +6264,33 @@
     "app_msg_string_default_quoted_required": "String default values must be quoted",
     "app_msg_primary_key_column_required": "Primary key column name cannot be empty",
     "app_msg_check_name_duplicate": "Duplicate check constraint name",
+    "app_msg_check_name_duplicate_dynamic": "Duplicate check constraint name: %{value}",
+    "app_msg_clickhouse_engine_required": "Please enter a table engine",
+    "app_msg_clickhouse_composite_nullable_unsupported": "Array/Map/Tuple composite types cannot be Nullable",
+    "app_msg_clickhouse_order_by_required": "MergeTree engine requires a sort key (ORDER BY)",
+    "app_msg_clickhouse_merge_tree_only": "Only MergeTree-family engines support sort keys, partition keys, and TTL",
+    "app_msg_clickhouse_check_name_required": "ClickHouse check constraints require a name",
+    "app_msg_clickhouse_not_enforced_unsupported": "ClickHouse does not support NOT ENFORCED check constraints",
+    "app_msg_clickhouse_engine_immutable": "ClickHouse cannot change the table engine in place; rebuild the table",
+    "app_msg_clickhouse_order_by_immutable": "ClickHouse cannot change the sort key in place; rebuild the table",
+    "app_msg_clickhouse_partition_immutable": "ClickHouse cannot change the partition key in place; rebuild the table",
+    "app_msg_clickhouse_settings_immutable": "ClickHouse cannot change SETTINGS in place; rebuild the table",
+    "app_msg_clickhouse_generated_column_immutable": "ClickHouse cannot edit MATERIALIZED/ALIAS computed columns in the designer yet",
+    "app_msg_clickhouse_rename_single_segment": "Renaming accepts a single table name segment (without database)",
+    "app_msg_clickhouse_system_database_read_only": "ClickHouse system databases are read-only; data cannot be modified",
+    "app_msg_clickhouse_key_column_immutable_dynamic": "Column %{value} is a ClickHouse primary/sorting/partition/sampling key and cannot be updated directly",
+    "app_msg_clickhouse_computed_column_immutable_dynamic": "Column %{value} is an ALIAS/MATERIALIZED column and cannot be updated directly",
+    "app_msg_clickhouse_identity_count_dynamic": "The row identity matched %{value} rows (exactly 1 required); the commit was cancelled. Refresh and try again",
+    "app_msg_clickhouse_engine_mutation_unsupported_dynamic": "ClickHouse engine %{value} does not support row updates/deletes; only the MergeTree family does",
+    "app_msg_clickhouse_backup_object_missing_dynamic": "Selected object does not exist in the database: %{value}",
+    "app_msg_clickhouse_backup_ddl_missing": "ClickHouse did not return a CREATE statement",
+    "app_msg_clickhouse_backup_object_unsupported_dynamic": "Backing up this ClickHouse object type is not supported: %{value}",
+    "app_msg_clickhouse_restore_statement_failed_dynamic": "Statement %{first} failed: %{second}; previously executed statements will not be rolled back",
+    "app_msg_clickhouse_restore_statement_unsupported": "ClickHouse restore only accepts CREATE TABLE/VIEW, DROP TABLE/VIEW, INSERT, and TRUNCATE statements; please review the script manually",
+    "app_msg_clickhouse_restore_insert_select_unsupported": "ClickHouse restore only accepts INSERT with VALUES; INSERT ... SELECT is not allowed",
+    "app_msg_clickhouse_restore_external_access": "The script contains ClickHouse table functions or engines that can access external resources; automatic restore is blocked",
+    "app_msg_clickhouse_data_sync_unsupported": "ClickHouse does not support cross-connection data transfer",
+    "app_msg_clickhouse_structure_sync_unsupported": "ClickHouse does not support structure comparison or synchronization",
     "app_msg_check_expression_required": "Check expression cannot be empty",
     "app_msg_not_enforced_unsupported": "This connection type does not support non-enforced checks",
     "app_msg_trigger_name_duplicate": "Duplicate trigger name",
@@ -6233,7 +6348,7 @@
     "app_msg_import_xml_no_rows": "The XML import file contains no row nodes",
     "app_msg_import_xml_field_name": "An XML field is missing its name attribute",
     "app_msg_import_xml_field_count": "The field count does not match the first row",
-    "app_msg_import_format_unsupported": "The import file must be TXT, CSV, JSON or XML",
+    "app_msg_import_format_unsupported": "The import file must be TXT, CSV, JSON, XML or Excel",
     "app_msg_table_name_required": "Table name cannot be empty",
     "app_msg_table_name_unchanged": "Table name has not changed",
     "app_msg_table_name_same_as_original": "The new table name must differ from the original",

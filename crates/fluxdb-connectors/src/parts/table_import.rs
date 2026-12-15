@@ -27,6 +27,8 @@ pub fn table_data_import(kind: DatabaseKind) -> fluxdb_core::Result<Box<dyn Tabl
         DatabaseKind::Dameng => Ok(Box::new(DamengTableImport)),
         DatabaseKind::SqlServer => Ok(Box::new(SqlServerTableImport)),
         DatabaseKind::Oracle => Ok(Box::new(OracleTableImport)),
+        // ClickHouse 没有绑定参数与事务；导入用逐批字面量 INSERT，失败时如实报告已写行数。
+        DatabaseKind::ClickHouse => Ok(Box::new(ClickHouseTableImport)),
         DatabaseKind::Redis | DatabaseKind::MongoDb => Err(Error::new(
             ErrorKind::Unsupported,
             "当前连接类型没有可导入的表数据",
@@ -42,6 +44,7 @@ struct SqliteTableImport;
 struct DamengTableImport;
 struct SqlServerTableImport;
 struct OracleTableImport;
+struct ClickHouseTableImport;
 
 impl TableDataImport for MySqlTableImport {
     fn kind(&self) -> DatabaseKind {
@@ -197,6 +200,28 @@ impl TableDataImport for OracleTableImport {
     }
 }
 
+impl TableDataImport for ClickHouseTableImport {
+    fn kind(&self) -> DatabaseKind {
+        DatabaseKind::ClickHouse
+    }
+
+    fn import(
+        &self,
+        request: &TableImportRequest,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(TableImportProgress),
+    ) -> fluxdb_core::Result<TableImportReport> {
+        import_relational(DatabaseKind::ClickHouse, request, cancel, progress)
+    }
+
+    fn preview(
+        &self,
+        request: &TableImportPreviewRequest,
+    ) -> fluxdb_core::Result<TableImportPreview> {
+        preview_relational(DatabaseKind::ClickHouse, request)
+    }
+}
+
 include!("table_import/sqlserver.rs");
 
 #[derive(Debug)]
@@ -326,18 +351,33 @@ fn import_relational(
                 total_rows,
             ),
         });
-        let (sql, parameters) = build_import_batch_sql(
-            kind,
-            &table,
-            &column_list,
-            overriding,
-            &selected,
-            &target_columns,
-            chunk,
-            InsertConflictMode::Error,
-        )?;
-        let result = connector.execute_parameterized(&ParameterizedQueryRequest {
-            request: QueryRequest {
+        // ClickHouse HTTP 接口没有绑定参数；按列类型把值渲染成字面量，
+        // 并保留原有的分批次/取消/进度语义。
+        let (sql, parameters) = if kind == DatabaseKind::ClickHouse {
+            (
+                build_clickhouse_import_sql(
+                    &table,
+                    &column_list,
+                    &selected,
+                    &target_columns,
+                    chunk,
+                )?,
+                Vec::new(),
+            )
+        } else {
+            build_import_batch_sql(
+                kind,
+                &table,
+                &column_list,
+                overriding,
+                &selected,
+                &target_columns,
+                chunk,
+                InsertConflictMode::Error,
+            )?
+        };
+        let result = if kind == DatabaseKind::ClickHouse {
+            connector.execute(&QueryRequest {
                 connection_id: request.config.id,
                 database: request.object.database.clone(),
                 schema: request.object.schema.clone(),
@@ -345,10 +385,31 @@ fn import_relational(
                 text: sql,
                 mode: QueryMode::All,
                 options: QueryExecutionOptions::default(),
-            },
-            parameters,
-        })?;
+            })?
+        } else {
+            connector.execute_parameterized(&ParameterizedQueryRequest {
+                request: QueryRequest {
+                    connection_id: request.config.id,
+                    database: request.object.database.clone(),
+                    schema: request.object.schema.clone(),
+                    session_id: None,
+                    text: sql,
+                    mode: QueryMode::All,
+                    options: QueryExecutionOptions::default(),
+                },
+                parameters,
+            })?
+        };
         if let Some(summary) = result.summaries.iter().find(|summary| !summary.success) {
+            if kind == DatabaseKind::ClickHouse && imported_rows > 0 {
+                return Err(Error::new(
+                    ErrorKind::Query,
+                    format!(
+                        "ClickHouse 没有事务；失败前已导入 {imported_rows} 行且已生效。后续失败原因：{}",
+                        summary.message
+                    ),
+                ));
+            }
             return Err(Error::new(ErrorKind::Query, summary.message.clone()));
         }
         imported_rows += chunk.len() as u64;
@@ -397,7 +458,10 @@ fn preview_relational(
         .collect();
     Ok(TableImportPreview {
         format: request.format.label().to_string(),
-        encoding: if request.options.encoding.trim().is_empty() {
+        encoding: if request.format.is_excel() {
+            // 工作簿自带编码信息，文本编码选项不适用。
+            String::new()
+        } else if request.options.encoding.trim().is_empty() {
             "UTF-8".to_string()
         } else {
             request.options.encoding.trim().to_ascii_uppercase()
@@ -424,6 +488,31 @@ fn preview_cell_text(value: &CellValue) -> String {
         CellValue::Bytes(value) => format!("<{} 字节>", value.len()),
         CellValue::BinarySummary(_) => "<二进制>".to_string(),
     }
+}
+
+/// ClickHouse 批量 INSERT：HTTP 接口没有绑定参数，按目标列类型渲染字面量。
+fn build_clickhouse_import_sql(
+    table: &str,
+    column_list: &str,
+    selected: &[(usize, usize)],
+    target_columns: &[fluxdb_core::CompletionColumn],
+    rows: &[Vec<CellValue>],
+) -> fluxdb_core::Result<String> {
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells = Vec::with_capacity(selected.len());
+        for (import_index, target_index) in selected {
+            let value = row.get(*import_index).cloned().unwrap_or(CellValue::Null);
+            let column = &target_columns[*target_index];
+            let type_name = column.type_name.as_deref().unwrap_or("String");
+            cells.push(clickhouse_value_expression(&value, type_name));
+        }
+        values.push(format!("({})", cells.join(", ")));
+    }
+    Ok(format!(
+        "INSERT INTO {table} ({column_list}) VALUES {}",
+        values.join(", ")
+    ))
 }
 
 /// 构造单批 INSERT；批大小由 `TableImportOptions::rows_per_batch` 控制，避免参数过多。
@@ -624,6 +713,10 @@ fn parse_import_source(
     }
     let bytes = fs::read(source)
         .map_err(|error| Error::new(ErrorKind::Internal, format!("读取导入文件失败：{error}")))?;
+    // Excel 是二进制工作簿，编码选项由文件自身决定，不能先按文本解码。
+    if format.is_excel() {
+        return parse_excel(&bytes, options, cancel, progress);
+    }
     let text = decode_import_text(&bytes, &options.encoding)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     match format {
@@ -633,6 +726,167 @@ fn parse_import_source(
         TableImportFormat::Csv => parse_delimited(text, b',', options, cancel, progress),
         TableImportFormat::Json => parse_json(text, cancel, progress),
         TableImportFormat::Xml => parse_xml(text, cancel, progress),
+        TableImportFormat::Excel => unreachable!("Excel 已在文本解码前处理"),
+    }
+}
+
+/// 读取 Excel 的第一个工作表。合并单元格只取左上角值，公式取缓存结果；
+/// 空行跳过，列宽以工作表真实使用范围为准。
+fn parse_excel(
+    bytes: &[u8],
+    options: &fluxdb_core::TableImportOptions,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(TableImportProgress),
+) -> fluxdb_core::Result<ParsedTable> {
+    use calamine::{Data, Reader, open_workbook_auto_from_rs};
+    use std::io::Cursor;
+
+    let mut workbook = open_workbook_auto_from_rs(Cursor::new(bytes))
+        .map_err(|error| Error::new(ErrorKind::Query, format!("Excel 文件无效：{error}")))?;
+    let range = workbook
+        .worksheet_range_at(0)
+        .ok_or_else(|| Error::new(ErrorKind::Query, "Excel 文件没有工作表"))?
+        .map_err(|error| Error::new(ErrorKind::Query, format!("Excel 工作表无效：{error}")))?;
+
+    let mut rows = range
+        .rows()
+        .enumerate()
+        .filter(|(_, row)| row.iter().any(|cell| !matches!(cell, Data::Empty)));
+    let (header_index, first) = rows
+        .next()
+        .ok_or_else(|| Error::new(ErrorKind::Query, "Excel 工作表没有数据"))?;
+    let width = first.len();
+    let headers = if options.has_header {
+        first
+            .iter()
+            .map(excel_header_text)
+            .collect::<Vec<_>>()
+    } else {
+        (1..=width)
+            .map(|index| format!("column_{index}"))
+            .collect::<Vec<_>>()
+    };
+    validate_import_columns(&headers)?;
+
+    let mut parsed = Vec::new();
+    if !options.has_header {
+        parsed.push(
+            first
+                .iter()
+                .enumerate()
+                .map(|(column, value)| import_excel_cell(value, options, header_index, column))
+                .collect::<fluxdb_core::Result<Vec<_>>>()?,
+        );
+    }
+    for (row_index, row) in rows {
+        check_cancel(cancel)?;
+        parsed.push(
+            row.iter()
+                .enumerate()
+                .map(|(column, value)| import_excel_cell(value, options, row_index, column))
+                .collect::<fluxdb_core::Result<Vec<_>>>()?,
+        );
+        if parsed.len() % 1000 == 0 {
+            progress(TableImportProgress {
+                stage: "读取".into(),
+                message: format!("已读取 {} 行", parsed.len()),
+            });
+        }
+    }
+    Ok(ParsedTable {
+        columns: headers,
+        rows: parsed,
+    })
+}
+
+fn excel_header_text(value: &calamine::Data) -> String {
+    match value {
+        calamine::Data::Empty => String::new(),
+        other => excel_cell_text(other),
+    }
+}
+
+fn import_excel_cell(
+    value: &calamine::Data,
+    options: &fluxdb_core::TableImportOptions,
+    row_index: usize,
+    column_index: usize,
+) -> fluxdb_core::Result<CellValue> {
+    Ok(match value {
+        calamine::Data::Empty => CellValue::Null,
+        calamine::Data::String(value) => import_text_cell_with(value, options),
+        calamine::Data::Int(value) => CellValue::I64(*value),
+        // Excel 数字只有浮点类型；整数值按整数绑定，避免目标为整型列时写入
+        // 带小数点的参数导致精度或类型匹配问题。
+        calamine::Data::Float(value)
+            if value.fract() == 0.0
+                && *value >= i64::MIN as f64
+                && *value <= i64::MAX as f64 =>
+        {
+            CellValue::I64(*value as i64)
+        }
+        calamine::Data::Float(value) => CellValue::F64(*value),
+        calamine::Data::Bool(value) => CellValue::Bool(*value),
+        calamine::Data::DateTime(value) => CellValue::Text(excel_datetime_text(value)),
+        calamine::Data::DateTimeIso(value) | calamine::Data::DurationIso(value) => {
+            CellValue::Text(value.clone())
+        }
+        calamine::Data::Error(error) => {
+            return Err(Error::new(
+                ErrorKind::Query,
+                format!(
+                    "Excel 第 {} 行第 {} 列是错误值：{error:?}",
+                    row_index + 1,
+                    column_index + 1
+                ),
+            ));
+        }
+    })
+}
+
+/// 日期单元格按 `YYYY-MM-DD` 输出，含时间时补 `HH:MM:SS`；
+/// 纯时间单元格输出 `HH:MM:SS`，避免被 Excel 的 1899 起点日期带偏。
+fn excel_datetime_text(value: &calamine::ExcelDateTime) -> String {
+    if value.is_duration() {
+        let Some(duration) = value.as_duration() else {
+            return value.as_f64().to_string();
+        };
+        let total_ms = duration.num_milliseconds();
+        let seconds = total_ms / 1000;
+        let millis = total_ms % 1000;
+        let text = format!(
+            "{:02}:{:02}:{:02}",
+            seconds / 3600,
+            (seconds % 3600) / 60,
+            seconds % 60
+        );
+        return if millis == 0 {
+            text
+        } else {
+            format!("{text}.{millis:03}")
+        };
+    }
+    let Some(datetime) = value.as_datetime() else {
+        return value.as_f64().to_string();
+    };
+    let midnight = chrono::NaiveTime::MIN;
+    if datetime.time() == midnight {
+        datetime.format("%Y-%m-%d").to_string()
+    } else {
+        datetime.format("%Y-%m-%d %H:%M:%S").to_string()
+    }
+}
+
+fn excel_cell_text(value: &calamine::Data) -> String {
+    match value {
+        calamine::Data::Empty => String::new(),
+        calamine::Data::String(value) => value.clone(),
+        calamine::Data::Int(value) => value.to_string(),
+        calamine::Data::Float(value) => value.to_string(),
+        calamine::Data::Bool(value) => value.to_string(),
+        calamine::Data::DateTime(value) => excel_datetime_text(value),
+        calamine::Data::DateTimeIso(value) | calamine::Data::DurationIso(value) => value.clone(),
+        calamine::Data::Error(error) => format!("{error:?}"),
     }
 }
 
@@ -994,6 +1248,13 @@ fn ddl_import_column_flags(
         {
             // `GENERATED ALWAYS` 拒绝显式值（ORA-32795）；`BY DEFAULT` 允许，照常写入。
             excluded.insert(name.to_ascii_uppercase());
+        } else if kind == DatabaseKind::ClickHouse
+            && [" MATERIALIZED ", " ALIAS ", " EPHEMERAL "]
+                .iter()
+                .any(|keyword| upper.contains(keyword))
+        {
+            // ClickHouse 的计算列由服务端生成，显式写入会被拒绝。
+            excluded.insert(name.to_ascii_uppercase());
         } else if (kind == DatabaseKind::Dameng && upper.contains("IDENTITY"))
             || (upper.contains("GENERATED")
                 && !upper.contains("IDENTITY")
@@ -1156,6 +1417,18 @@ fn import_qualified_table(
                 fluxdb_core::OracleDialect.quote_identifier(&request.object.name)
             ))
         }
+        DatabaseKind::ClickHouse => {
+            let database = request
+                .object
+                .database
+                .as_deref()
+                .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+            Ok(format!(
+                "{}.{}",
+                fluxdb_core::ClickHouseDialect.quote_identifier(database),
+                fluxdb_core::ClickHouseDialect.quote_identifier(&request.object.name)
+            ))
+        }
         DatabaseKind::Redis | DatabaseKind::MongoDb => Err(Error::new(
             ErrorKind::Unsupported,
             "当前连接类型没有可导入的表数据",
@@ -1175,6 +1448,8 @@ fn import_quote_identifier(kind: DatabaseKind, identifier: &str) -> String {
         DatabaseKind::Dameng => fluxdb_core::DamengDialect.quote_identifier(identifier),
         DatabaseKind::SqlServer => fluxdb_core::SqlServerDialect.quote_identifier(identifier),
         DatabaseKind::Oracle => fluxdb_core::OracleDialect.quote_identifier(identifier),
+        // 导入在 ClickHouse 上不可用；保留反引号引用以匹配其标识符规则。
+        DatabaseKind::ClickHouse => fluxdb_core::ClickHouseDialect.quote_identifier(identifier),
         DatabaseKind::Redis | DatabaseKind::MongoDb => identifier.to_string(),
     }
 }
@@ -1431,6 +1706,14 @@ mod table_import_tests {
         extension: &str,
         text: &str,
     ) -> ParsedTable {
+        parse_sample_bytes(format, extension, text.as_bytes())
+    }
+
+    fn parse_sample_bytes(
+        format: TableImportFormat,
+        extension: &str,
+        bytes: &[u8],
+    ) -> ParsedTable {
         let dir = std::env::temp_dir().join(format!(
             "fluxdb-import-test-{}-{}",
             std::process::id(),
@@ -1439,7 +1722,7 @@ mod table_import_tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("sample.{extension}"));
         let mut file = std::fs::File::create(&path).expect("sample file");
-        file.write_all(text.as_bytes()).expect("write sample");
+        file.write_all(bytes).expect("write sample");
         let request = TableImportRequest {
             config: crate::ConnectionConfig {
                 id: crate::ConnectionId(1),
@@ -1484,6 +1767,36 @@ mod table_import_tests {
             assert_eq!(parsed.rows[0][1], CellValue::Text("alpha".into()));
             assert_eq!(parsed.rows[1][1], CellValue::Null);
         }
+    }
+
+    #[test]
+    fn parses_excel_sheet_with_native_cell_types() {
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        let sheet = workbook.add_worksheet();
+        for (column, name) in ["ID", "NAME", "AMOUNT", "ENABLED"].iter().enumerate() {
+            sheet
+                .write_string(0, column as u16, *name)
+                .expect("write header");
+        }
+        sheet.write_number(1, 0, 1.0).expect("write int");
+        sheet.write_string(1, 1, "alpha").expect("write text");
+        sheet.write_number(1, 2, 12.5).expect("write float");
+        sheet.write_boolean(1, 3, true).expect("write bool");
+        sheet.write_string(2, 0, "NULL").expect("write null text");
+        sheet.write_string(2, 1, "beta").expect("write text");
+        sheet.write_number(2, 2, 3.0).expect("write int");
+        sheet.write_boolean(2, 3, false).expect("write bool");
+        let bytes = workbook.save_to_buffer().expect("build xlsx");
+
+        let parsed = parse_sample_bytes(TableImportFormat::Excel, "xlsx", &bytes);
+        assert_eq!(parsed.columns, vec!["ID", "NAME", "AMOUNT", "ENABLED"]);
+        assert_eq!(parsed.rows[0][0], CellValue::I64(1));
+        assert_eq!(parsed.rows[0][1], CellValue::Text("alpha".into()));
+        assert_eq!(parsed.rows[0][2], CellValue::F64(12.5));
+        assert_eq!(parsed.rows[0][3], CellValue::Bool(true));
+        assert_eq!(parsed.rows[1][0], CellValue::Null);
+        assert_eq!(parsed.rows[1][2], CellValue::I64(3));
+        assert_eq!(parsed.rows[1][3], CellValue::Bool(false));
     }
 
     #[test]

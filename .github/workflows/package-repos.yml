@@ -1,0 +1,150 @@
+name: Package Repositories
+
+# Release Packages 完成后运行：刷新 Scoop/Homebrew 清单，并把 .deb 发布到
+# gh-pages 上的 apt 仓库（https://fluxdb-alt.github.io/fluxDB）。
+on:
+  workflow_run:
+    workflows: ["Release Packages"]
+    types: [completed]
+  # 手动补跑历史版本（例如首次启用 apt 仓库时发布 v0.1.21）。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的发布 tag，如 v0.1.21
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  update-manifests:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Resolve release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            sha="${{ github.event.workflow_run.head_sha }}"
+            tag="$(git ls-remote --tags origin \
+              | awk -v sha="$sha" '$1 == sha && $2 ~ /^refs\/tags\/v/ { sub("refs/tags/", "", $2); sub(/\^\{\}$/, "", $2); print $2 }' \
+              | tail -n 1)"
+          fi
+          test -n "$tag" || { echo "Cannot resolve release tag" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Update manifests
+        run: python3 scripts/update-package-manifests.py --tag "${{ steps.tag.outputs.tag }}"
+
+      - name: Open pull request
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- bucket Casks; then
+            echo "Manifests already up to date."
+            exit 0
+          fi
+          branch="chore/package-manifests-${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add bucket Casks
+          git commit -m "chore: bump package manifests to ${VERSION}"
+          git push origin "$branch"
+          if [ -z "$(gh pr list --head "$branch" --json number -q '.[0].number')" ]; then
+            gh pr create --base main --head "$branch" \
+              --title "chore: bump package manifests to ${VERSION}" \
+              --body "由 Release Packages 工作流自动生成：更新 Scoop 清单与 Homebrew cask 的版本号和校验和。"
+          fi
+
+  publish-apt:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Resolve release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            sha="${{ github.event.workflow_run.head_sha }}"
+            tag="$(git ls-remote --tags origin \
+              | awk -v sha="$sha" '$1 == sha && $2 ~ /^refs\/tags\/v/ { sub("refs/tags/", "", $2); sub(/\^\{\}$/, "", $2); print $2 }' \
+              | tail -n 1)"
+          fi
+          test -n "$tag" || { echo "Cannot resolve release tag" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install apt-ftparchive
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils
+
+      - name: Download .deb
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/deb"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir "$RUNNER_TEMP/deb"
+          ls -l "$RUNNER_TEMP/deb"
+
+      - name: Publish apt repository
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          pages="$RUNNER_TEMP/pages"
+          git init -q "$pages"
+          cd "$pages"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth 1 origin gh-pages; then
+            git checkout -q -B gh-pages FETCH_HEAD
+          else
+            git checkout -q -B gh-pages
+          fi
+
+          mkdir -p pool/main/f/fluxdb dists/stable/main/binary-amd64
+          cp "$RUNNER_TEMP"/deb/*.deb pool/main/f/fluxdb/
+          touch .nojekyll
+
+          apt-ftparchive packages pool > dists/stable/main/binary-amd64/Packages
+          gzip -9c dists/stable/main/binary-amd64/Packages > dists/stable/main/binary-amd64/Packages.gz
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin=FluxDB \
+            -o APT::FTPArchive::Release::Label=FluxDB \
+            -o APT::FTPArchive::Release::Suite=stable \
+            -o APT::FTPArchive::Release::Codename=stable \
+            -o APT::FTPArchive::Release::Architectures=amd64 \
+            -o APT::FTPArchive::Release::Components=main \
+            release dists/stable > dists/stable/Release
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "apt repository already up to date."
+            exit 0
+          fi
+          git commit -m "apt: publish fluxdb ${VERSION}"
+          git push origin gh-pages

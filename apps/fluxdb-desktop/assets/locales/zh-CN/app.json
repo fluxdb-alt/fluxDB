@@ -194,6 +194,7 @@
   },
   "context": {
     "backup": "备份",
+    "batch_fill_selected_rows": "批量填充选中行",
     "clear_filter_sort": "移除所有筛选 & 排序",
     "clipboard_empty": "剪贴板没有可粘贴的文本",
     "clone_row": "克隆为新行",
@@ -214,6 +215,7 @@
     "delete_selected_rows": "删除选中行",
     "design_table": "设计表",
     "drop_table": "删除表",
+    "edit_cell": "编辑",
     "export": "导出",
     "export_data": "导出数据",
     "export_database": "导出数据库",
@@ -499,6 +501,8 @@
     },
     "title": "筛选",
     "field_filter": "字段筛选",
+    "go_to_field": "定位字段",
+    "go_to_field_hint": "↑↓ 选择 · Enter 跳转 · Esc 关闭",
     "keep_one_column": "至少保留一列可见。",
     "invert": "反选",
     "show_all": "显示全部",
@@ -520,6 +524,7 @@
       "dialect": "%{dialect} 关键字"
     },
     "no_pending_sql_comment": "-- 暂无待提交 SQL",
+    "clickhouse_guard_comment": "-- ClickHouse 执行前会先校验命中行数必须为 1；此预览不含该校验和 SETTINGS mutations_sync = 2，请勿直接执行复制的 SQL。",
     "filter_value": "筛选值",
     "input_value": "输入值"
   },
@@ -2069,6 +2074,7 @@
           "schema": "Schema",
           "table": "表",
           "view": "视图",
+          "dictionary": "字典",
           "collection": "集合",
           "redis_db": "Redis DB",
           "redis_key": "Redis Key",
@@ -2451,6 +2457,7 @@
       "queries": "查询",
       "tables": "表",
       "views": "视图",
+      "dictionaries": "字典",
       "procedures": "存储过程",
       "functions": "函数",
       "backup": "备份",
@@ -2520,6 +2527,7 @@
     "previous": "上一页",
     "next": "下一页",
     "last": "末页",
+    "last_short": "末页",
     "last_unknown": "无法确定最后一页",
     "page_size": "每页",
     "incomplete": "本页未取完：%{reason}",
@@ -2531,6 +2539,13 @@
     "submitting": "正在提交更改...",
     "field_count": "%{total} 字段",
     "field_count_filtered": "%{visible}/%{total} 字段",
+    "total": {
+      "calculate": "计算总数",
+      "counting": "统计中…",
+      "rows": "共 %{count} 行",
+      "tooltip": "统计当前筛选条件下的总行数",
+      "recalculate": "重新统计总行数"
+    },
     "data_import": {
       "title": "导入表数据",
       "tab_general": "常规",
@@ -2578,7 +2593,7 @@
       "no_file": "尚未选择文件",
       "choose_file": "选择文件",
       "change_file": "点击更换",
-      "file_hint": "支持 TXT · CSV · JSON · XML，点击选择",
+      "file_hint": "支持 TXT · CSV · JSON · XML · Excel，点击选择",
       "choose_first": "请先选择导入文件",
       "no_rows": "文件没有可导入的数据行",
       "encoding": "文件编码",
@@ -2770,6 +2785,7 @@
       "import": "导入",
       "export": "导出",
       "generate": "数据生成",
+      "go_to_field": "定位字段",
       "field_filter": "字段筛选",
       "table_info": "表属性",
       "relations": "关系",
@@ -2828,7 +2844,9 @@
       "submit_changes": "提交更改",
       "discard_changes": "取消更改",
       "refresh": "刷新",
-      "stop": "停止"
+      "stop": "停止",
+      "auto_commit": "自动提交",
+      "auto_commit_tooltip": "编辑后立即提交；默认关闭，每个标签单独开启"
     },
     "placeholder": {
       "find": "查找",
@@ -3025,15 +3043,24 @@
       "array_format": "数组格式无效，请输入如 [1, \"Alice\"]",
       "json_array": "请输入 JSON 数组",
       "submit": "提交失败",
-      "file_picker": "文件选择失败"
+      "file_picker": "文件选择失败",
+      "only_sql_files": "只能打开 .sql 文件",
+      "no_connection_sql_file": "打开 SQL 文件需要先创建并连接一个数据库；请新建连接后重试。"
+    },
+    "delete": {
+      "title": "删除保存的查询",
+      "message": "确定删除查询「%{name}」吗？此操作不可恢复。"
     },
     "toast": {
       "stop_requested": "已请求停止执行",
       "saved_local": "SQL 已保存到本地",
       "saved_to_connection": "SQL 已保存到连接中",
       "saved": "SQL 已保存",
+      "renamed": "查询已重命名",
+      "deleted": "查询已删除",
       "sql_copied": "已复制 SQL",
-      "opened_new_tab": "SQL 已打开到新页签；尚未执行"
+      "opened_new_tab": "SQL 已打开到新页签；尚未执行",
+      "sql_association_tip": "也可以在系统中双击 .sql 文件直接打开；若未生效，请在系统设置里将 FluxDB 设为 .sql 的默认应用。"
     },
     "result_fallback": "查询结果 %{index}",
     "parameter_label": "参数 %{index}",
@@ -3225,8 +3252,10 @@
       "name": "字段名",
       "type": "类型",
       "length": "长度",
+      "length_unit": "单位",
       "nullable": "可为空",
       "primary_key": "主键",
+      "sort_key": "排序键",
       "default": "默认值",
       "comment": "注释",
       "operations": "操作"
@@ -3331,7 +3360,12 @@
       "avg_row_length": "平均行长度",
       "max_rows": "最大行数",
       "min_rows": "最小行数",
-      "key_block_size": "键块大小"
+      "key_block_size": "键块大小",
+      "order_by": "排序键",
+      "order_by_example": "例如 id, created_at",
+      "partition_by": "分区键",
+      "ttl": "TTL",
+      "settings": "SETTINGS"
     },
     "partition": {
       "dameng_read_only": "达梦暂不支持图形化编辑分区。保存字段修改不会重建或删除已有分区定义，请在 SQL 编辑器中管理。",
@@ -3832,6 +3866,8 @@
     "execute_or_apply_detail": "执行查询或应用当前编辑内容",
     "search_data": "搜索数据",
     "search_data_detail": "打开当前数据页的搜索面板",
+    "go_to_field": "定位字段",
+    "go_to_field_detail": "跳转到当前数据页中的指定字段",
     "search_history": "SQL 历史快搜",
     "search_history_detail": "快速搜索并重用历史查询",
     "quick_open_table": "快速打开表",
@@ -4475,6 +4511,7 @@
       "editor": "查询编辑器",
       "shortcuts": "快捷键",
       "appearance": "外观",
+      "personalization": "个性化",
       "system": "系统",
       "modules": "功能模块",
       "http_env": "网络与代理",
@@ -4491,6 +4528,7 @@
       "editor": "SQL 执行、结果布局和编辑器行为偏好",
       "shortcuts": "查看应用和编辑器快捷键",
       "appearance": "主题、语言和应用外观偏好",
+      "personalization": "数据表格、编辑器行号和窗口关闭行为",
       "system": "启动、诊断、本地数据和高级选项",
       "modules": "开启或关闭模块；关闭后入口和相关设置会隐藏，数据保留。",
       "http_env": "所有勾选「使用全局网络配置」的 HTTP 请求共用",
@@ -4508,7 +4546,8 @@
       "enabled": "已启用",
       "disabled": "已关闭",
       "developing": "开发中",
-      "supported": "已支持"
+      "supported": "已支持",
+      "unsupported": "不支持"
     },
     "message": {
       "saved": "设置已保存",
@@ -4522,7 +4561,29 @@
       "update_reset": "已恢复默认更新设置，点击保存后生效",
       "data_reset": "已恢复默认数据设置，点击保存后生效",
       "appearance_reset": "已恢复默认外观，点击保存后生效",
+      "personalization_reset": "已恢复默认个性化设置，点击保存后生效",
       "word_wrap_updated": "已更新自动换行"
+    },
+    "personalization": {
+      "group": {
+        "table": "数据表格",
+        "editor": "编辑器",
+        "window": "窗口"
+      },
+      "striped": "斑马纹",
+      "striped_detail": "数据表格隔行显示不同底色，便于横向对齐阅读",
+      "depth": {
+        "light": "浅",
+        "medium": "中",
+        "strong": "深"
+      },
+      "auto_fit_columns": "列宽按内容自适应",
+      "auto_fit_columns_detail": "新打开的数据页按表头和内容估算列宽；手动拖动的列宽仍会保留",
+      "line_numbers": "显示行号",
+      "line_numbers_detail": "SQL 查询编辑器与 Redis / Mongo 工作台编辑器显示行号列",
+      "close_to_tray": "关闭窗口时最小化到托盘",
+      "close_to_tray_detail": "开启后关闭主窗口仅隐藏到系统托盘；关闭则直接退出，未保存内容仍会确认",
+      "close_to_tray_unsupported": "当前平台暂不支持最小化到托盘，关闭窗口时按系统默认行为处理"
     },
     "appearance": {
       "group": {
@@ -4763,7 +4824,9 @@
       "mongo_source": "内置 MongoDB 连接器",
       "mongo_detail": "支持连接串导入、集合与文档浏览、文档编辑、查询构建、聚合和导入导出",
       "redis_source": "内置 Redis 连接器",
-      "redis_detail": "支持键浏览、键值编辑、TTL、命令执行和发布订阅"
+      "redis_detail": "支持键浏览、键值编辑、TTL、命令执行和发布订阅",
+      "clickhouse_source": "内置 ClickHouse 连接器",
+      "clickhouse_detail": "支持连接测试、对象浏览、数据查看与编辑、SQL 执行、表设计和备份恢复"
     },
     "about": {
       "group": {
@@ -4813,6 +4876,7 @@
         "invalid_manifest": "更新清单元数据无效",
         "invalid_signature": "更新清单签名无效，已拒绝安装",
         "unsupported_platform": "当前平台暂不支持应用内更新",
+        "portable": "便携模式不支持应用内更新，请手动下载新版便携包",
         "download": "下载更新包失败",
         "checksum": "更新包校验失败，已拒绝安装",
         "install": "启动更新安装器失败"
@@ -5110,9 +5174,9 @@
   "table": {
     "import": {
       "running": "已有导入任务正在运行",
-      "choose_file": "选择 TXT、CSV、JSON 或 XML 文件",
+      "choose_file": "选择 TXT、CSV、JSON、XML 或 Excel 文件",
       "choose_file_failed": "选择导入文件失败",
-      "format_unsupported": "导入文件必须是 TXT、CSV、JSON 或 XML",
+      "format_unsupported": "导入文件必须是 TXT、CSV、JSON、XML 或 Excel",
       "started": "正在导入 %{format} 数据...",
       "succeeded": "已导入 %{rows} 行",
       "no_result": "导入没有返回结果"
@@ -5548,6 +5612,14 @@
   },
   "statusbar": {
     "objects": "%{count} 个对象",
+    "rows": "本页 %{count} 行",
+    "rows_range": "第 %{start}–%{end} 行",
+    "total_rows": "共 %{count} 行",
+    "estimated_rows": "约 %{count} 行",
+    "incomplete": "本页未取完",
+    "loading": "加载中…",
+    "load_failed": "加载失败",
+    "ready": "就绪",
     "redis": {
       "server_version": "Redis 服务端版本",
       "version": "版本",
@@ -5654,7 +5726,23 @@
     "mongo_server_panel": "服务器 · %{name}",
     "http_request": "API 请求",
     "http": "HTTP",
-    "websocket": "WebSocket"
+    "websocket": "WebSocket",
+    "object_list": "%{scope} · 表"
+  },
+  "object_list": {
+    "columns": {
+      "name": "名称",
+      "comment": "注释",
+      "rows": "数据量",
+      "size": "占用空间",
+      "modified": "修改时间"
+    },
+    "loading": "正在加载数据表…",
+    "empty": "当前数据库暂无数据表",
+    "empty_search": "没有匹配的表",
+    "load_failed": "数据表加载失败",
+    "status_count": "共 %{count} 张表",
+    "status_hint": "双击表打开数据页"
   },
   "backend_error": {
     "sqlserver_connection_task_failed": "SQL Server 连接任务异常结束",
@@ -6176,6 +6264,33 @@
     "app_msg_string_default_quoted_required": "字符串默认值需要用引号包裹",
     "app_msg_primary_key_column_required": "主键字段名不能为空",
     "app_msg_check_name_duplicate": "检查名称不能重复",
+    "app_msg_check_name_duplicate_dynamic": "检查名称重复：%{value}",
+    "app_msg_clickhouse_engine_required": "请输入表引擎",
+    "app_msg_clickhouse_composite_nullable_unsupported": "Array/Map/Tuple 等复合类型不能使用 Nullable",
+    "app_msg_clickhouse_order_by_required": "MergeTree 引擎需要填写排序键（ORDER BY）",
+    "app_msg_clickhouse_merge_tree_only": "只有 MergeTree 系列引擎支持排序键、分区键和 TTL",
+    "app_msg_clickhouse_check_name_required": "ClickHouse 检查约束需要填写名称",
+    "app_msg_clickhouse_not_enforced_unsupported": "ClickHouse 不支持 NOT ENFORCED 检查约束",
+    "app_msg_clickhouse_engine_immutable": "ClickHouse 不支持直接修改表引擎，请重建表",
+    "app_msg_clickhouse_order_by_immutable": "ClickHouse 不支持直接修改排序键，请重建表",
+    "app_msg_clickhouse_partition_immutable": "ClickHouse 不支持直接修改分区键，请重建表",
+    "app_msg_clickhouse_settings_immutable": "ClickHouse 不支持直接修改 SETTINGS，请重建表",
+    "app_msg_clickhouse_generated_column_immutable": "ClickHouse 暂不支持在设计表中修改 MATERIALIZED/ALIAS 计算列",
+    "app_msg_clickhouse_rename_single_segment": "重命名只接受单段新表名（不带数据库）",
+    "app_msg_clickhouse_system_database_read_only": "ClickHouse 系统库为只读，不能修改数据",
+    "app_msg_clickhouse_key_column_immutable_dynamic": "字段 %{value} 属于 ClickHouse 主键/排序/分区/采样键，不能直接更新",
+    "app_msg_clickhouse_computed_column_immutable_dynamic": "字段 %{value} 是 ALIAS/MATERIALIZED 列，不能直接更新",
+    "app_msg_clickhouse_identity_count_dynamic": "行身份命中 %{value} 行（需要恰好 1 行），已取消提交；请刷新后重试",
+    "app_msg_clickhouse_engine_mutation_unsupported_dynamic": "ClickHouse 表引擎 %{value} 不支持行更新/删除；仅 MergeTree 家族支持",
+    "app_msg_clickhouse_backup_object_missing_dynamic": "所选对象在数据库中不存在：%{value}",
+    "app_msg_clickhouse_backup_ddl_missing": "ClickHouse 未返回建表语句",
+    "app_msg_clickhouse_backup_object_unsupported_dynamic": "暂不支持备份该 ClickHouse 对象类型：%{value}",
+    "app_msg_clickhouse_restore_statement_failed_dynamic": "第 %{first} 条语句执行失败：%{second}；此前已执行的语句不会回滚",
+    "app_msg_clickhouse_restore_statement_unsupported": "ClickHouse 恢复只接受建表/建视图、删表、插入和清空语句；请人工检查",
+    "app_msg_clickhouse_restore_insert_select_unsupported": "ClickHouse 恢复只接受带 VALUES 的插入语句，禁止 INSERT ... SELECT",
+    "app_msg_clickhouse_restore_external_access": "脚本包含可访问外部资源的 ClickHouse 表函数或引擎，禁止自动恢复",
+    "app_msg_clickhouse_data_sync_unsupported": "ClickHouse 不支持跨连接数据传输",
+    "app_msg_clickhouse_structure_sync_unsupported": "ClickHouse 不支持结构对比与同步",
     "app_msg_check_expression_required": "检查表达式不能为空",
     "app_msg_not_enforced_unsupported": "当前连接类型不支持不强制实施检查",
     "app_msg_trigger_name_duplicate": "触发器名称不能重复",
@@ -6233,7 +6348,7 @@
     "app_msg_import_xml_no_rows": "XML 导入文件没有 row 节点",
     "app_msg_import_xml_field_name": "field 缺少 name 属性",
     "app_msg_import_xml_field_count": "字段数与首行不一致",
-    "app_msg_import_format_unsupported": "导入文件格式必须是 TXT、CSV、JSON 或 XML",
+    "app_msg_import_format_unsupported": "导入文件格式必须是 TXT、CSV、JSON、XML 或 Excel",
     "app_msg_table_name_required": "表名不能为空",
     "app_msg_table_name_unchanged": "表名没有变化",
     "app_msg_table_name_same_as_original": "新表名不能和原表相同",

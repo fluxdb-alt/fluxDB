@@ -219,6 +219,9 @@ impl TableDelegate for RedisListTableDelegate {
         let mut tr = div()
             .id(("redis-list-table-row", row_ix))
             .relative()
+            .when(row_ix % 2 == 1 && !in_edit_zone, |this| {
+                this.bg(table_row_stripe_bg(cx))
+            })
             .when(in_edit_zone, |this| this.bg(self.colors.hover).border_b_0())
             .when(!in_edit_zone, |this| {
                 this.border_b_1().border_color(self.colors.border_soft)

@@ -1028,7 +1028,8 @@ fn run_batch_metadata(config: &ConnectionConfig) -> Result<(), String> {
             "CREATE TABLE {parent} (\
                ID NUMBER(10) PRIMARY KEY, \
                CODE VARCHAR2(20 CHAR) NOT NULL, \
-               NOTE CLOB)"
+               NOTE CLOB, \
+               UNIQUE (ID, CODE))"
         ),
     )?;
     execute(
@@ -1131,7 +1132,7 @@ fn run_batch_metadata(config: &ConnectionConfig) -> Result<(), String> {
         database: None,
         schema: None,
         name: schema.clone(),
-        kind: ObjectKind::Database,
+        kind: ObjectKind::Schema,
     };
     let objects = connector
         .list_objects(Some(&database_path))

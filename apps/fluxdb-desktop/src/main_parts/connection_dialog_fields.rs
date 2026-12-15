@@ -381,6 +381,8 @@ fn database_default_port(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "5236",
         DatabaseKind::SqlServer => "1433",
         DatabaseKind::Oracle => "1521",
+        // ClickHouse 的 HTTP 接口默认 8123；TLS 由连接选项切换，端口仍可手填 8443。
+        DatabaseKind::ClickHouse => "8123",
         DatabaseKind::Sqlite => "",
     }
 }

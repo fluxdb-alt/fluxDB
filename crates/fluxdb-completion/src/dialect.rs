@@ -3,7 +3,8 @@
 //! 接入新数据库 = 新增一个实现 + 静态实例，引擎零改动。
 
 use sqlparser::dialect::{
-    Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
+    ClickHouseDialect as SqlparserClickHouseDialect, Dialect, GenericDialect, MsSqlDialect,
+    MySqlDialect, PostgreSqlDialect, SQLiteDialect,
 };
 
 /// 方言需要向引擎提供的语法事实。
@@ -512,6 +513,263 @@ const POSTGRES_FUNCTIONS: &[&str] = &[
     "CAST",
 ];
 
+/// ClickHouse。
+///
+/// 语法接近 MySQL（反引号、`LIMIT/OFFSET`），但函数与表引擎子句差异大：
+/// 这里使用独立关键字/函数表，不复用 MySQL 方言。
+const CLICKHOUSE_KEYWORDS: &[&str] = &[
+    "SELECT",
+    "FROM",
+    "PREWHERE",
+    "WHERE",
+    "JOIN",
+    "LEFT JOIN",
+    "RIGHT JOIN",
+    "INNER JOIN",
+    "FULL JOIN",
+    "CROSS JOIN",
+    "GLOBAL JOIN",
+    "ANY JOIN",
+    "ASOF JOIN",
+    "ARRAY JOIN",
+    "LEFT ARRAY JOIN",
+    "ON",
+    "USING",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "IS NULL",
+    "IS NOT NULL",
+    "LIKE",
+    "ILIKE",
+    "BETWEEN",
+    "EXISTS",
+    "GROUP BY",
+    "HAVING",
+    "ORDER BY",
+    "ASC",
+    "DESC",
+    "LIMIT",
+    "OFFSET",
+    "WITH TOTALS",
+    "SAMPLE",
+    "FINAL",
+    "SETTINGS",
+    "FORMAT",
+    "INSERT INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE FROM",
+    "ALTER TABLE",
+    "CREATE",
+    "CREATE TABLE",
+    "CREATE DATABASE",
+    "CREATE VIEW",
+    "CREATE MATERIALIZED VIEW",
+    "DROP",
+    "DROP TABLE",
+    "DROP DATABASE",
+    "TRUNCATE",
+    "RENAME",
+    "TABLE",
+    "VIEW",
+    "DATABASE",
+    "ENGINE",
+    "PARTITION BY",
+    "PRIMARY KEY",
+    "TTL",
+    "CODEC",
+    "COMMENT",
+    "DEFAULT",
+    "MATERIALIZED",
+    "ALIAS",
+    "EPHEMERAL",
+    "NULL",
+    "NOT NULL",
+    "DISTINCT",
+    "UNION",
+    "UNION ALL",
+    "INTERSECT",
+    "EXCEPT",
+    "WITH",
+    "OVER",
+    "PARTITION",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "CAST",
+    "INTERVAL",
+    "EXPLAIN",
+    "SYSTEM",
+    "OPTIMIZE",
+];
+
+const CLICKHOUSE_FUNCTIONS: &[&str] = &[
+    "count",
+    "countIf",
+    "sum",
+    "sumIf",
+    "avg",
+    "avgIf",
+    "min",
+    "max",
+    "any",
+    "anyLast",
+    "uniq",
+    "uniqExact",
+    "uniqCombined",
+    "argMin",
+    "argMax",
+    "groupArray",
+    "groupUniqArray",
+    "groupArrayLast",
+    "quantile",
+    "median",
+    "stddevPop",
+    "varPop",
+    "arrayJoin",
+    "arrayMap",
+    "arrayFilter",
+    "arrayExists",
+    "arrayAll",
+    "arraySum",
+    "arrayAvg",
+    "arraySort",
+    "arrayReverse",
+    "arraySlice",
+    "arrayConcat",
+    "arrayDistinct",
+    "arrayElement",
+    "arrayStringConcat",
+    "has",
+    "hasAny",
+    "hasAll",
+    "indexOf",
+    "length",
+    "empty",
+    "notEmpty",
+    "lower",
+    "upper",
+    "lowerUTF8",
+    "upperUTF8",
+    "trim",
+    "trimLeft",
+    "trimRight",
+    "replace",
+    "replaceAll",
+    "substring",
+    "concat",
+    "format",
+    "match",
+    "extract",
+    "extractAll",
+    "like",
+    "ilike",
+    "startsWith",
+    "endsWith",
+    "toString",
+    "toInt8",
+    "toInt16",
+    "toInt32",
+    "toInt64",
+    "toUInt8",
+    "toUInt16",
+    "toUInt32",
+    "toUInt64",
+    "toFloat32",
+    "toFloat64",
+    "toDecimal32",
+    "toDecimal64",
+    "toDate",
+    "toDate32",
+    "toDateTime",
+    "toDateTime64",
+    "toUnixTimestamp",
+    "toTypeName",
+    "formatDateTime",
+    "parseDateTimeBestEffort",
+    "parseDateTimeBestEffortOrNull",
+    "date_trunc",
+    "dateAdd",
+    "dateDiff",
+    "now",
+    "now64",
+    "today",
+    "yesterday",
+    "if",
+    "multiIf",
+    "ifNull",
+    "nullIf",
+    "coalesce",
+    "isNull",
+    "isNotNull",
+    "assumeNotNull",
+    "toNullable",
+    "cast",
+    "accurateCast",
+    "JSONExtract",
+    "JSONExtractString",
+    "JSONExtractInt",
+    "JSONExtractFloat",
+    "JSONExtractBool",
+    "JSONExtractRaw",
+    "JSONExtractKeys",
+    "JSONHas",
+    "JSONLength",
+    "JSONType",
+    "map",
+    "mapKeys",
+    "mapValues",
+    "mapContains",
+    "tuple",
+    "tupleElement",
+    "range",
+    "rand",
+    "rand64",
+    "generateUUIDv4",
+    "cityHash64",
+    "sipHash64",
+    "MD5",
+    "hex",
+    "base64Encode",
+    "base64Decode",
+    "round",
+    "floor",
+    "ceil",
+    "abs",
+    "exp",
+    "log",
+    "log2",
+    "log10",
+    "pow",
+    "sqrt",
+];
+
+pub struct ClickHouseCompletionDialect;
+
+impl CompletionDialect for ClickHouseCompletionDialect {
+    fn parser_dialect(&self) -> &'static dyn Dialect {
+        &SqlparserClickHouseDialect {}
+    }
+
+    fn keywords(&self) -> &'static [&'static str] {
+        CLICKHOUSE_KEYWORDS
+    }
+
+    fn functions(&self) -> &'static [&'static str] {
+        CLICKHOUSE_FUNCTIONS
+    }
+
+    fn identifier_quote(&self) -> char {
+        '`'
+    }
+}
+
 /// MySQL / TiDB。
 pub struct MySqlCompletionDialect;
 
@@ -828,6 +1086,7 @@ impl CompletionDialect for GenericCompletionDialect {
     }
 }
 
+pub static CLICKHOUSE: ClickHouseCompletionDialect = ClickHouseCompletionDialect;
 pub static MYSQL: MySqlCompletionDialect = MySqlCompletionDialect;
 pub static SQLITE: SqliteCompletionDialect = SqliteCompletionDialect;
 pub static POSTGRES: PostgresCompletionDialect = PostgresCompletionDialect;
@@ -835,3 +1094,20 @@ pub static DAMENG: DamengCompletionDialect = DamengCompletionDialect;
 pub static SQLSERVER: SqlServerCompletionDialect = SqlServerCompletionDialect;
 pub static ORACLE: OracleCompletionDialect = OracleCompletionDialect;
 pub static GENERIC: GenericCompletionDialect = GenericCompletionDialect;
+
+#[cfg(test)]
+mod clickhouse_dialect_tests {
+    use super::*;
+
+    #[test]
+    fn clickhouse_is_independent_from_mysql() {
+        assert_eq!(CLICKHOUSE.identifier_quote(), '`');
+        assert_eq!(CLICKHOUSE.quote_ident("order"), "`order`");
+        assert!(CLICKHOUSE.keywords().contains(&"PREWHERE"));
+        assert!(CLICKHOUSE.keywords().contains(&"ARRAY JOIN"));
+        assert!(CLICKHOUSE.keywords().contains(&"SETTINGS"));
+        assert!(CLICKHOUSE.functions().contains(&"uniqExact"));
+        assert!(!CLICKHOUSE.functions().contains(&"DATE_FORMAT"));
+        assert!(!CLICKHOUSE.functions().contains(&"GROUP_CONCAT"));
+    }
+}

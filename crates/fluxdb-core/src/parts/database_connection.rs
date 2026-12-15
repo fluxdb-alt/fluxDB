@@ -465,7 +465,8 @@ impl ConnectionConfig {
                 .oracle_profile
                 .as_ref()
                 .map(|profile| profile as &dyn DatabaseConnection),
-            DatabaseKind::Sqlite => None,
+            // ClickHouse 先用扁平 endpoint/options，尚未引入结构化档案。
+            DatabaseKind::Sqlite | DatabaseKind::ClickHouse => None,
         }
     }
 
@@ -500,7 +501,7 @@ impl ConnectionConfig {
                 .oracle_profile
                 .as_mut()
                 .map(|profile| profile as &mut dyn DatabaseConnection),
-            DatabaseKind::Sqlite => None,
+            DatabaseKind::Sqlite | DatabaseKind::ClickHouse => None,
         }
     }
 }

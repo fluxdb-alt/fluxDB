@@ -108,7 +108,9 @@ fn write_data_selection_export_file(path: &Path, export: &DataTableSelectionExpo
 }
 
 struct TableDataExportWriter {
-    writer: BufWriter<fs::File>,
+    /// 文本格式逐个写入；Excel 由 `xlsx` 独占，避免提前创建同名文件。
+    writer: Option<BufWriter<fs::File>>,
+    xlsx: Option<XlsxExportSink>,
     format: TableDataExportFormat,
     object: ObjectPath,
     fields: Vec<String>,
@@ -117,6 +119,90 @@ struct TableDataExportWriter {
     wrote_rows: bool,
     /// 方言：SQL INSERT 字面量/标识符按此渲染（PG 双引号 + `'\x..'::bytea`）。
     db_kind: DatabaseKind,
+}
+
+struct XlsxExportSink {
+    path: PathBuf,
+    workbook: rust_xlsxwriter::Workbook,
+    /// 下一条待写行；首行是表头。
+    row: u32,
+}
+
+impl XlsxExportSink {
+    fn create(path: &Path) -> io::Result<Self> {
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        // 大表导出不把整份工作表留在内存；按行顺序写入即可。
+        let worksheet = workbook
+            .add_worksheet_with_constant_memory()
+            .map_err(xlsx_io_error)?;
+        worksheet.set_freeze_panes(1, 0).map_err(xlsx_io_error)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            workbook,
+            row: 0,
+        })
+    }
+
+    fn write_header(&mut self, fields: &[String]) -> io::Result<()> {
+        let row = self.row;
+        let worksheet = self.worksheet()?;
+        for (column, field) in fields.iter().enumerate() {
+            worksheet
+                .write_string(row, column as u16, field.as_str())
+                .map_err(xlsx_io_error)?;
+        }
+        self.row += 1;
+        Ok(())
+    }
+
+    fn write_row(&mut self, fields: &[RowFieldSnapshot]) -> io::Result<()> {
+        let row = self.row;
+        let worksheet = self.worksheet()?;
+        for (column, field) in fields.iter().enumerate() {
+            let column = column as u16;
+            match &field.value {
+                // 空值不写单元格，由 Excel 保持空白。
+                CellValue::Null => {}
+                CellValue::Bool(value) => {
+                    worksheet
+                        .write_boolean(row, column, *value)
+                        .map_err(xlsx_io_error)?;
+                }
+                // Excel 数字是 f64，超过 2^53 的整数会静默丢精度，改按文本写入。
+                CellValue::I64(value) if value.unsigned_abs() <= (1u64 << 53) => {
+                    worksheet
+                        .write_number(row, column, *value as f64)
+                        .map_err(xlsx_io_error)?;
+                }
+                CellValue::F64(value) if value.is_finite() => {
+                    worksheet
+                        .write_number(row, column, *value)
+                        .map_err(xlsx_io_error)?;
+                }
+                other => {
+                    worksheet
+                        .write_string(row, column, cell_value_label(other))
+                        .map_err(xlsx_io_error)?;
+                }
+            }
+        }
+        self.row += 1;
+        Ok(())
+    }
+
+    fn worksheet(&mut self) -> io::Result<&mut rust_xlsxwriter::Worksheet> {
+        self.workbook
+            .worksheet_from_index(0)
+            .map_err(xlsx_io_error)
+    }
+
+    fn save(mut self) -> io::Result<()> {
+        self.workbook.save(&self.path).map_err(xlsx_io_error)
+    }
+}
+
+fn xlsx_io_error(error: rust_xlsxwriter::XlsxError) -> io::Error {
+    io::Error::other(format!("写入 Excel 失败：{error}"))
 }
 
 impl TableDataExportWriter {
@@ -157,9 +243,17 @@ impl TableDataExportWriter {
         source_indexes: Option<Vec<usize>>,
         db_kind: DatabaseKind,
     ) -> io::Result<Self> {
-        let file = fs::File::create(path)?;
+        if format == TableDataExportFormat::Xlsx && fields.len() > 16_384 {
+            return Err(io::Error::other("Excel 单表最多支持 16384 列"));
+        }
+        let (writer, xlsx) = match format {
+            // xlsx 直接由 Workbook 保存到目标路径，不预先创建空文件。
+            TableDataExportFormat::Xlsx => (None, Some(XlsxExportSink::create(path)?)),
+            _ => (Some(BufWriter::new(fs::File::create(path)?)), None),
+        };
         let mut export = Self {
-            writer: BufWriter::new(file),
+            writer,
+            xlsx,
             format,
             object,
             fields,
@@ -172,11 +266,18 @@ impl TableDataExportWriter {
     }
 
     fn write_header(&mut self) -> io::Result<()> {
+        if let Some(xlsx) = &mut self.xlsx {
+            return xlsx.write_header(&self.fields);
+        }
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| io::Error::other("导出写入器未初始化"))?;
         match self.format {
-            TableDataExportFormat::Sql => Ok(()),
+            TableDataExportFormat::Sql | TableDataExportFormat::Xlsx => Ok(()),
             TableDataExportFormat::Txt => {
                 writeln!(
-                    self.writer,
+                    writer,
                     "{}",
                     self.fields
                         .iter()
@@ -186,9 +287,9 @@ impl TableDataExportWriter {
                 )
             }
             TableDataExportFormat::Csv => {
-                write_csv_bom(&mut self.writer)?;
+                write_csv_bom(writer)?;
                 writeln!(
-                    self.writer,
+                    writer,
                     "{}",
                     self.fields
                         .iter()
@@ -197,10 +298,10 @@ impl TableDataExportWriter {
                         .join(",")
                 )
             }
-            TableDataExportFormat::Json => self.writer.write_all(b"[\n"),
+            TableDataExportFormat::Json => writer.write_all(b"[\n"),
             TableDataExportFormat::Xml => {
-                writeln!(self.writer, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
-                writeln!(self.writer, "<rows>")
+                writeln!(writer, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
+                writeln!(writer, "<rows>")
             }
         }
     }
@@ -261,14 +362,23 @@ impl TableDataExportWriter {
 
     fn write_row(&mut self, fields: &[RowFieldSnapshot]) -> io::Result<()> {
         reject_truncated_fields(fields)?;
+        if let Some(xlsx) = &mut self.xlsx {
+            xlsx.write_row(fields)?;
+            self.wrote_rows = true;
+            return Ok(());
+        }
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| io::Error::other("导出写入器未初始化"))?;
         match self.format {
             TableDataExportFormat::Sql => writeln!(
-                self.writer,
+                writer,
                 "{}",
                 row_insert_sql(&self.object, fields, false, self.db_kind)
             )?,
             TableDataExportFormat::Txt => writeln!(
-                self.writer,
+                writer,
                 "{}",
                 fields
                     .iter()
@@ -277,7 +387,7 @@ impl TableDataExportWriter {
                     .join("\t")
             )?,
             TableDataExportFormat::Csv => writeln!(
-                self.writer,
+                writer,
                 "{}",
                 fields
                     .iter()
@@ -287,48 +397,48 @@ impl TableDataExportWriter {
             )?,
             TableDataExportFormat::Json => {
                 if self.wrote_rows {
-                    self.writer.write_all(b",\n")?;
+                    writer.write_all(b",\n")?;
                 }
                 let row = row_json_value(fields);
                 let text = serde_json::to_string_pretty(&row).unwrap_or_default();
                 for line in text.lines() {
-                    self.writer.write_all(b"  ")?;
-                    self.writer.write_all(line.as_bytes())?;
-                    self.writer.write_all(b"\n")?;
+                    writer.write_all(b"  ")?;
+                    writer.write_all(line.as_bytes())?;
+                    writer.write_all(b"\n")?;
                 }
             }
             TableDataExportFormat::Xml => {
-                writeln!(self.writer, "  <row>")?;
+                writeln!(writer, "  <row>")?;
                 for field in fields {
                     writeln!(
-                        self.writer,
+                        writer,
                         "    <field name=\"{}\">{}</field>",
                         xml_escape(field.name.as_str()),
                         xml_escape(cell_value_label(&field.value).as_str())
                     )?;
                 }
-                writeln!(self.writer, "  </row>")?;
+                writeln!(writer, "  </row>")?;
             }
+            TableDataExportFormat::Xlsx => unreachable!("Excel 行由 XlsxExportSink 写入"),
         }
         self.wrote_rows = true;
         Ok(())
     }
 
     fn finish(mut self) -> io::Result<()> {
+        if let Some(xlsx) = self.xlsx.take() {
+            return xlsx.save();
+        }
+        let mut writer = self
+            .writer
+            .take()
+            .ok_or_else(|| io::Error::other("导出写入器未初始化"))?;
         match self.format {
-            TableDataExportFormat::Json => {
-                if self.wrote_rows {
-                    self.writer.write_all(b"]\n")?;
-                } else {
-                    self.writer.write_all(b"]\n")?;
-                }
-            }
-            TableDataExportFormat::Xml => {
-                writeln!(self.writer, "</rows>")?;
-            }
+            TableDataExportFormat::Json => writer.write_all(b"]\n")?,
+            TableDataExportFormat::Xml => writeln!(writer, "</rows>")?,
             _ => {}
         }
-        self.writer.flush()
+        writer.flush()
     }
 }
 
@@ -609,5 +719,79 @@ mod indexed_data_export_tests {
         let _ = std::fs::remove_file(&path);
         assert!(text.contains("id,id_2"), "header: {text}");
         assert!(text.contains("1,2"), "row: {text}");
+    }
+
+    #[test]
+    fn writes_xlsx_with_native_cells_and_text_for_large_ints() {
+        use calamine::{Data, Reader, open_workbook_auto};
+
+        let path = std::env::temp_dir().join(format!(
+            "fluxdb-export-test-{}-{}.xlsx",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let columns = ["id", "name", "amount", "enabled", "big"]
+            .map(|name| GdbColumn {
+                name: name.to_string(),
+                type_name: None,
+                nullable: false,
+                primary_key: false,
+                comment: None,
+            })
+            .to_vec();
+        let page = DataPage {
+            columns,
+            rows: vec![Row {
+                values: vec![
+                    CellValue::I64(1),
+                    CellValue::Text("alpha".into()),
+                    CellValue::F64(12.5),
+                    CellValue::Bool(true),
+                    CellValue::I64(9_007_199_254_740_993),
+                ],
+            }],
+            offset: 0,
+            limit: 10,
+            has_more: false,
+            incomplete: None,
+        };
+        let object = ObjectPath {
+            connection_id: ConnectionId(1),
+            database: None,
+            schema: None,
+            name: "orders".to_string(),
+            kind: ObjectKind::Table,
+        };
+        let mut writer = TableDataExportWriter::create(
+            &path,
+            TableDataExportFormat::Xlsx,
+            object,
+            ["id", "name", "amount", "enabled", "big"]
+                .map(str::to_string)
+                .to_vec(),
+            DatabaseKind::MySql,
+        )
+        .expect("create xlsx writer");
+        assert_eq!(writer.write_page(&page).expect("write page"), 1);
+        writer.finish().expect("finish xlsx");
+
+        let mut workbook = open_workbook_auto(&path).expect("open xlsx");
+        let range = workbook
+            .worksheet_range_at(0)
+            .expect("worksheet")
+            .expect("range");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(range.get((0, 0)), Some(&Data::String("id".into())));
+        assert_eq!(range.get((1, 0)), Some(&Data::Float(1.0)));
+        assert_eq!(range.get((1, 1)), Some(&Data::String("alpha".into())));
+        assert_eq!(range.get((1, 2)), Some(&Data::Float(12.5)));
+        assert_eq!(range.get((1, 3)), Some(&Data::Bool(true)));
+        assert_eq!(
+            range.get((1, 4)),
+            Some(&Data::String("9007199254740993".into()))
+        );
     }
 }

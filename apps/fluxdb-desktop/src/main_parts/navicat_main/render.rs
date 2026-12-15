@@ -116,6 +116,30 @@ impl Render for NavicatMain {
         let compact = width < px(760.);
         let app_state = self.controller.state();
         let state = render_state_snapshot(app_state);
+        // 状态栏要按当前实际展示的输出页签报行数，摘要/计划页不报结果行数。
+        let statusbar_query_output = state.active_tab().and_then(|tab| {
+            let TabKind::QueryEditor(editor) = &tab.kind else {
+                return None;
+            };
+            let key = QueryPaneKey::new(tab.id, editor.active_pane);
+            Some(selected_query_output_tab(
+                editor.active(),
+                self.query_output_tabs.get(&key).copied(),
+                self.query_editor_database_kind(tab.id),
+            ))
+        });
+        let statusbar_data_total_rows = state.active_tab().and_then(|tab| {
+            matches!(&tab.kind, TabKind::DataEditor(_))
+                .then(|| self.data_total_rows.get(&tab.id).copied())
+                .flatten()
+        });
+        // 整表估算不认筛选：有筛选时不展示，避免把整表量当筛选结果量。
+        let statusbar_data_estimated_rows = state.active_tab().and_then(|tab| match &tab.kind {
+            TabKind::DataEditor(editor) if !self.data_filter_is_active(tab.id) => {
+                data_rows_estimate(&state, &editor.object)
+            }
+            _ => None,
+        });
         let colors = ui_colors_from_theme(self.theme_mode, cx);
         // 任务中心关闭时不构建快照，避免每帧复制各任务日志。
         let task_center_rows = if self.task_center.open {
@@ -286,6 +310,10 @@ impl Render for NavicatMain {
             .flex_col()
             .track_focus(&self.focus_handle)
             .key_context("NavicatMain")
+            // 系统拖入的本地文件：只处理 `.sql`，其余类型由 open_sql_file_paths 给出提示。
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.open_sql_file_paths(paths.paths().to_vec(), cx);
+            }))
             .on_action(cx.listener(Self::new_query))
             .on_action(cx.listener(Self::open_new_connection_action))
             .on_action(cx.listener(Self::open_settings_menu_action))
@@ -299,6 +327,11 @@ impl Render for NavicatMain {
             .on_action(cx.listener(Self::split_query_pane_columns))
             .on_action(cx.listener(Self::split_query_pane_rows))
             .on_action(cx.listener(Self::open_data_search))
+            .on_action(cx.listener(Self::go_to_field))
+            .on_action(cx.listener(Self::field_jump_previous))
+            .on_action(cx.listener(Self::field_jump_next))
+            .on_action(cx.listener(Self::field_jump_confirm))
+            .on_action(cx.listener(Self::field_jump_cancel))
             .on_action(cx.listener(Self::open_query_history_quick_search))
             .on_action(cx.listener(Self::query_history_quick_search_previous))
             .on_action(cx.listener(Self::query_history_quick_search_next))
@@ -335,6 +368,7 @@ impl Render for NavicatMain {
             .on_action(cx.listener(Self::copy_footer_sql_selection))
             .on_action(cx.listener(Self::delete_connection_shortcut))
             .on_action(cx.listener(Self::cancel_dialog))
+            .on_key_down(cx.listener(Self::data_table_key_down))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -354,6 +388,10 @@ impl Render for NavicatMain {
                         changed = true;
                     }
                     if this.field_filter_popover.take().is_some() {
+                        changed = true;
+                    }
+                    if this.field_jump_popover.is_some() {
+                        this.cancel_field_jump(cx);
                         changed = true;
                     }
                     if this.local_filter_popover.take().is_some() {
@@ -392,7 +430,32 @@ impl Render for NavicatMain {
             // 文本选择层：零尺寸，挂根节点首位，负责 MongoDB / JSON 展示区的双击、
             // 拖选与复制。必须在内容之前 prepaint（见 gpui-base `TextSelectionLayer`）。
             .child(gpui_kit::base::TextSelectionLayer)
-            .child(topbar(&state, show_connection_browser, window, colors, cx))
+            // 上游把系统文件拖入转成 MouseMove，却不更新输入模态。键盘操作过之后
+            // 再拖文件进来，`on_drop` 的 hover 判定会因模态仍是键盘而永远失败。
+            // 收到这种 MouseMove 时补发一次鼠标移动事件，把模态切回鼠标。
+            .child(canvas(
+                |_, _, _| (),
+                |_, _, window, _cx| {
+                    window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
+                        if phase != gpui::DispatchPhase::Capture
+                            || !window.last_input_was_keyboard()
+                        {
+                            return;
+                        }
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(event.clone()),
+                            cx,
+                        );
+                    });
+                },
+            ))
+            .child(topbar(
+                &state,
+                self.show_connection_browser,
+                window,
+                colors,
+                cx,
+            ))
             // 工作区只分配工具栏与状态栏之间的剩余高度，内容不得反向撑大窗口布局。
             .child(
                 div()
@@ -497,6 +560,9 @@ impl Render for NavicatMain {
                     &self.data_export_tasks,
                     &self.backup_tasks,
                     &self.task_center,
+                    statusbar_query_output,
+                    statusbar_data_total_rows,
+                    statusbar_data_estimated_rows,
                     colors,
                     cx,
                 ))
@@ -514,7 +580,8 @@ impl Render for NavicatMain {
                     || self.data_cell_context_menu.is_some()
                     || self.data_row_context_menu.is_some()
                     || self.group_context_menu.is_some()
-                    || self.http_sidebar_menu.is_some(),
+                    || self.http_sidebar_menu.is_some()
+                    || self.saved_query_context_menu.is_some(),
                 |this| this.child(context_menu_backdrop(cx)),
             )
             .when_some(self.http_sidebar_menu.clone(), |this, menu| {
@@ -602,10 +669,31 @@ impl Render for NavicatMain {
             .when_some(self.group_context_menu, |this, menu| {
                 this.child(group_context_menu(menu, &state, colors, cx))
             })
+            .when_some(self.saved_query_context_menu, |this, menu| {
+                this.child(saved_query_context_menu(menu, colors, cx))
+            })
             .when_some(self.pending_delete_connection, |this, connection_id| {
                 this.child(delete_connection_modal(
                     connection_id,
                     &state,
+                    self.focus_handle.clone(),
+                    colors,
+                    cx,
+                ))
+            })
+            .when_some(self.pending_save_query_rename.clone(), |this, pending| {
+                this.child(save_query_rename_modal(
+                    pending,
+                    self.saved_query_rename_input.clone(),
+                    self.focus_handle.clone(),
+                    colors,
+                    cx,
+                ))
+            })
+            .when_some(self.pending_delete_saved_query, |this, pending| {
+                this.child(delete_saved_query_modal(
+                    pending,
+                    &self.saved_queries,
                     self.focus_handle.clone(),
                     colors,
                     cx,
@@ -1232,6 +1320,7 @@ fn render_tab_kind_snapshot(kind: &TabKind) -> TabKind {
         TabKind::ObjectList(editor) => TabKind::ObjectList(ObjectListState {
             parent: editor.parent.clone(),
             objects: Vec::new(),
+            search: editor.search.clone(),
             loading: editor.loading,
             error: editor.error.clone(),
         }),

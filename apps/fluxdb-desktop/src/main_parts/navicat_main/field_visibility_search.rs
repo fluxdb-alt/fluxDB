@@ -60,6 +60,294 @@ impl NavicatMain {
         cx.notify();
     }
 
+    fn update_field_jump_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.field_jump_search = query;
+        self.field_jump_selected = 0;
+        self.field_jump_scroll.scroll_to_item(0);
+        self.preview_selected_field_jump(cx);
+        cx.notify();
+    }
+
+    /// 当前数据页的列定义；只复制列，不复制可能很大的行数据。
+    fn data_editor_columns(&self, tab_id: TabId) -> Option<Vec<GdbColumn>> {
+        self.controller
+            .state()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.kind {
+                TabKind::DataEditor(editor) => {
+                    editor.page.as_ref().map(|page| page.columns.clone())
+                }
+                _ => None,
+            })
+    }
+
+    fn field_jump_matches(&self, tab_id: TabId) -> Vec<String> {
+        let Some(columns) = self.data_editor_columns(tab_id) else {
+            return Vec::new();
+        };
+        let query = self.field_jump_search.trim().to_ascii_lowercase();
+        columns
+            .into_iter()
+            .filter(|column| {
+                query.is_empty() || column.name.to_ascii_lowercase().contains(query.as_str())
+            })
+            .map(|column| column.name)
+            .collect()
+    }
+
+    fn open_field_jump_for_tab(
+        &mut self,
+        tab_id: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.data_editor_columns(tab_id).is_none() {
+            return;
+        }
+        self.data_filter_popover = None;
+        self.field_filter_popover = None;
+        self.local_filter_popover = None;
+        self.local_filter_manager_popover = None;
+        self.field_jump_popover = Some(tab_id);
+        self.field_jump_search.clear();
+        self.field_jump_selected = 0;
+        self.field_jump_restore_x = self
+            .data_table_states
+            .get(&tab_id)
+            .map(|table| table.read(cx).horizontal_scroll_handle.offset().x);
+        self.field_jump_restore_visible = self.visible_table_fields.get(&tab_id).cloned();
+        self.field_jump_search_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
+        self.preview_selected_field_jump(cx);
+        self.sync_table_hover_overlay_block(cx);
+        cx.notify();
+    }
+
+    fn close_field_jump(&mut self, cx: &mut Context<Self>) {
+        self.field_jump_popover = None;
+        self.field_jump_search.clear();
+        self.field_jump_selected = 0;
+        self.field_jump_restore_x = None;
+        self.field_jump_restore_visible = None;
+        self.sync_table_hover_overlay_block(cx);
+        cx.notify();
+    }
+
+    /// 取消预览：恢复打开前的滚动与列可见性，不留下半跳状态。
+    fn cancel_field_jump(&mut self, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.field_jump_popover else {
+            return;
+        };
+        let restore_visible = self.field_jump_restore_visible.take();
+        match restore_visible {
+            Some(fields) => {
+                self.visible_table_fields.insert(tab_id, fields);
+            }
+            None => {
+                self.visible_table_fields.remove(&tab_id);
+            }
+        }
+        self.refresh_visible_fields_table(tab_id, cx);
+        if let (Some(offset_x), Some(table_state)) = (
+            self.field_jump_restore_x,
+            self.data_table_states.get(&tab_id).cloned(),
+        ) {
+            table_state.update(cx, |table, cx| {
+                let mut offset = table.horizontal_scroll_handle.offset();
+                offset.x = offset_x;
+                table.horizontal_scroll_handle.set_offset(offset);
+                table.refresh(cx);
+            });
+        }
+        self.close_field_jump(cx);
+    }
+
+    fn preview_selected_field_jump(&mut self, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.field_jump_popover else {
+            return;
+        };
+        let Some(field) = self
+            .field_jump_matches(tab_id)
+            .get(self.field_jump_selected)
+            .cloned()
+        else {
+            return;
+        };
+        self.locate_table_field(tab_id, &field, true, cx);
+    }
+
+    fn toggle_field_jump_popover(
+        &mut self,
+        tab_id: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.field_jump_popover == Some(tab_id) {
+            self.cancel_field_jump(cx);
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.open_field_jump_for_tab(tab_id, window, cx);
+        }
+    }
+
+    fn go_to_field(&mut self, _: &GoToField, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.active_data_editor_tab_id() else {
+            return;
+        };
+        self.toggle_field_jump_popover(tab_id, window, cx);
+    }
+
+    fn field_jump_previous(
+        &mut self,
+        _: &FieldJumpPrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_id) = self.field_jump_popover else {
+            return;
+        };
+        let len = self.field_jump_matches(tab_id).len();
+        if len == 0 {
+            return;
+        }
+        self.field_jump_selected = if self.field_jump_selected == 0 {
+            len - 1
+        } else {
+            self.field_jump_selected - 1
+        };
+        self.field_jump_scroll.scroll_to_item(self.field_jump_selected);
+        self.field_jump_search_input.update(cx, |input, cx| {
+            input.focus(window, cx);
+        });
+        self.preview_selected_field_jump(cx);
+        cx.notify();
+    }
+
+    fn field_jump_next(
+        &mut self,
+        _: &FieldJumpNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_id) = self.field_jump_popover else {
+            return;
+        };
+        let len = self.field_jump_matches(tab_id).len();
+        if len == 0 {
+            return;
+        }
+        self.field_jump_selected = (self.field_jump_selected + 1) % len;
+        self.field_jump_scroll.scroll_to_item(self.field_jump_selected);
+        self.field_jump_search_input.update(cx, |input, cx| {
+            input.focus(window, cx);
+        });
+        self.preview_selected_field_jump(cx);
+        cx.notify();
+    }
+
+    fn field_jump_confirm(
+        &mut self,
+        _: &FieldJumpConfirm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_id) = self.field_jump_popover else {
+            return;
+        };
+        let Some(field) = self
+            .field_jump_matches(tab_id)
+            .get(self.field_jump_selected)
+            .cloned()
+        else {
+            return;
+        };
+        self.locate_table_field(tab_id, &field, false, cx);
+        self.close_field_jump(cx);
+        self.focus_handle.focus(window, cx);
+    }
+
+    fn field_jump_cancel(
+        &mut self,
+        _: &FieldJumpCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.field_jump_popover.is_none() {
+            return;
+        }
+        self.cancel_field_jump(cx);
+        self.focus_handle.focus(window, cx);
+    }
+
+    /// 定位字段；预览时把列放到居中命令面板两侧的可视区，避免被面板遮住。
+    fn locate_table_field(
+        &mut self,
+        tab_id: TabId,
+        field: &str,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(columns) = self.data_editor_columns(tab_id) else {
+            return;
+        };
+        let all_fields = columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect::<Vec<_>>();
+        self.visible_table_fields
+            .entry(tab_id)
+            .or_insert_with(|| all_fields.iter().cloned().collect())
+            .insert(field.to_string());
+        self.refresh_visible_fields_table(tab_id, cx);
+
+        let Some(table_state) = self.data_table_states.get(&tab_id).cloned() else {
+            return;
+        };
+        table_state.update(cx, |table, cx| {
+            // 表格第 0 列是行号列，字段下标不能直接用可见字段序号。
+            let Some(col_ix) = table
+                .delegate()
+                .column_meta
+                .iter()
+                .position(|meta| meta.name == field)
+            else {
+                return;
+            };
+            if !table.delegate().page.rows.is_empty() {
+                let row = table
+                    .delegate()
+                    .selected_cell
+                    .map(|(row, _)| row)
+                    .or(table.delegate().selected_row)
+                    .unwrap_or(0);
+                table.delegate_mut().select_cell_for_click(row, col_ix, false);
+            }
+            table.scroll_to_col(col_ix, cx);
+            if preview {
+                scroll_table_field_clear_of_field_jump(table, col_ix);
+            }
+            table.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    /// 点击字段行立即确认并关闭面板。
+    fn jump_to_table_field(
+        &mut self,
+        tab_id: TabId,
+        field: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.locate_table_field(tab_id, field, false, cx);
+        self.close_field_jump(cx);
+        self.focus_handle.focus(window, cx);
+    }
+
     fn active_redis_data_tab_id(&self) -> Option<TabId> {
         let tab = self.controller.state().active_tab()?;
         matches!(
@@ -311,6 +599,9 @@ impl NavicatMain {
     }
 
     fn toggle_field_filter_popover(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.field_jump_popover.is_some() {
+            self.close_field_jump(cx);
+        }
         self.field_filter_popover = if self.field_filter_popover == Some(tab_id) {
             None
         } else {
@@ -577,6 +868,56 @@ impl NavicatMain {
         cx.notify();
     }
 
+}
+
+/// 预览时目标列只使用面板两侧的可视区；中央约 752px 被命令面板覆盖。
+fn scroll_table_field_clear_of_field_jump(
+    table: &mut TableState<DataPageTableDelegate>,
+    col_ix: usize,
+) {
+    const FIELD_JUMP_PANEL_WIDTH: f32 = 720.;
+    const FIELD_JUMP_PANEL_MARGIN: f32 = 16.;
+
+    let scroll = &table.horizontal_scroll_handle;
+    let viewport_width = scroll.bounds().size.width;
+    if viewport_width <= px(0.) {
+        return;
+    }
+    let covered = px(FIELD_JUMP_PANEL_WIDTH + FIELD_JUMP_PANEL_MARGIN * 2.);
+    let mut offset_x = scroll.offset().x;
+    // 中央放不下完整列时，退化为左对齐，保证列头与单元格可见。
+    if covered + table.delegate().columns[col_ix].width >= viewport_width {
+        let col_left: Pixels = table.delegate().columns[..col_ix]
+            .iter()
+            .map(|column| column.width)
+            .sum();
+        offset_x = -col_left;
+    } else {
+        let side_width = (viewport_width - covered) / 2.;
+        let col_left: Pixels = table.delegate().columns[..col_ix]
+            .iter()
+            .map(|column| column.width)
+            .sum();
+        let col_right = col_left + table.delegate().columns[col_ix].width;
+        if col_left + offset_x >= side_width && col_right + offset_x <= viewport_width - side_width
+        {
+            return;
+        }
+        let center = (side_width + viewport_width - side_width) / 2.;
+        let target_center = if col_left + offset_x < center {
+            side_width / 2.
+        } else {
+            viewport_width - side_width / 2.
+        };
+        offset_x = target_center - (col_left + col_right) / 2.;
+    }
+    // VirtualList 的 max_offset 未含固定列，需按总内容宽重新钳制。
+    let total_width: Pixels = table.delegate().columns.iter().map(|column| column.width).sum();
+    let min_offset = (viewport_width - total_width).min(px(0.));
+    offset_x = offset_x.clamp(min_offset, px(0.));
+    let mut offset = scroll.offset();
+    offset.x = offset_x;
+    scroll.set_offset(offset);
 }
 
 /// 「全部类型」的稳定筛选值；显示文案随语言变化，业务比较不依赖译文。

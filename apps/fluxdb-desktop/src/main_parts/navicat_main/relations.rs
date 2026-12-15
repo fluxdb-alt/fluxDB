@@ -417,6 +417,7 @@ impl NavicatMain {
         self.data_filter_draft_rules.insert(tab_id, rules.clone());
         self.data_filter_rules.insert(tab_id, rules);
         self.data_filter_modes.insert(tab_id, DataFilterMode::Builder);
+        self.invalidate_data_total_rows(tab_id);
         self.perform_data_filter_and_sort(tab_id, cx);
     }
 }

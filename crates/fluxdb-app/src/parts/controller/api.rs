@@ -186,6 +186,18 @@ impl AppController {
         fluxdb_connectors::connector_for(config)?.mongo_find(object, request, on_cancel)
     }
 
+    /// 统计当前筛选条件下的总行数；不读取数据行。
+    pub fn count_data_rows(
+        &self,
+        object: &ObjectPath,
+        expression: &fluxdb_core::FilterExpression,
+    ) -> fluxdb_core::Result<u64> {
+        let config = self
+            .connection_config(object.connection_id)
+            .ok_or_else(|| Error::new(ErrorKind::Connection, "连接不存在"))?;
+        fluxdb_connectors::connector_for(config)?.count_data_expression(object, expression)
+    }
+
     pub fn preview_data_export(
         &self,
         object: &ObjectPath,

@@ -212,6 +212,8 @@ fn tree_icon_path(glyph: &str) -> Option<&'static str> {
         "database" => Some("tree/database.svg"),
         "schema" => Some("tree/schema.svg"),
         "table" | "tables" => Some("tree/table.svg"),
+        // 暂无字典图标，复用表图标；分组/对象名本身已能区分。
+        "dictionary" | "dictionaries" => Some("tree/table.svg"),
         "view" | "views" => Some("tree/view.svg"),
         "collection" => Some("tree/collection.svg"),
         "procedures" => Some("tree/procedure.svg"),
@@ -480,7 +482,7 @@ fn object_group_tree(
     })
     .on_mouse_down(
         MouseButton::Left,
-        cx.listener(move |this, _, _, cx| {
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
             this.close_context_menus(cx);
             // 备份节点单击：打开该库的备份列表 tab（不再展开子行）。
             // 新建备份入口保留在右键菜单；运行中任务在备份 tab 内展示。
@@ -503,6 +505,21 @@ fn object_group_tree(
                     group,
                     cx,
                 );
+                // 双击「表」分组：展开态已由两次单击恢复原状，再打开表概览。
+                if group == ObjectGroup::Tables && event.click_count >= 2 {
+                    let parent = match &schema_for_toggle {
+                        // PG 的表按 schema 分桶；概览父对象必须是 schema 路径。
+                        Some(schema) => ObjectPath {
+                            connection_id,
+                            database: Some(database.clone()),
+                            schema: Some(schema.clone()),
+                            name: schema.clone(),
+                            kind: ObjectKind::Schema,
+                        },
+                        None => database_path_for_open.clone(),
+                    };
+                    this.open_object_list(parent, cx);
+                }
             }
             cx.stop_propagation();
         }),
@@ -732,6 +749,7 @@ fn table_tree(
     let path = object.path.clone();
     let menu_path = object.path.clone();
     let is_table = object.path.kind == ObjectKind::Table;
+    let is_dictionary = object.path.kind == ObjectKind::Dictionary;
     let size_label = table_size_label(object, show_size);
     let is_routine = matches!(
         object.path.kind,
@@ -766,7 +784,8 @@ fn table_tree(
         MouseButton::Left,
         cx.listener(move |this, _event: &MouseDownEvent, _, cx| {
             this.close_context_menus(cx);
-            if is_routine {
+            if is_routine || is_dictionary {
+                // 字典没有可编辑的数据页；直接打开对象 DDL。
                 this.open_routine_ddl(path.clone(), cx);
             } else if is_mongo {
                 this.dispatch(
@@ -843,6 +862,14 @@ fn saved_query_tree(
             cx.stop_propagation();
         }),
     )
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            this.show_saved_query_context_menu(query_id, event.position, window, cx);
+            cx.stop_propagation();
+        }),
+    )
+    .debug_selector(move || format!("saved-query-row:{query_id}"))
 }
 
 fn group_tree(
@@ -1141,6 +1168,7 @@ fn object_glyph(kind: ObjectKind) -> &'static str {
     match kind {
         ObjectKind::Table => "table",
         ObjectKind::View => "view",
+        ObjectKind::Dictionary => "dictionary",
         ObjectKind::Procedure => "procedures",
         ObjectKind::Function => "functions",
         ObjectKind::Column => "┃",
@@ -1170,6 +1198,7 @@ fn group_objects<'a>(
         .filter(|object| match group {
             ObjectGroup::Tables => object.path.kind == ObjectKind::Table,
             ObjectGroup::Views => object.path.kind == ObjectKind::View,
+            ObjectGroup::Dictionaries => object.path.kind == ObjectKind::Dictionary,
             ObjectGroup::Procedures => object.path.kind == ObjectKind::Procedure,
             ObjectGroup::Functions => object.path.kind == ObjectKind::Function,
             // Mongo 库里视图也是只读集合，与集合同列；其余连接不会出现该分组。
@@ -1322,6 +1351,7 @@ fn connection_databases(connection: &ConnectionState, include_system: bool) -> V
             }
             ObjectKind::Table
             | ObjectKind::View
+            | ObjectKind::Dictionary
             | ObjectKind::Procedure
             | ObjectKind::Function
             | ObjectKind::Collection
@@ -1362,7 +1392,11 @@ fn connection_databases(connection: &ConnectionState, include_system: bool) -> V
             } else {
                 // 未设置可见库筛选时，默认隐藏系统库；include_system=true（如“显示数据库”弹框
                 // 的候选列表）则保留系统库，交由弹框内“显示系统库”开关控制展示。
-                include_system || !is_system_database(&name)
+                include_system
+                    || !connection
+                        .config
+                        .kind
+                        .is_system_database_name(&name)
             }
         })
         .collect()
@@ -1444,19 +1478,13 @@ fn configured_visible_databases(options: &BTreeMap<String, String>) -> Option<BT
     })
 }
 
-fn is_system_database(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "information_schema" | "mysql" | "performance_schema" | "sys" | "admin" | "local"
-    )
-}
-
 fn connection_has_loaded_children(connection: &ConnectionState, database: &str) -> bool {
     connection.objects.iter().any(|object| {
         matches!(
             object.path.kind,
             ObjectKind::Table
             | ObjectKind::View
+            | ObjectKind::Dictionary
             | ObjectKind::Procedure
             | ObjectKind::Function
             | ObjectKind::Collection
@@ -1520,60 +1548,6 @@ fn schema_tree_key(connection_id: ConnectionId, database: &str, schema: &str) ->
     format!("{}:{database}:{schema}", connection_id.0)
 }
 
-fn table_header(colors: UiColors) -> impl IntoElement {
-    div()
-        .h(px(28.))
-        .border_b_1()
-        .border_color(colors.border)
-        .bg(colors.panel_alt)
-        .flex()
-        .items_center()
-        .text_size(ui_text_size(15.))
-        .text_color(colors.muted)
-        .child(cell(tr("app.tree.header.name").to_string(), 210., colors))
-        .child(cell(tr("app.tree.header.rows").to_string(), 55., colors))
-        .child(cell(
-            tr("app.tree.header.modified").to_string(),
-            150.,
-            colors,
-        ))
-        .child(cell_flex(tr("app.tree.header.comment").to_string(), colors))
-}
-
-fn object_row(
-    object: &ObjectSummary,
-    colors: UiColors,
-    cx: &mut Context<NavicatMain>,
-) -> impl IntoElement {
-    let path = object.path.clone();
-
-    table_row(
-        object.path.name.clone(),
-        object.rows.map(|rows| rows.to_string()).unwrap_or_default(),
-        object.modified_at.clone().unwrap_or_default(),
-        object.comment.clone().unwrap_or_default(),
-        object.path.name == "Product",
-        colors,
-    )
-    .on_mouse_down(
-        MouseButton::Left,
-        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            if event.click_count >= 2 {
-                this.dispatch(AppCommand::OpenDataEditor(path.clone()), cx);
-                cx.stop_propagation();
-            }
-        }),
-    )
-}
-
-fn visible_objects(state: &AppState) -> Vec<&ObjectSummary> {
-    state
-        .connections
-        .iter()
-        .flat_map(|connection| connection.objects.iter())
-        .collect()
-}
-
 fn database_kind_count(state: &AppState) -> usize {
     let mut kinds = Vec::new();
     for connection in &state.connections {
@@ -1621,78 +1595,8 @@ fn database_kind_name(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "DM8",
         DatabaseKind::SqlServer => "SQL Server",
         DatabaseKind::Oracle => "Oracle",
+        DatabaseKind::ClickHouse => "ClickHouse",
     }
-}
-
-fn table_row(
-    name: String,
-    rows: String,
-    changed: String,
-    note: String,
-    selected: bool,
-    colors: UiColors,
-) -> Div {
-    let bg = if selected {
-        rgb(0x1f73db)
-    } else {
-        colors.panel_bg
-    };
-    let fg = if selected {
-        rgb(0xffffff)
-    } else {
-        rgb(0x202124)
-    };
-    div()
-        .h(px(24.))
-        .bg(bg)
-        .text_color(fg)
-        .flex()
-        .items_center()
-        .text_size(ui_text_size(16.))
-        .child(cell_with_icon(name, 210., colors))
-        .child(cell(rows, 55., colors))
-        .child(cell(changed, 150., colors))
-        .child(cell_flex(note, colors))
-}
-
-fn cell(text: impl Into<String>, width: f32, colors: UiColors) -> impl IntoElement {
-    div()
-        .w(px(width))
-        .h_full()
-        .px_4()
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .border_r_1()
-        .border_color(colors.border_soft)
-        .child(text.into())
-}
-
-fn cell_flex(text: impl Into<String>, colors: UiColors) -> impl IntoElement {
-    div()
-        .flex_1()
-        .h_full()
-        .px_4()
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .text_color(colors.text)
-        .child(text.into())
-}
-
-fn cell_with_icon(text: impl Into<String>, width: f32, colors: UiColors) -> impl IntoElement {
-    div()
-        .w(px(width))
-        .h_full()
-        .px_4()
-        .flex()
-        .items_center()
-        .gap_2()
-        .overflow_hidden()
-        .border_r_1()
-        .border_color(colors.border_soft)
-        .child(table_icon(18., colors))
-        .child(text.into())
 }
 
 #[cfg(target_os = "macos")]

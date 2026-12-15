@@ -21,17 +21,28 @@ fn oracle_list_objects(
 /// 根节点是当前连接所在容器。CDB 下 `CON_NAME` 是 PDB 名，非 CDB 时回落到库名。
 fn oracle_list_databases(config: &ConnectionConfig) -> fluxdb_core::Result<Vec<ObjectSummary>> {
     let connection = oracle_connect(config)?;
-    let rows = oracle_query(
-        &connection,
-        "SELECT SYS_CONTEXT('USERENV','CON_NAME') AS CON_NAME, \
-                SYS_CONTEXT('USERENV','DB_NAME') AS DB_NAME FROM DUAL",
-        &[],
-    )?;
-    let name = rows
-        .first()
-        .and_then(|row| oracle_meta_text(row, 0))
-        .or_else(|| rows.first().and_then(|row| oracle_meta_text(row, 1)))
-        .ok_or_else(|| Error::new(ErrorKind::Query, "未读取到 Oracle 容器名"))?;
+    // 11g 不认识 USERENV 的 CON_NAME 参数（ORA-02003），直接用驱动返回的库名。
+    let name = if oracle_is_legacy(&connection) {
+        connection.db_name().ok().map(str::to_string)
+    } else {
+        oracle_query(
+            &connection,
+            "SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM DUAL",
+            &[],
+        )
+        .ok()
+        .and_then(|rows| rows.first().and_then(|row| oracle_meta_text(row, 0)))
+    }
+    .or_else(|| {
+        oracle_query(
+            &connection,
+            "SELECT SYS_CONTEXT('USERENV','DB_NAME') FROM DUAL",
+            &[],
+        )
+        .ok()
+        .and_then(|rows| rows.first().and_then(|row| oracle_meta_text(row, 0)))
+    })
+    .ok_or_else(|| Error::new(ErrorKind::Query, "未读取到 Oracle 容器名"))?;
     Ok(vec![ObjectSummary {
         path: ObjectPath {
             connection_id: config.id,
@@ -59,11 +70,13 @@ fn oracle_list_schemas(
         .filter(|database| !database.trim().is_empty())
         .unwrap_or_else(|| path.name.clone());
     let connection = oracle_connect(config)?;
-    let rows = oracle_query(
-        &connection,
-        "SELECT USERNAME FROM ALL_USERS WHERE ORACLE_MAINTAINED = 'N' ORDER BY USERNAME",
-        &[],
-    )?;
+    // 11g 的 ALL_USERS 没有 ORACLE_MAINTAINED 列。
+    let sql = if oracle_is_legacy(&connection) {
+        "SELECT USERNAME FROM ALL_USERS ORDER BY USERNAME"
+    } else {
+        "SELECT USERNAME FROM ALL_USERS WHERE ORACLE_MAINTAINED = 'N' ORDER BY USERNAME"
+    };
+    let rows = oracle_query(&connection, sql, &[])?;
     Ok(rows
         .iter()
         .filter_map(|row| oracle_meta_text(row, 0))

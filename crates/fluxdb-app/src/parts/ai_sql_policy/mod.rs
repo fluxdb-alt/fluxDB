@@ -25,7 +25,7 @@ mod sqlite;
 mod sqlserver;
 
 pub use dameng::DAMENG;
-pub use mysql::{MARIADB, MYSQL};
+pub use mysql::{CLICKHOUSE, MARIADB, MYSQL};
 pub use oracle::ORACLE;
 pub use postgres::POSTGRES;
 pub use sqlite::SQLITE;
@@ -137,6 +137,7 @@ pub fn policy_for(kind: DatabaseKind) -> Option<&'static dyn SqlPolicy> {
         DatabaseKind::SqlServer => Some(&SQLSERVER),
         DatabaseKind::Dameng => Some(&DAMENG),
         DatabaseKind::Oracle => Some(&ORACLE),
+        DatabaseKind::ClickHouse => Some(&CLICKHOUSE),
         DatabaseKind::MongoDb | DatabaseKind::Redis => None,
     }
 }

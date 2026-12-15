@@ -250,6 +250,7 @@ fn dm_load_column_infos(
                     length,
                     dm_numeric_precision_from_length(&data_type, length),
                     scale,
+                    None,
                 ),
                 nullable: row
                     .get(4)
@@ -287,7 +288,7 @@ fn dm_load_column_infos_from_catalog_views(
                     WHERE S.NAME=C.OWNER AND T.NAME=C.TABLE_NAME \
                       AND SC.NAME=C.COLUMN_NAME AND (SC.INFO2 & 0x01)=0x01 \
                 ) THEN 1 ELSE 0 END AS IS_IDENTITY, \
-                PK.CONSTRAINT_NAME \
+                PK.CONSTRAINT_NAME, C.CHAR_LENGTH, C.CHAR_USED \
          FROM ALL_TAB_COLUMNS C \
          LEFT JOIN ALL_COL_COMMENTS CC ON CC.OWNER=C.OWNER AND CC.TABLE_NAME=C.TABLE_NAME \
                                       AND CC.COLUMN_NAME=C.COLUMN_NAME \
@@ -308,10 +309,27 @@ fn dm_load_column_infos_from_catalog_views(
                 Error::new(ErrorKind::Query, "达梦列元数据缺少字段名")
             })?;
             let data_type = row.get(1).and_then(dm_value_text).unwrap_or_default();
-            let length = row.get(2).and_then(dm_meta_u64).unwrap_or(0);
+            let data_length = row.get(2).and_then(dm_meta_u64).unwrap_or(0);
             let precision = row.get(3).and_then(dm_meta_u64);
             let scale = row.get(4).and_then(dm_meta_u64).unwrap_or(0);
-            let type_name = dm_column_type_name(&data_type, length, precision, scale);
+            // CHAR_USED 区分字符/字节语义：按字符定义时 DATA_LENGTH 是扩容后的字节数，
+            // 必须改用 CHAR_LENGTH，否则会把 VARCHAR(10 CHAR) 显示成 VARCHAR(20)。
+            let char_used = row.get(12).and_then(dm_value_text);
+            let length = if char_used
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("C"))
+            {
+                row.get(11).and_then(dm_meta_u64).unwrap_or(data_length)
+            } else {
+                data_length
+            };
+            let length_unit = match char_used.as_deref() {
+                Some(value) if value.eq_ignore_ascii_case("C") => Some("CHAR"),
+                Some(value) if value.eq_ignore_ascii_case("B") => Some("BYTE"),
+                _ => None,
+            };
+            let type_name =
+                dm_column_type_name(&data_type, length, precision, scale, length_unit);
             Ok(DmColumnInfo {
                 name,
                 type_name,
@@ -338,6 +356,7 @@ fn dm_column_type_name(
     length: u64,
     precision: Option<u64>,
     scale: u64,
+    length_unit: Option<&str>,
 ) -> String {
     let upper = data_type.to_ascii_uppercase();
     if matches!(
@@ -348,7 +367,18 @@ fn dm_column_type_name(
         if length == 0 {
             return data_type.to_string();
         }
-        format!("{data_type}({length})")
+        let is_char = matches!(
+            upper.as_str(),
+            "VARCHAR" | "VARCHAR2" | "CHAR" | "NVARCHAR" | "NVARCHAR2" | "NCHAR"
+        );
+        let unit = length_unit.filter(|unit| {
+            is_char
+                && (unit.eq_ignore_ascii_case("CHAR") || unit.eq_ignore_ascii_case("BYTE"))
+        });
+        match unit {
+            Some(unit) => format!("{data_type}({length} {})", unit.to_ascii_uppercase()),
+            None => format!("{data_type}({length})"),
+        }
     } else if matches!(upper.as_str(), "DECIMAL" | "NUMERIC" | "NUMBER") {
         precision
             .map(|precision| format!("{data_type}({precision},{scale})"))
@@ -453,6 +483,20 @@ fn dm_load_foreign_keys(
     schema: &str,
     table: &str,
 ) -> fluxdb_core::Result<Vec<ForeignKeyInfo>> {
+    // 下面四表自连接在 DM 字典缓存冷启动时可能耗时数十秒；先做单表过滤，
+    // 无外键的表直接返回，避免绝大多数设计表打开都付这笔代价。
+    let has_foreign_key = dm_execute(
+        client,
+        "SELECT CONSTRAINT_NAME FROM ALL_CONSTRAINTS \
+         WHERE OWNER=? AND TABLE_NAME=? AND CONSTRAINT_TYPE='R'",
+        &[Param::Str(schema.to_string()), Param::Str(table.to_string())],
+    )?;
+    let ExecuteResult::Query { rows, .. } = has_foreign_key else {
+        return Err(Error::new(ErrorKind::Query, "达梦外键元数据返回类型异常"));
+    };
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
     let result = dm_execute(
         client,
         "SELECT C.CONSTRAINT_NAME, CC.COLUMN_NAME, R.OWNER, R.TABLE_NAME, RCC.COLUMN_NAME, CC.POSITION \
@@ -562,6 +606,68 @@ fn dm_table_ddl_for(
     ))
 }
 
+/// 补齐字符列的 `CHAR` / `BYTE` 单位。
+///
+/// SYSCOLUMNS 快路径没有公开的单位字段，设计表需要可回写的完整类型，
+/// 这里按 CHAR_USED 追加一次；`LENGTH$` 已是声明长度，不需要再换算。
+fn dm_apply_column_length_units(
+    client: &mut DmClient,
+    schema: &str,
+    table: &str,
+    columns: &mut [DmColumnInfo],
+) -> fluxdb_core::Result<()> {
+    let result = dm_execute(
+        client,
+        "SELECT COLUMN_NAME, CHAR_USED FROM ALL_TAB_COLUMNS \
+         WHERE OWNER=? AND TABLE_NAME=?",
+        &[Param::Str(schema.to_string()), Param::Str(table.to_string())],
+    )?;
+    let ExecuteResult::Query { rows, .. } = result else {
+        return Ok(());
+    };
+    let units = rows
+        .into_iter()
+        .filter_map(|row| {
+            Some((
+                row.first().and_then(dm_value_text)?.to_ascii_uppercase(),
+                row.get(1).and_then(dm_value_text)?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    for column in columns {
+        let Some((_, used)) = units
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&column.name))
+        else {
+            continue;
+        };
+        let base = column
+            .type_name
+            .split('(')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_uppercase();
+        if !matches!(
+            base.as_str(),
+            "VARCHAR" | "VARCHAR2" | "CHAR" | "NVARCHAR" | "NVARCHAR2" | "NCHAR"
+        ) || !column.type_name.ends_with(')')
+        {
+            continue;
+        }
+        let unit = if used.eq_ignore_ascii_case("C") {
+            "CHAR"
+        } else if used.eq_ignore_ascii_case("B") {
+            "BYTE"
+        } else {
+            continue;
+        };
+        let close = column.type_name.len() - 1;
+        column.type_name.insert_str(close, &format!(" {unit}"));
+    }
+    Ok(())
+}
+
 /// 设计表专用快照：一次 DM8 登录内读取全部元数据，避免 UI 打开时重复握手。
 fn dm_load_table_design_metadata(
     config: &ConnectionConfig,
@@ -586,7 +692,8 @@ fn dm_load_table_design_metadata_with_details(
     if path.kind == ObjectKind::View {
         let mut client = dm_connect(config)?;
         let ddl = dm_view_ddl_with_client(&mut client, &schema, &path.name)?;
-        let columns = dm_load_column_infos(&mut client, &schema, &path.name)?;
+        let mut columns = dm_load_column_infos(&mut client, &schema, &path.name)?;
+        dm_apply_column_length_units(&mut client, &schema, &path.name, &mut columns)?;
         client.close();
         return Ok(fluxdb_core::TableDesignMetadata {
             columns: dm_completion_columns(path, &schema, columns),
@@ -607,7 +714,8 @@ fn dm_load_table_design_metadata_with_details(
     }
 
     let mut client = dm_connect(config)?;
-    let columns = dm_load_column_infos(&mut client, &schema, &path.name)?;
+    let mut columns = dm_load_column_infos(&mut client, &schema, &path.name)?;
+    dm_apply_column_length_units(&mut client, &schema, &path.name, &mut columns)?;
     let indexes = if include_details {
         dm_load_indexes(&mut client, &schema, &path.name)?
     } else {
@@ -938,10 +1046,30 @@ mod dameng_fast_metadata_tests {
         for data_type in ["DECIMAL", "NUMERIC", "NUMBER"] {
             let precision = dm_numeric_precision_from_length(data_type, 14);
             assert_eq!(
-                dm_column_type_name(data_type, 14, precision, 2),
+                dm_column_type_name(data_type, 14, precision, 2, None),
                 format!("{data_type}(14,2)")
             );
         }
         assert_eq!(dm_numeric_precision_from_length("INT", 4), None);
+    }
+
+    #[test]
+    fn char_length_unit_is_only_appended_to_character_types() {
+        assert_eq!(
+            dm_column_type_name("VARCHAR", 10, None, 0, Some("CHAR")),
+            "VARCHAR(10 CHAR)"
+        );
+        assert_eq!(
+            dm_column_type_name("VARCHAR", 10, None, 0, Some("BYTE")),
+            "VARCHAR(10 BYTE)"
+        );
+        assert_eq!(
+            dm_column_type_name("VARCHAR", 10, None, 0, None),
+            "VARCHAR(10)"
+        );
+        assert_eq!(
+            dm_column_type_name("VARBINARY", 10, None, 0, Some("CHAR")),
+            "VARBINARY(10)"
+        );
     }
 }

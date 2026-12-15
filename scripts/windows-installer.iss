@@ -27,6 +27,14 @@ Source: "..\apps\fluxdb-desktop\assets\*"; DestDir: "{app}\assets"; Flags: ignor
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
+Name: "assoc_sql"; Description: "Register FluxDB as an option for .sql files (does not change the current default)"; GroupDescription: "File associations:"; Flags: checkedonce
+
+[Registry]
+; 只登记候选打开方式（OpenWithProgids），不写 .sql 的默认值，避免覆盖用户现有默认应用。
+Root: HKCU; Subkey: "Software\Classes\FluxDB.sql"; ValueType: string; ValueName: ""; ValueData: "FluxDB SQL Script"; Flags: uninsdeletekey; Tasks: assoc_sql
+Root: HKCU; Subkey: "Software\Classes\FluxDB.sql\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\fluxdb-desktop.exe,0"; Tasks: assoc_sql
+Root: HKCU; Subkey: "Software\Classes\FluxDB.sql\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\fluxdb-desktop.exe"" ""%1"""; Tasks: assoc_sql
+Root: HKCU; Subkey: "Software\Classes\.sql\OpenWithProgids"; ValueType: string; ValueName: "FluxDB.sql"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc_sql
 
 [Icons]
 Name: "{group}\FluxDB"; Filename: "{app}\fluxdb-desktop.exe"

@@ -445,21 +445,20 @@ fn subscribe_sync_target(
                 .controller
                 .connection_configs()
                 .into_iter()
-                .find(|connection| connection.name == *name)
-                .map(|connection| connection.id);
+                .find(|connection| connection.name == *name);
             let Some(target) = target else {
                 return;
             };
             let changed = this
                 .sync_wizard
                 .as_ref()
-                .is_some_and(|state| state.target_connection_id != Some(target));
+                .is_some_and(|state| state.target_connection_id != Some(target.id));
             if !changed {
                 return;
             }
             if let Some(state) = this.sync_wizard.as_mut() {
-                state.target_connection_id = Some(target);
-                state.target_database = default_sync_database(&this.controller, target);
+                state.target_connection_id = Some(target.id);
+                state.target_database = default_sync_database(&this.controller, target.id);
                 state.target_schema.clear();
                 state.clear_preview();
             }
@@ -496,19 +495,21 @@ impl NavicatMain {
             self.show_message(tr("app.sync.connection_missing"), AppMessageKind::Error, cx);
             return;
         };
+        // ClickHouse 不参与结构同步/数据传输，不能作为源或目标出现。
+        let sync_connection = |connection: &ConnectionConfig| {
+            !matches!(
+                connection.kind,
+                DatabaseKind::Redis | DatabaseKind::MongoDb | DatabaseKind::ClickHouse
+            )
+        };
         let target = connections
             .iter()
-            .find(|connection| {
-                connection.id != connection_id
-                    && !matches!(connection.kind, DatabaseKind::Redis | DatabaseKind::MongoDb)
-            })
+            .find(|connection| connection.id != connection_id && sync_connection(connection))
             .map(|connection| connection.id)
             .or(Some(source.id));
         let target_names = connections
             .iter()
-            .filter(|connection| {
-                !matches!(connection.kind, DatabaseKind::Redis | DatabaseKind::MongoDb)
-            })
+            .filter(|connection| sync_connection(connection))
             .map(|connection| connection.name.clone())
             .collect::<Vec<_>>();
         let target_name = target

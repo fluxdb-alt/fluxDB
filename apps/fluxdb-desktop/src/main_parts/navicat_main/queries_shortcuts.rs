@@ -161,6 +161,7 @@ impl NavicatMain {
         }
         self.query_editors.remove(&key);
         self.query_statement_statuses.remove(&key);
+        self.query_statement_runs_cache.remove(&key);
         self.query_execution_sources.remove(&key);
         self._query_editor_subscriptions.remove(&key);
         self._query_execute_tasks.remove(&key);
@@ -1271,7 +1272,11 @@ impl NavicatMain {
             return;
         }
 
-        if self.pending_query_save.is_some() || self.pending_connection_query_save.is_some() {
+        if self.pending_query_save.is_some()
+            || self.pending_connection_query_save.is_some()
+            || self.pending_save_query_rename.is_some()
+            || self.pending_delete_saved_query.is_some()
+        {
             self.cancel_query_save_modal(cx);
             return;
         }
@@ -1387,11 +1392,15 @@ impl NavicatMain {
             || self.table_folder_context_menu.take().is_some()
             || self.tab_context_menu.take().is_some()
             || self.data_cell_context_menu.take().is_some()
+            || self.data_row_context_menu.take().is_some()
             || self.tab_switcher.take().is_some()
             || self.group_context_menu.take().is_some()
         {
             cx.notify();
+            return;
         }
+
+        self.clear_active_data_filter_on_escape(cx);
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
@@ -1551,7 +1560,7 @@ impl NavicatMain {
                 self.dispatch(AppCommand::RefreshObject(list.parent), cx);
             }
             TabKind::DataEditor(_) => {
-                self.request_data_editor_refresh(tab.id, cx);
+                self.request_data_editor_manual_refresh(tab.id, cx);
             }
             TabKind::QueryEditor(editor) if !editor.text.trim().is_empty() => {
                 self.start_query_execution(QueryPaneKey::new(tab.id, editor.active_pane), window, cx);

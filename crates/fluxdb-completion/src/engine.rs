@@ -458,6 +458,21 @@ mod tests {
         }
     }
 
+    /// ClickHouse 表名后的子句关键字（PREWHERE/FINAL 等）也要能补出来。
+    #[test]
+    fn clickhouse_clause_keywords_after_table() {
+        for (text, expected) in [
+            ("SELECT * FROM users PREW|", "PREWHERE"),
+            ("SELECT * FROM users FIN|", "FINAL"),
+        ] {
+            let items = labels_for(&dialect::CLICKHOUSE, text);
+            assert!(
+                items.contains(&expected.to_string()),
+                "缺少 {expected}，候选：{items:?}"
+            );
+        }
+    }
+
     /// 打字中前缀命中的关键字照旧可补：`AND|` → AND。
     #[test]
     fn typed_prefix_keeps_matching_keywords() {
@@ -959,6 +974,22 @@ mod tests {
             .find(|item| item.label == "users")
             .expect("MySQL 应补 users");
         assert_eq!(users.insert_text, "users", "MySQL 裸表名不带 schema 限定");
+    }
+
+    #[test]
+    fn clickhouse_dialect_completes_clickhouse_clauses() {
+        let items = candidates_with(&dialect::CLICKHOUSE, "SELECT * FROM users u WHERE u.id = |");
+        assert!(
+            items.iter().any(|item| item.label == "AND"),
+            "{:?}",
+            items.iter().map(|item| &item.label).collect::<Vec<_>>()
+        );
+        let items = candidates_with(&dialect::CLICKHOUSE, "SEL|");
+        assert!(
+            items.iter().any(|item| item.label == "SELECT"),
+            "{:?}",
+            items.iter().map(|item| &item.label).collect::<Vec<_>>()
+        );
     }
 
     /// 标识符引用字符由方言决定：函数名为包装成 `()` 插入，表名按方言引号。

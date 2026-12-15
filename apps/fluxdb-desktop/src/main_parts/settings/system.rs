@@ -536,6 +536,7 @@ fn settings_section_label(section: SettingsPanelSection) -> SharedString {
         SettingsPanelSection::Editor => tr("app.settings.section.editor"),
         SettingsPanelSection::Shortcuts => tr("app.settings.section.shortcuts"),
         SettingsPanelSection::Appearance => tr("app.settings.section.appearance"),
+        SettingsPanelSection::Personalization => tr("app.settings.section.personalization"),
         SettingsPanelSection::System => tr("app.settings.section.system"),
         SettingsPanelSection::Modules => tr("app.settings.section.modules"),
         SettingsPanelSection::HttpEnvironments => tr("app.settings.section.http_env"),
@@ -555,6 +556,9 @@ fn settings_section_description(section: SettingsPanelSection) -> SharedString {
         SettingsPanelSection::Editor => tr("app.settings.description.editor"),
         SettingsPanelSection::Shortcuts => tr("app.settings.description.shortcuts"),
         SettingsPanelSection::Appearance => tr("app.settings.description.appearance"),
+        SettingsPanelSection::Personalization => {
+            tr("app.settings.description.personalization")
+        }
         SettingsPanelSection::System => tr("app.settings.description.system"),
         SettingsPanelSection::Modules => tr("app.settings.description.modules"),
         SettingsPanelSection::HttpEnvironments => tr("app.settings.description.http_env"),
@@ -581,7 +585,7 @@ struct DatabaseSupportEntry {
 }
 
 /// 内置连接器清单，顺序与 `DatabaseKind` 保持一致；新增数据库类型时必须同步补齐。
-fn database_support_entries() -> [DatabaseSupportEntry; 11] {
+fn database_support_entries() -> [DatabaseSupportEntry; 12] {
     [
         DatabaseSupportEntry {
             kind: DatabaseKind::MySql,
@@ -637,6 +641,11 @@ fn database_support_entries() -> [DatabaseSupportEntry; 11] {
             kind: DatabaseKind::Redis,
             source: tr("app.settings.database_support.redis_source"),
             detail: tr("app.settings.database_support.redis_detail"),
+        },
+        DatabaseSupportEntry {
+            kind: DatabaseKind::ClickHouse,
+            source: tr("app.settings.database_support.clickhouse_source"),
+            detail: tr("app.settings.database_support.clickhouse_detail"),
         },
     ]
 }

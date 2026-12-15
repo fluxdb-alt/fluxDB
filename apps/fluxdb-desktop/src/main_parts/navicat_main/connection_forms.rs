@@ -77,6 +77,21 @@ impl NavicatMain {
                 // 只读关闭时草稿不会生成 `read_only`，直接合并会让旧值残留，
                 // 表现为只读一旦开启就再也关不掉；先删除旧键再合并。
                 config.options.remove("read_only");
+                // ClickHouse 的扁平 TLS/SSH 键同样由表单完整重建：关闭开关后草稿不再
+                // 生成这些键，不先清旧值会残留并继续拨号到旧隧道/旧证书。
+                if config.kind == DatabaseKind::ClickHouse {
+                    config.options.retain(|key, _| {
+                        !key.starts_with("ssh_")
+                            && !matches!(
+                                key.as_str(),
+                                "tls"
+                                    | "ssl_mode"
+                                    | "tls_ca_ref"
+                                    | "tls_client_cert_ref"
+                                    | "tls_client_key_ref"
+                            )
+                    });
+                }
                 config.options.extend(new_options);
             }
             let previous = self.controller.clone();
@@ -732,6 +747,15 @@ impl NavicatMain {
                     return Err(tr("app.connection.error.sqlite_path_required").to_string());
                 }
             }
+            DatabaseKind::ClickHouse => {
+                if form.host.trim().is_empty() {
+                    return Err(tr("app.connection.error.host_required").to_string());
+                }
+                parse_port(&form.port)?;
+                if let Some(message) = form.build_ssh_tunnel_profile().validate() {
+                    return Err(message);
+                }
+            }
             // Redis 走结构化档案校验（Sentinel / Cluster 不强制基础主机）。
             DatabaseKind::Redis => {
                 let profile = form.build_redis_profile();
@@ -861,6 +885,34 @@ impl NavicatMain {
         } else if !form.url_params.trim().is_empty() {
             options.insert("url_params".to_string(), form.url_params.trim().to_string());
         }
+        // ClickHouse 没有结构化档案，TLS/SSH 直接落扁平 option；连接器按它拨号。
+        if kind == DatabaseKind::ClickHouse {
+            if form.tls_enabled {
+                options.insert("tls".to_string(), "true".to_string());
+                // 校验开关映射为 ssl_mode：开启校验时按 verify-full，关闭时只加密。
+                options.insert(
+                    "ssl_mode".to_string(),
+                    if form.tls_verify {
+                        "verify-full".to_string()
+                    } else {
+                        "require".to_string()
+                    },
+                );
+                for (key, value) in [
+                    ("tls_ca_ref", &form.tls_ca),
+                    ("tls_client_cert_ref", &form.tls_client_cert),
+                    ("tls_client_key_ref", &form.tls_client_key),
+                ] {
+                    if !value.trim().is_empty() {
+                        options.insert(key.to_string(), value.trim().to_string());
+                    }
+                }
+            }
+            if form.ssh_enabled {
+                // 复用既有 SSH 档案序列化；密码/口令由 storage 转加密凭据槽后从扁平键剥离。
+                options.extend(form.build_ssh_tunnel_profile().into_options());
+            }
+        }
         if form.mongo_srv {
             options.insert("srv".to_string(), "true".to_string());
         }
@@ -882,6 +934,7 @@ impl NavicatMain {
             | DatabaseKind::Postgres
             | DatabaseKind::Kingbase
             | DatabaseKind::Dameng
+            | DatabaseKind::ClickHouse
             | DatabaseKind::SqlServer => Endpoint::Tcp {
                 host: form.host.trim().to_string(),
                 port: form

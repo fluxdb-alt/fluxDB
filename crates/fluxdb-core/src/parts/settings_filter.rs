@@ -1,7 +1,15 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Pagination {
+    /// 从起始端计算的偏移；`from_end` 为真时改从末尾端计算。
     pub offset: u64,
     pub limit: u64,
+    /// 是否从末尾倒推分页（末页/末页往前翻）。
+    ///
+    /// 只影响表浏览：执行时把排序方向整体翻转并追加主键 DESC，取回的行再翻回
+    /// 展示顺序。这样无需先 `COUNT(*)` 就能定位末页，且各连接器复用现有
+    /// `load_data`。旧持久化数据没有该字段，按从起始端分页处理。
+    #[serde(default)]
+    pub from_end: bool,
 }
 
 impl Pagination {
@@ -14,6 +22,15 @@ impl Pagination {
         Self {
             offset,
             limit: limit.clamp(1, Self::MAX_LIMIT),
+            from_end: false,
+        }
+    }
+
+    pub fn from_end(offset: u64, limit: u64) -> Self {
+        Self {
+            offset,
+            limit: limit.clamp(1, Self::MAX_LIMIT),
+            from_end: true,
         }
     }
 }
@@ -23,6 +40,7 @@ impl Default for Pagination {
         Self {
             offset: 0,
             limit: Self::DEFAULT_LIMIT,
+            from_end: false,
         }
     }
 }
@@ -200,6 +218,21 @@ pub struct Settings {
     pub editor_tab_width: u32,
     #[serde(default)]
     pub editor_word_wrap: bool,
+    /// 代码编辑器（SQL / Redis / Mongo 工作台）是否绘制行号列。
+    #[serde(default = "default_true")]
+    pub editor_show_line_numbers: bool,
+    /// 数据表格是否显示斑马纹（隔行底色）。
+    #[serde(default)]
+    pub data_table_striped: bool,
+    /// 斑马纹与表格底色的差异程度：0 浅 / 1 中 / 2 深；仅在 `data_table_striped` 开启时可见。
+    #[serde(default = "default_data_table_stripe_depth")]
+    pub data_table_stripe_depth: u8,
+    /// 数据页是否按内容自适应列宽；关闭后使用列默认宽度，用户拖动过的列仍保留拖动值。
+    #[serde(default)]
+    pub data_table_auto_fit_columns: bool,
+    /// 关闭主窗口时是否最小化到系统托盘；false 表示直接退出（未保存内容仍会确认）。
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
     #[serde(default = "default_dangerous_sql_confirmation")]
     pub confirm_dangerous_sql: bool,
     /// Redis Workbench 执行破坏性命令（FLUSHDB/FLUSHALL 等）前是否二次确认。
@@ -743,6 +776,11 @@ impl Default for Settings {
             editor_font_family: String::new(),
             editor_tab_width: default_editor_tab_width(),
             editor_word_wrap: false,
+            editor_show_line_numbers: true,
+            data_table_striped: false,
+            data_table_stripe_depth: default_data_table_stripe_depth(),
+            data_table_auto_fit_columns: false,
+            close_to_tray: true,
             confirm_dangerous_sql: default_dangerous_sql_confirmation(),
             confirm_dangerous_redis: default_dangerous_sql_confirmation(),
             dangerous_sql_actions: default_dangerous_sql_actions(),
@@ -857,6 +895,11 @@ fn default_editor_tab_width() -> u32 {
     4
 }
 
+/// 斑马纹默认取中间档，避免首次开启时过浅或过重。
+fn default_data_table_stripe_depth() -> u8 {
+    1
+}
+
 fn default_dangerous_sql_confirmation() -> bool {
     true
 }
@@ -942,6 +985,33 @@ pub struct SortSpec {
     pub direction: SortDirection,
 }
 
+/// 把「从起始端」的排序翻转成「从末尾端」的等价排序。
+///
+/// 连接器会给用户排序补主键 ASC 作为稳定 tie breaker；倒推时必须显式把所有
+/// 主键列以 DESC 追加进去，否则连接器仍补 ASC，整体顺序就不是原顺序的严格倒序，
+/// 末页与相邻页会错位。用户已排序的主键列只翻转方向，不重复追加。
+pub fn reversed_sort_specs(sort: &[SortSpec], columns: &[crate::Column]) -> Vec<SortSpec> {
+    let mut reversed: Vec<SortSpec> = sort
+        .iter()
+        .map(|spec| SortSpec {
+            field: spec.field.clone(),
+            direction: match spec.direction {
+                SortDirection::Asc => SortDirection::Desc,
+                SortDirection::Desc => SortDirection::Asc,
+            },
+        })
+        .collect();
+    for column in columns.iter().filter(|column| column.primary_key) {
+        if !reversed.iter().any(|spec| spec.field == column.name) {
+            reversed.push(SortSpec {
+                field: column.name.clone(),
+                direction: SortDirection::Desc,
+            });
+        }
+    }
+    reversed
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterSpec {
     pub field: String,
@@ -974,6 +1044,60 @@ pub enum FilterOp {
     IsNotEmpty,
     Exists,
     NotExists,
+}
+
+#[cfg(test)]
+mod reversed_sort_tests {
+    use super::*;
+
+    fn column(name: &str, primary_key: bool) -> crate::Column {
+        crate::Column {
+            name: name.to_string(),
+            type_name: None,
+            nullable: false,
+            primary_key,
+            comment: None,
+        }
+    }
+
+    fn spec(field: &str, direction: SortDirection) -> SortSpec {
+        SortSpec {
+            field: field.to_string(),
+            direction,
+        }
+    }
+
+    #[test]
+    fn flips_user_sort_and_appends_primary_key_desc() {
+        let columns = [column("id", true), column("name", false)];
+        let reversed = reversed_sort_specs(&[spec("name", SortDirection::Asc)], &columns);
+        assert_eq!(
+            reversed,
+            vec![
+                spec("name", SortDirection::Desc),
+                spec("id", SortDirection::Desc),
+            ]
+        );
+    }
+
+    #[test]
+    fn primary_key_already_sorted_is_only_flipped() {
+        let columns = [column("id", true), column("name", false)];
+        let reversed = reversed_sort_specs(
+            &[
+                spec("id", SortDirection::Asc),
+                spec("name", SortDirection::Asc),
+            ],
+            &columns,
+        );
+        assert_eq!(
+            reversed,
+            vec![
+                spec("id", SortDirection::Desc),
+                spec("name", SortDirection::Desc),
+            ]
+        );
+    }
 }
 
 #[cfg(test)]

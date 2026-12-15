@@ -129,14 +129,6 @@ const FIND_TABLE_MAX_DATABASES_PER_CONNECTION: usize = 12;
 const FIND_TABLE_MAX_TABLES_PER_DATABASE: u64 = 30;
 const FIND_TABLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// 系统库不参与表名检索（用户不会把业务表放这里），排序时后置避免占满名额。
-fn is_system_schema_name(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "information_schema" | "mysql" | "performance_schema" | "sys" | "admin" | "local"
-    )
-}
-
 /// 按名称实时扫描已保存 SQL 连接中的表/视图（只读元数据，不读取数据行）。
 ///
 /// 完整遍历每个连接的库列表并受上限约束；命中系统库/超预算/超名额时显式返回
@@ -176,7 +168,7 @@ fn scan_tables_in_connections(
         };
         let (user_databases, system_databases): (Vec<_>, Vec<_>) = databases
             .into_iter()
-            .partition(|object| !is_system_schema_name(&object.path.name));
+            .partition(|object| !config.kind.is_system_database_name(&object.path.name));
         for (searched, database) in user_databases
             .into_iter()
             .chain(system_databases)
@@ -679,6 +671,7 @@ pub fn add_ai_table_page_tools(
                     | DatabaseKind::MariaDb
                     | DatabaseKind::Dameng
                     | DatabaseKind::SqlServer
+                    | DatabaseKind::ClickHouse
             )
         })
         .map(|c| c.id)
@@ -720,6 +713,7 @@ impl AppController {
                 | DatabaseKind::Kingbase
                 | DatabaseKind::Dameng
                 | DatabaseKind::SqlServer
+                | DatabaseKind::ClickHouse
         ) {
             return Err(editor_error("page_query_unsupported"));
         }

@@ -467,6 +467,36 @@ fn pg_projected_position_value(
     }
 }
 
+/// 统计当前筛选条件下的总行数；只走计数查询，不读取数据行。
+fn pg_count_data_expression(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    expression: &fluxdb_core::FilterExpression,
+) -> fluxdb_core::Result<u64> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(ErrorKind::Unsupported, "仅表和视图支持统计行数"));
+    }
+    let database = path
+        .database
+        .as_deref()
+        .ok_or_else(|| Error::new(ErrorKind::Query, "缺少数据库名称"))?;
+    let table = pg_qualified_table(database, path.schema.as_deref(), &path.name);
+
+    pg_runtime().block_on(async {
+        let session = pg_connect(config, database).await?;
+        let columns = pg_columns(&session.client, database, path.schema.as_deref(), &path.name).await?;
+        let (where_sql, params) = pg_expression_where_params(expression, &columns)?;
+        let count_sql = format!("SELECT count(*) AS c FROM {table}{where_sql}");
+        let row = session
+            .client
+            .query_one(&count_sql, &pg_params_refs(&params))
+            .await
+            .map_err(pg_error)?;
+        let count: i64 = row.get(0);
+        Ok(count.max(0) as u64)
+    })
+}
+
 /// 预览导出：返回行数统计 + 可直接执行的导出 SQL（不落库）。
 fn pg_preview_data_export(
     config: &ConnectionConfig,

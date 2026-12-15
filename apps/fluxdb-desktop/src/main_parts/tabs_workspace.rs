@@ -28,7 +28,7 @@ fn http_tab_saved_names(app: &NavicatMain, state: &AppState) -> BTreeMap<TabId, 
 fn tabs(
     compact: bool,
     state: &AppState,
-    app: &NavicatMain,
+    app: &mut NavicatMain,
     window: &mut Window,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
@@ -37,6 +37,9 @@ fn tabs(
         order_first_level_tab_groups(first_level_tab_groups(state), &app.workspace_tab_order);
     let active_scope = active_first_level_scope(state);
     let http_saved_names = http_tab_saved_names(app, state);
+    // 仅在活动标签变化时滚动一次：新开表/查询窗口需要立刻可见，同时不干扰用户手动横向滚动。
+    let scroll_to_active = app.tab_scroll_active != state.active_tab;
+    app.tab_scroll_active = state.active_tab;
     let show_first_level = !groups.is_empty();
     let show_second_level = show_first_level && first_level_has_second_row(active_scope.as_ref());
     let height = if !show_first_level {
@@ -73,6 +76,8 @@ fn tabs(
                 active_scope.as_ref(),
                 app.hovered_first_level_tab.as_ref(),
                 (compact, first_level_width),
+                &app.first_level_tab_scroll,
+                scroll_to_active,
                 colors,
                 cx,
             ));
@@ -87,6 +92,8 @@ fn tabs(
                 app.hovered_tab,
                 &app.http_pending_folders,
                 &http_saved_names,
+                &app.table_tab_scroll,
+                scroll_to_active,
                 colors,
                 cx,
             ));
@@ -103,12 +110,20 @@ fn tabs(
             .flex_1()
             .flex()
             .min_w(px(0.))
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .track_scroll(&app.table_tab_scroll);
         let tabs = order_tab_refs(
             state.tabs.iter().collect::<Vec<_>>(),
             &app.tab_order,
             &app.pinned_tabs,
         );
+        if scroll_to_active
+            && let Some(index) = tabs
+                .iter()
+                .position(|tab| Some(tab.id) == state.active_tab)
+        {
+            app.table_tab_scroll.scroll_to_item(index);
+        }
         for tab in tabs {
             row = row.child(tab_view_with_context(
                 tab,
@@ -135,14 +150,12 @@ fn tabs(
                     matches!(active_scope, Some(FirstLevelScope::Http)),
                     cx,
                 )))
-                .when(show_switcher, |this| {
-                    this.child(tab_switcher_button(
-                        TabSwitcherKind::Tables,
-                        false,
-                        colors,
-                        cx,
-                    ))
-                }),
+                .child(tab_row_trailing_actions(
+                    database_scope(state, active_scope.as_ref()),
+                    show_switcher,
+                    colors,
+                    cx,
+                )),
         );
     }
 
@@ -938,6 +951,8 @@ fn first_level_tab_row(
     hovered_scope: Option<&FirstLevelScope>,
     // (compact, 可用宽度)：两者只用于这一行的布局与溢出判断，打包传入避免参数膨胀。
     layout: (bool, f32),
+    scroll: &ScrollHandle,
+    scroll_to_active: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -965,7 +980,15 @@ fn first_level_tab_row(
         .gap_1()
         .flex()
         .items_end()
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .track_scroll(scroll);
+
+    if scroll_to_active
+        && let Some(scope) = active_scope
+        && let Some(index) = groups.iter().position(|group| group.scope() == *scope)
+    {
+        scroll.scroll_to_item(index);
+    }
 
     for group in groups {
         let group_scope = group.scope();
@@ -1007,12 +1030,20 @@ fn first_level_tab_row(
             )
         })
         .when(show_switcher, |this| {
-            this.child(tab_switcher_button(
-                TabSwitcherKind::Databases,
-                active_scope.is_some(),
-                colors,
-                cx,
-            ))
+            this.child(
+                div()
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pr(px(6.))
+                    .child(tab_switcher_button(
+                        "first-level-tab-switcher",
+                        TabSwitcherKind::Databases,
+                        colors,
+                        cx,
+                    )),
+            )
         })
 }
 
@@ -1026,6 +1057,8 @@ fn table_tab_row(
     hovered_tab: Option<TabId>,
     draft_tabs: &BTreeMap<TabId, Option<String>>,
     http_saved_names: &BTreeMap<TabId, String>,
+    scroll: &ScrollHandle,
+    scroll_to_active: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -1046,15 +1079,25 @@ fn table_tab_row(
         .items_center()
         .gap_1()
         .px_1()
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .track_scroll(scroll);
 
     let scoped_tabs = state
         .tabs
         .iter()
         .filter(|tab| tab_matches_workspace_scope(tab, active_scope))
         .collect::<Vec<_>>();
+    let ordered_tabs = order_tab_refs(scoped_tabs, tab_order, pinned_tabs);
 
-    for tab in order_tab_refs(scoped_tabs, tab_order, pinned_tabs) {
+    if scroll_to_active
+        && let Some(index) = ordered_tabs
+            .iter()
+            .position(|tab| Some(tab.id) == state.active_tab)
+    {
+        scroll.scroll_to_item(index);
+    }
+
+    for tab in ordered_tabs {
         tab_strip = tab_strip.child(tab_view_with_context(
             tab,
             http_saved_names.get(&tab.id).map(String::as_str),
@@ -1089,14 +1132,12 @@ fn table_tab_row(
                     matches!(active_scope, Some(FirstLevelScope::Http)),
                     cx,
                 )))
-                .when(show_switcher, |this| {
-                    this.child(tab_switcher_button(
-                        TabSwitcherKind::Tables,
-                        false,
-                        colors,
-                        cx,
-                    ))
-                }),
+                .child(tab_row_trailing_actions(
+                    database_scope(state, active_scope),
+                    show_switcher,
+                    colors,
+                    cx,
+                )),
         )
 }
 
@@ -1125,36 +1166,83 @@ fn query_tab_blank_area(
         )
 }
 
-fn tab_switcher_button(
-    kind: TabSwitcherKind,
-    active: bool,
+/// 标签栏右侧的操作区：`+` 固定在最右，切换器只在溢出时出现。
+fn tab_row_trailing_actions(
+    scope: Option<WorkspaceScope>,
+    show_switcher: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     div()
-        .w(px(38.))
         .h_full()
         .flex_none()
-        .border_l_1()
-        .border_color(colors.border)
-        .bg(if active {
-            colors.panel_alt
-        } else {
-            rgba_with_alpha(colors.panel_bg, 0.)
+        .flex()
+        .items_center()
+        .gap_1()
+        .pr(px(6.))
+        .when(show_switcher, |this| {
+            this.child(tab_switcher_button(
+                "table-tab-switcher",
+                TabSwitcherKind::Tables,
+                colors,
+                cx,
+            ))
         })
+        .child(tab_row_icon_button(
+            "new-query-button",
+            AppIcon::Plus,
+            tr("app.home.new_query"),
+            colors,
+            move |this, _, cx| this.open_new_query(scope.clone(), cx),
+            cx,
+        ))
+}
+
+fn tab_switcher_button(
+    id: &'static str,
+    kind: TabSwitcherKind,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> impl IntoElement {
+    tab_row_icon_button(
+        id,
+        AppIcon::ChevronDown,
+        tr("app.shortcuts.tab_switcher"),
+        colors,
+        move |this, window, cx| this.toggle_tab_switcher(kind, window, cx),
+        cx,
+    )
+}
+
+/// 标签栏内的紧凑图标按钮：与页签同为圆角，不再用整列边框切割。
+fn tab_row_icon_button(
+    id: &'static str,
+    icon: AppIcon,
+    tooltip: SharedString,
+    colors: UiColors,
+    on_click: impl Fn(&mut NavicatMain, &mut Window, &mut Context<NavicatMain>) + 'static,
+    cx: &mut Context<NavicatMain>,
+) -> impl IntoElement {
+    div()
+        .size(px(26.))
+        .flex_none()
+        .rounded(colors.radius)
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
         .hover(move |style| style.bg(colors.hover))
+        .id(id)
+        .debug_selector(move || id.into())
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
-                this.toggle_tab_switcher(kind, window, cx);
+                on_click(this, window, cx);
                 cx.stop_propagation();
             }),
         )
-        .child(app_icon_box(AppIcon::ChevronDown, 22., 18., colors.muted))
+        .child(app_icon(icon, 15., colors.muted))
 }
 
 fn tab_switcher_popup(

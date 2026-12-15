@@ -206,6 +206,13 @@ fn create_table_dameng_column_type(column: &CreateTableColumn) -> String {
         String::new()
     } else if dameng_supports_scale(&base) && !scale.is_empty() {
         format!("({length},{scale})")
+    } else if dameng_supports_char_unit(&base) {
+        let unit = column.length_unit.trim().to_ascii_uppercase();
+        if matches!(unit.as_str(), "CHAR" | "BYTE") {
+            format!("({length} {unit})")
+        } else {
+            format!("({length})")
+        }
     } else {
         format!("({length})")
     };
@@ -478,6 +485,7 @@ fn dameng_column_change_statements(
 
     let definition_changed = previous.data_type != current.data_type
         || previous.length != current.length
+        || previous.length_unit != current.length_unit
         || previous.scale != current.scale
         || previous.nullable != current.nullable
         || previous.primary_key != current.primary_key
@@ -564,6 +572,13 @@ fn dameng_supports_length(data_type: &str) -> bool {
 
 fn dameng_supports_scale(data_type: &str) -> bool {
     matches!(data_type, "number" | "numeric" | "decimal")
+}
+
+fn dameng_supports_char_unit(data_type: &str) -> bool {
+    matches!(
+        data_type,
+        "char" | "varchar" | "varchar2" | "nchar" | "nvarchar" | "nvarchar2"
+    )
 }
 
 fn quote_dameng_string(value: &str) -> String {
@@ -671,6 +686,59 @@ mod dameng_create_table_tests {
         assert!(sql.contains("\"NAME\" varchar(50)"));
         assert!(sql.contains("PRIMARY KEY (\"ID\")"));
         assert!(sql.contains("COMMENT ON COLUMN \"APPS\".\"ORDERS\".\"NAME\" IS '订单名';"));
+    }
+
+    #[test]
+    fn dameng_char_length_unit_is_emitted_in_ddl() {
+        let mut create = dameng_state();
+        create.columns[1].length = "50".into();
+        create.columns[1].length_unit = "CHAR".into();
+        let sql = create_table_dameng_sql_preview(&create).expect("DM create SQL");
+        assert!(sql.contains("\"NAME\" varchar(50 CHAR)"));
+    }
+
+    #[test]
+    fn dameng_design_parses_and_preserves_char_unit() {
+        let object = ObjectPath {
+            connection_id: ConnectionId(1),
+            database: Some("DAMENG".into()),
+            schema: Some("APPS".into()),
+            name: "ORDERS".into(),
+            kind: ObjectKind::Table,
+        };
+        let columns = vec![CompletionColumn {
+            database: object.database.clone(),
+            schema: object.schema.clone(),
+            table: object.name.clone(),
+            name: "NAME".into(),
+            type_name: Some("VARCHAR(50 CHAR)".into()),
+            nullable: false,
+            primary_key: false,
+            comment: None,
+            stable: None,
+        }];
+        let ddl = "CREATE TABLE \"APPS\".\"ORDERS\" (\"NAME\" VARCHAR(50 CHAR) NOT NULL);";
+        let mut create = CreateTableState::design(
+            object,
+            DatabaseKind::Dameng,
+            columns,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some(ddl.into()),
+        );
+
+        assert_eq!(create.columns[0].data_type, "varchar");
+        assert_eq!(create.columns[0].length, "50");
+        assert_eq!(create.columns[0].length_unit, "CHAR");
+        assert_eq!(
+            create.sql_preview().expect_err("no-op design SQL"),
+            "没有需要保存的变更"
+        );
+
+        create.columns[0].nullable = true;
+        let sql = create.sql_preview().expect("modify SQL");
+        assert!(sql.contains("\"NAME\" varchar(50 CHAR)"));
     }
 
     #[test]

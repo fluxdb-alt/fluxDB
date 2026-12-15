@@ -627,6 +627,29 @@ fn history_statement_is_sensitive(sql: &str) -> bool {
     }
 }
 
+/// ClickHouse 的行更新/删除是 `ALTER TABLE` mutation，不能沿用 MySQL 的
+/// `UPDATE ... SET` / `DELETE FROM`；历史记录和回滚 SQL 都必须按目标方言生成。
+fn data_change_update_sql(
+    kind: DatabaseKind,
+    table: &str,
+    assignments: &str,
+    where_clause: &str,
+) -> String {
+    if kind == DatabaseKind::ClickHouse {
+        format!("ALTER TABLE {table} UPDATE {assignments} WHERE {where_clause};")
+    } else {
+        format!("UPDATE {table} SET {assignments} WHERE {where_clause};")
+    }
+}
+
+fn data_change_delete_sql(kind: DatabaseKind, table: &str, where_clause: &str) -> String {
+    if kind == DatabaseKind::ClickHouse {
+        format!("ALTER TABLE {table} DELETE WHERE {where_clause};")
+    } else {
+        format!("DELETE FROM {table} WHERE {where_clause};")
+    }
+}
+
 fn data_change_history_entries(
     object: &ObjectPath,
     before_page: &DataPage,
@@ -672,7 +695,7 @@ fn data_change_history_entries(
             .collect::<Vec<_>>()
             .join(", ");
         let where_clause = sql_history_row_identity_for(update.identity.values.iter(), kind);
-        let sql = format!("UPDATE {table_name} SET {assignments} WHERE {where_clause};");
+        let sql = data_change_update_sql(kind, &table_name, &assignments, &where_clause);
         let rollback_snapshot =
             data_change_update_rollback_snapshot(object, before_page, update, kind);
         entries.push(data_change_history_entry(
@@ -724,9 +747,10 @@ fn data_change_history_entries(
     }
 
     for identity in &changes.deletes {
-        let sql = format!(
-            "DELETE FROM {table_name} WHERE {};",
-            sql_history_row_identity_for(identity.values.iter(), kind)
+        let sql = data_change_delete_sql(
+            kind,
+            &table_name,
+            &sql_history_row_identity_for(identity.values.iter(), kind),
         );
         let rollback_snapshot =
             data_change_delete_rollback_snapshot(object, before_page, identity, kind);
@@ -925,10 +949,10 @@ fn insert_rollback_sql(snapshot: &QueryInsertRollbackSnapshot) -> Option<String>
         .identities
         .iter()
         .map(|identity| {
-            Some(format!(
-                "DELETE FROM {} WHERE {};",
-                snapshot.table,
-                sql_history_row_identity_for_rollback_in(identity, kind)?
+            Some(data_change_delete_sql(
+                kind,
+                &snapshot.table,
+                &sql_history_row_identity_for_rollback_in(identity, kind)?,
             ))
         })
         .collect::<Option<Vec<_>>>()
@@ -969,11 +993,11 @@ fn update_rollback_sql(snapshot: &QueryUpdateRollbackSnapshot) -> Option<String>
         } else {
             return None;
         };
-        statements.push(format!(
-            "UPDATE {} SET {} WHERE {};",
-            snapshot.table,
-            assignments.join(", "),
-            where_clause
+        statements.push(data_change_update_sql(
+            kind,
+            &snapshot.table,
+            &assignments.join(", "),
+            &where_clause,
         ));
     }
     (!statements.is_empty()).then(|| statements.join("
@@ -1370,5 +1394,31 @@ fn settle_closed_query_history(history: &mut [QueryHistoryEntry], connection_id:
             && entry.transaction_state == QueryHistoryTransactionState::Uncommitted {
             entry.transaction_state = QueryHistoryTransactionState::RolledBack;
         }
+    }
+}
+
+#[cfg(test)]
+mod clickhouse_mutation_sql_tests {
+    use super::{data_change_delete_sql, data_change_update_sql};
+    use fluxdb_core::DatabaseKind;
+
+    #[test]
+    fn clickhouse_history_uses_alter_table_mutations() {
+        assert_eq!(
+            data_change_update_sql(DatabaseKind::ClickHouse, "`db`.`t`", "`a` = 1", "`id` = 2"),
+            "ALTER TABLE `db`.`t` UPDATE `a` = 1 WHERE `id` = 2;"
+        );
+        assert_eq!(
+            data_change_delete_sql(DatabaseKind::ClickHouse, "`db`.`t`", "`id` = 2"),
+            "ALTER TABLE `db`.`t` DELETE WHERE `id` = 2;"
+        );
+        assert_eq!(
+            data_change_update_sql(DatabaseKind::MySql, "`db`.`t`", "`a` = 1", "`id` = 2"),
+            "UPDATE `db`.`t` SET `a` = 1 WHERE `id` = 2;"
+        );
+        assert_eq!(
+            data_change_delete_sql(DatabaseKind::MySql, "`db`.`t`", "`id` = 2"),
+            "DELETE FROM `db`.`t` WHERE `id` = 2;"
+        );
     }
 }

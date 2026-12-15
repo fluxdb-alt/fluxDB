@@ -96,6 +96,8 @@ pub enum TableImportFormat {
     Csv,
     Json,
     Xml,
+    /// Excel 工作簿；只读取第一个工作表。
+    Excel,
 }
 
 impl TableImportFormat {
@@ -110,6 +112,7 @@ impl TableImportFormat {
             Some("csv") => Some(Self::Csv),
             Some("json") => Some(Self::Json),
             Some("xml") => Some(Self::Xml),
+            Some("xlsx" | "xlsm" | "xls") => Some(Self::Excel),
             _ => None,
         }
     }
@@ -120,7 +123,13 @@ impl TableImportFormat {
             Self::Csv => "CSV",
             Self::Json => "JSON",
             Self::Xml => "XML",
+            Self::Excel => "Excel",
         }
+    }
+
+    /// 是否为二进制工作簿；编码/分隔符等文本选项对它无效。
+    pub fn is_excel(self) -> bool {
+        self == Self::Excel
     }
 }
 

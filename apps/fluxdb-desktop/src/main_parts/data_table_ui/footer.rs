@@ -1,29 +1,54 @@
 fn data_editor_footer(
     tab_id: TabId,
     page: &DataPage,
+    from_end: bool,
     sql: String,
     selection: SqlTextSelection,
     page_input: Entity<InputState>,
+    total_rows: Option<u64>,
+    counting_total: bool,
     change_count: Option<usize>,
     change_sql_preview_open: bool,
     selected_source_row: Option<usize>,
+    editable: bool,
     submitting: bool,
+    auto_commit: bool,
     colors: UiColors,
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let page_size = data_page_limit(page.limit);
-    let page_no = data_page_number(page.offset, page_size);
-    let can_previous = page.offset > 0;
     // 预算截断的短页也是「还有内容」：但它停在未展示行上，必须从真实消费位置继续。
-    let can_next = (page.has_more || page.incomplete.is_some()) && page_no < DATA_EDITOR_MAX_PAGE;
-    let can_last = can_next;
-    let previous_offset = page.offset.saturating_sub(page_size);
-    let next_offset = page.next_offset();
-    let last_offset = data_page_offset_for_supported_page(DATA_EDITOR_MAX_PAGE, page_size);
+    let has_more_after = page.has_more || page.incomplete.is_some();
+    // 从末尾倒推时，`page.offset` 是「距末尾的行数」，方向与从起始端分页相反。
+    let page_no = (!from_end).then(|| data_page_number(page.offset, page_size));
+    let can_first = from_end || page.offset > 0;
+    let (can_previous, previous_offset) = if from_end {
+        (has_more_after, page.next_offset())
+    } else {
+        (page.offset > 0, page.offset.saturating_sub(page_size))
+    };
+    let (can_next, next_offset) = if from_end {
+        (page.offset > 0, page.offset.saturating_sub(page_size))
+    } else {
+        (has_more_after, page.next_offset())
+    };
+    // 有精确总数时直接用正向偏移定位末页，保证页边界与页码一致；
+    // 没有总数才退回「从末尾倒推」。
+    let last_page_offset = total_rows.map(|total| data_last_page_offset(total, page_size));
+    // 无主键时没有稳定全序，倒推出来的「末页」只是任意一页；宁可不给入口。
+    let has_stable_order = page.columns.iter().any(|column| column.primary_key);
+    let can_last = has_stable_order
+        && if from_end {
+            // 倒推状态拿到总数后仍允许再点一次，切回正向末页。
+            total_rows.is_some() || page.offset > 0
+        } else {
+            has_more_after
+        };
     let has_changes = change_count.is_some_and(|count| count > 0);
     // 提交在后台进行时禁用写操作：避免用户在同一批数据上继续改动或重复提交。
-    let can_edit = !submitting;
+    // 连接不支持表格编辑（如 ClickHouse）时整体禁用。
+    let can_edit = editable && !submitting;
 
     div()
         .relative()
@@ -123,7 +148,7 @@ fn data_editor_footer(
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
-                                this.request_data_editor_refresh(tab_id, cx);
+                                this.request_data_editor_manual_refresh(tab_id, cx);
                                 cx.stop_propagation();
                             }),
                         ),
@@ -133,6 +158,13 @@ fn data_editor_footer(
                     tr("app.data.action.stop"),
                     false,
                     colors,
+                ))
+                .child(data_editor_auto_commit_switch(
+                    tab_id,
+                    auto_commit,
+                    can_edit,
+                    colors,
+                    cx,
                 )),
         )
         .child(if let Some(count) = change_count {
@@ -153,13 +185,20 @@ fn data_editor_footer(
                 .items_center()
                 .gap_1()
                 .flex_none()
+                .child(data_editor_total_rows_button(
+                    tab_id,
+                    total_rows,
+                    counting_total,
+                    colors,
+                    cx,
+                ))
                 .child(
-                    data_editor_page_button("⏮", can_previous, colors).on_mouse_down(
+                    data_editor_page_button("⏮", can_first, colors).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
-                            if can_previous {
-                                this.sync_data_page_input_value(0, page_size, window, cx);
-                                this.request_data_editor_pagination(tab_id, 0, page_size, cx);
+                            if can_first {
+                                this.sync_data_page_input_value(0, page_size, false, window, cx);
+                                this.request_data_editor_pagination(tab_id, 0, page_size, false, cx);
                             }
                             cx.stop_propagation();
                         }),
@@ -173,6 +212,7 @@ fn data_editor_footer(
                                 this.sync_data_page_input_value(
                                     previous_offset,
                                     page_size,
+                                    from_end,
                                     window,
                                     cx,
                                 );
@@ -180,6 +220,7 @@ fn data_editor_footer(
                                     tab_id,
                                     previous_offset,
                                     page_size,
+                                    from_end,
                                     cx,
                                 );
                             }
@@ -195,11 +236,18 @@ fn data_editor_footer(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             if can_next {
-                                this.sync_data_page_input_value(next_offset, page_size, window, cx);
+                                this.sync_data_page_input_value(
+                                    next_offset,
+                                    page_size,
+                                    from_end,
+                                    window,
+                                    cx,
+                                );
                                 this.request_data_editor_pagination(
                                     tab_id,
                                     next_offset,
                                     page_size,
+                                    from_end,
                                     cx,
                                 );
                             }
@@ -212,13 +260,24 @@ fn data_editor_footer(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             if can_last {
-                                this.sync_data_page_input_value(last_offset, page_size, window, cx);
-                                this.request_data_editor_pagination(
-                                    tab_id,
-                                    last_offset,
-                                    page_size,
-                                    cx,
-                                );
+                                match last_page_offset {
+                                    Some(offset) => {
+                                        this.sync_data_page_input_value(
+                                            offset, page_size, false, window, cx,
+                                        );
+                                        this.request_data_editor_pagination(
+                                            tab_id, offset, page_size, false, cx,
+                                        );
+                                    }
+                                    None => {
+                                        this.sync_data_page_input_value(
+                                            0, page_size, true, window, cx,
+                                        );
+                                        this.request_data_editor_pagination(
+                                            tab_id, 0, page_size, true, cx,
+                                        );
+                                    }
+                                }
                             }
                             cx.stop_propagation();
                         }),
@@ -226,12 +285,6 @@ fn data_editor_footer(
                 ),
         )
 }
-
-/// 本页被资源上限截断时在页脚说明原因。
-///
-/// 预算截断不是普通「还有下一页」：用户必须知道这一页少了行、以及为什么少了，
-/// 否则会以为数据本身就只有这么多。
-const DATA_EDITOR_MAX_PAGE: u64 = 100;
 
 fn data_page_limit(limit: u64) -> u64 {
     limit.max(1)
@@ -241,32 +294,38 @@ fn data_page_number(offset: u64, limit: u64) -> u64 {
     offset / data_page_limit(limit) + 1
 }
 
+/// 精确总数已知时，末页从正向页边界开始，避免反向切页导致首页只剩余数行。
+fn data_last_page_offset(total_rows: u64, limit: u64) -> u64 {
+    total_rows.saturating_sub(1) / data_page_limit(limit) * data_page_limit(limit)
+}
+
 fn data_page_offset_for_page(page_no: u64, limit: u64) -> u64 {
     page_no
         .saturating_sub(1)
         .saturating_mul(data_page_limit(limit))
 }
 
-fn data_page_supported_number(page_no: u64) -> u64 {
-    page_no.clamp(1, DATA_EDITOR_MAX_PAGE)
-}
-
-fn data_page_offset_for_supported_page(page_no: u64, limit: u64) -> u64 {
-    data_page_offset_for_page(data_page_supported_number(page_no), limit)
-}
-
+/// 页码输入框。`page_no` 为 `None` 表示正在从末尾倒推且总页数未知：
+/// 输入框留空并显示「末页」占位，用户输入页码即回到从起始端分页。
 fn data_editor_page_input(
-    page_no: u64,
+    page_no: Option<u64>,
     input: Entity<InputState>,
     colors: UiColors,
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let expected = page_no.to_string();
+    let expected = page_no.map(|page_no| page_no.to_string()).unwrap_or_default();
+    let placeholder: SharedString = if page_no.is_some() {
+        SharedString::default()
+    } else {
+        tr("app.pagination.last_short")
+    };
     let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
     if !input_focused && input.read(cx).value().to_string() != expected {
+        // 值和占位一起切换：只在显示内容变化时更新，避免每帧 notify 造成重绘循环。
         input.update(cx, |input, cx| {
             input.set_value(expected.clone(), window, cx);
+            input.set_placeholder(placeholder.clone(), window, cx);
         });
     }
 
@@ -859,6 +918,85 @@ fn data_editor_footer_icon_button(
         .child(app_icon(icon, 15., icon_color))
 }
 
+/// 「编辑即提交」开关：默认关闭，每个数据标签独立，关闭标签即复位。
+fn data_editor_auto_commit_switch(
+    tab_id: TabId,
+    checked: bool,
+    interactive: bool,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let view = cx.entity();
+    div()
+        .flex_none()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .gap_1()
+        .opacity(if interactive { 1.0 } else { 0.48 })
+        .child(
+            Switch::new(SharedString::from(format!(
+                "data-auto-commit:{}",
+                tab_id.0
+            )))
+            .checked(checked)
+            .disabled(!interactive)
+            .tooltip(tr("app.data.action.auto_commit_tooltip"))
+            .on_click(move |checked, _, cx| {
+                let checked = *checked;
+                view.update(cx, |this, cx| {
+                    this.set_data_auto_commit(tab_id, checked, cx);
+                });
+            }),
+        )
+        .child(
+            div()
+                .whitespace_nowrap()
+                .text_size(ui_text_size(11.))
+                .text_color(if checked { colors.text } else { colors.muted })
+                .child(tr("app.data.action.auto_commit")),
+        )
+}
+
+/// 「计算总数」按钮：未统计时显示操作文案，统计后原地显示当前筛选条件下的总行数。
+fn data_editor_total_rows_button(
+    tab_id: TabId,
+    total_rows: Option<u64>,
+    counting: bool,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Stateful<Div> {
+    let label: SharedString = if counting {
+        tr("app.data.total.counting")
+    } else if let Some(count) = total_rows {
+        tr("app.data.total.rows")
+            .replace("%{count}", &count.to_string())
+            .into()
+    } else {
+        tr("app.data.total.calculate")
+    };
+    let tooltip: SharedString = if total_rows.is_some() {
+        tr("app.data.total.recalculate")
+    } else {
+        tr("app.data.total.tooltip")
+    };
+    data_search_button(label, !counting, false, colors)
+        .id(gpui::ElementId::Name(SharedString::from(format!(
+            "data-total-rows:{}",
+            tab_id.0
+        ))))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                if !counting {
+                    this.request_data_total_rows(tab_id, cx);
+                }
+                cx.stop_propagation();
+            }),
+        )
+}
+
 fn data_editor_page_button(label: &'static str, enabled: bool, colors: UiColors) -> Div {
     div()
         .size(px(22.))
@@ -963,5 +1101,14 @@ mod data_page_advance_tests {
     fn last_page_disables_next() {
         let page = page(200, 100, 13, false, false);
         assert!(!(page.has_more || page.incomplete.is_some()));
+    }
+
+    /// 110 行、每页 100：末页必须从 100 开始（10 行），不能从末尾倒切 100 行。
+    #[test]
+    fn last_page_offset_aligns_to_forward_page_boundary() {
+        assert_eq!(super::data_last_page_offset(110, 100), 100);
+        assert_eq!(super::data_last_page_offset(200, 100), 100);
+        assert_eq!(super::data_last_page_offset(100, 100), 0);
+        assert_eq!(super::data_last_page_offset(0, 100), 0);
     }
 }

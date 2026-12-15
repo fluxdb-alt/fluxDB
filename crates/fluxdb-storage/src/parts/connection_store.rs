@@ -86,6 +86,7 @@ pub(crate) fn kind_to_str(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Dameng => "dameng",
         DatabaseKind::SqlServer => "sqlserver",
         DatabaseKind::Oracle => "oracle",
+        DatabaseKind::ClickHouse => "clickhouse",
     }
 }
 
@@ -103,6 +104,7 @@ pub(crate) fn kind_from_str(value: &str) -> Option<DatabaseKind> {
         "dameng" => Some(DatabaseKind::Dameng),
         "sqlserver" => Some(DatabaseKind::SqlServer),
         "oracle" => Some(DatabaseKind::Oracle),
+        "clickhouse" => Some(DatabaseKind::ClickHouse),
         _ => None,
     }
 }
@@ -120,6 +122,8 @@ mod kind_storage_tests {
             Some(DatabaseKind::MariaDb),
             "旧版本落盘的 mariadb 连接必须能还原"
         );
+        assert_eq!(kind_to_str(DatabaseKind::ClickHouse), "clickhouse");
+        assert_eq!(kind_from_str("clickhouse"), Some(DatabaseKind::ClickHouse));
     }
 }
 

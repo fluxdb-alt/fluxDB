@@ -69,6 +69,11 @@ fn create_table_apply_design_ddl(create: &mut CreateTableState, ddl: &str) {
         create_table_apply_mysql_table_options(create, ddl);
         create_table_apply_mysql_partition(create, ddl);
     }
+    if create.database_kind == DatabaseKind::ClickHouse {
+        // ClickHouse 的 CHECK 不带括号，交给专用解析；通用解析会截断表达式。
+        create_table_apply_clickhouse_design_ddl(create, Some(ddl));
+        return;
+    }
     create.checks = create_table_checks_from_ddl(ddl);
 }
 
@@ -201,9 +206,14 @@ fn create_table_parenthesized(text: &str) -> Option<String> {
 fn create_table_matching_paren(text: &str, start: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut quote = None;
+    let mut escaped = false;
     for (index, ch) in text.char_indices().skip_while(|(index, _)| *index < start) {
         if let Some(end_quote) = quote {
-            if ch == end_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == end_quote {
                 quote = None;
             }
             continue;
@@ -228,9 +238,14 @@ fn create_table_split_top_level(text: &str) -> Vec<String> {
     let mut start = 0usize;
     let mut depth = 0usize;
     let mut quote = None;
+    let mut escaped = false;
     for (index, ch) in text.char_indices() {
         if let Some(end_quote) = quote {
-            if ch == end_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == end_quote {
                 quote = None;
             }
             continue;
@@ -287,8 +302,56 @@ fn create_table_design_type_parts(
         }
         DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => create_table_mysql_design_type_parts(raw_type),
         DatabaseKind::Sqlite => create_table_sqlite_design_type_parts(raw_type),
+        // ClickHouse 类型本身可带参数与包装（Decimal(10,2)、Array(Nullable(String))），
+        // 参数没有统一的长度/精度语义，整体保留由类型文本框编辑。
+        DatabaseKind::ClickHouse => (raw_type.trim().to_string(), String::new(), String::new()),
         _ => create_table_split_column_type(raw_type),
     }
+}
+
+/// 达梦字符类型允许 `VARCHAR(10 CHAR)` / `VARCHAR(10 BYTE)`。
+///
+/// 单位只在字符族类型上有效；无法识别的组合整体保留，避免保存时丢定义。
+fn create_table_dameng_design_type_parts(raw_type: &str) -> (String, String, String, String) {
+    let raw_type = raw_type.trim();
+    let Some((base, rest)) = raw_type.split_once('(') else {
+        return (
+            raw_type.to_ascii_lowercase(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+    };
+    let Some((args, _)) = rest.split_once(')') else {
+        return (
+            raw_type.to_ascii_lowercase(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+    };
+    let base = base.trim().to_ascii_lowercase();
+    let mut parts = args.split(',').map(str::trim);
+    let first = parts.next().unwrap_or_default();
+    let scale = parts.next().unwrap_or_default().to_string();
+    let mut words = first.split_whitespace();
+    let length = words.next().unwrap_or_default().to_string();
+    let unit = words.next().unwrap_or_default().to_ascii_uppercase();
+    let numeric = |value: &str| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit());
+    let unit_valid = matches!(unit.as_str(), "" | "CHAR" | "BYTE");
+    if !numeric(&length)
+        || (!scale.is_empty() && !numeric(&scale))
+        || !unit_valid
+        || (!unit.is_empty() && !dameng_supports_char_unit(&base))
+    {
+        return (
+            raw_type.to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+    }
+    (base, length, scale, unit)
 }
 
 fn create_table_sqlite_design_type_parts(raw_type: &str) -> (String, String, String) {
@@ -437,6 +500,7 @@ impl CreateTableColumn {
             length: provider.default_length(&data_type).unwrap_or("").to_string(),
             data_type,
             enum_values: Vec::new(),
+            length_unit: String::new(),
             scale: String::new(),
             nullable: true,
             primary_key: false,
@@ -464,8 +528,17 @@ impl CreateTableColumn {
             .as_deref()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| provider.default_column_type());
-        let (mut data_type, mut length, mut scale) =
-            create_table_design_type_parts(database_kind, provider, raw_type);
+        let (mut data_type, mut length, mut scale, length_unit) =
+            if database_kind == DatabaseKind::Dameng {
+                let (base, length, scale, unit) = create_table_dameng_design_type_parts(
+                    &provider.normalize_metadata_type(raw_type),
+                );
+                (base, length, scale, unit)
+            } else {
+                let (base, length, scale) =
+                    create_table_design_type_parts(database_kind, provider, raw_type);
+                (base, length, scale, String::new())
+            };
         let enum_values = if matches!(database_kind, DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb) {
             create_table_mysql_type_values(raw_type)
         } else {
@@ -483,6 +556,7 @@ impl CreateTableColumn {
             data_type,
             enum_values: enum_values.map(|(_, values)| values).unwrap_or_default(),
             length,
+            length_unit,
             scale,
             nullable: column.nullable,
             primary_key: column.primary_key,
@@ -544,6 +618,9 @@ impl CreateTableColumn {
 
         if !capabilities.scale {
             self.scale.clear();
+        }
+        if !capabilities.length_unit {
+            self.length_unit.clear();
         }
         if !capabilities.key_length {
             self.key_length.clear();

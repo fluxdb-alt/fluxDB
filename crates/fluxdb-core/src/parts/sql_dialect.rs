@@ -52,6 +52,11 @@ pub struct PostgresDialect;
 #[derive(Clone, Copy, Debug)]
 pub struct MySqlDialect;
 
+/// ClickHouse 方言：标识符反引号（双引号在 ClickHouse 是字符串字面量）；
+/// 对象名 `` `db`.`table` ``，分页 `LIMIT/OFFSET`。
+#[derive(Clone, Copy, Debug)]
+pub struct ClickHouseDialect;
+
 /// SQLite 方言：标识符双引号；对象名 `"db"."table"`（SQLite 无 schema 概念）。
 #[derive(Clone, Copy, Debug)]
 pub struct SqliteDialect;
@@ -106,6 +111,25 @@ impl SqlDialect for MySqlDialect {
         }
         if let Some(schema) = path.schema.as_deref().filter(|s| !s.is_empty()) {
             parts.push(self.quote_identifier(schema));
+        }
+        parts.push(self.quote_identifier(&path.name));
+        parts.join(".")
+    }
+
+    fn render_limit_offset(&self, limit: u64, offset: u64) -> String {
+        render_limit_offset(limit, offset)
+    }
+}
+
+impl SqlDialect for ClickHouseDialect {
+    fn quote_identifier(&self, value: &str) -> String {
+        quote_mysql_identifier(value)
+    }
+
+    fn qualified_object_name(&self, path: &ObjectPath) -> String {
+        let mut parts = Vec::with_capacity(2);
+        if let Some(database) = path.database.as_deref().filter(|database| !database.is_empty()) {
+            parts.push(self.quote_identifier(database));
         }
         parts.push(self.quote_identifier(&path.name));
         parts.join(".")
@@ -238,6 +262,7 @@ pub fn sql_dialect(kind: DatabaseKind) -> &'static dyn SqlDialect {
         DatabaseKind::SqlServer => &SqlServerDialect,
         DatabaseKind::Oracle => &OracleDialect,
         DatabaseKind::Sqlite => &SqliteDialect,
+        DatabaseKind::ClickHouse => &ClickHouseDialect,
         DatabaseKind::MySql
         | DatabaseKind::TiDb
         | DatabaseKind::MariaDb

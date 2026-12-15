@@ -104,10 +104,11 @@ impl TableDelegate for RedisStreamTableDelegate {
         &mut self,
         row_ix: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
         div()
             .id(("redis-stream-table-row", row_ix))
+            .when(row_ix % 2 == 1, |this| this.bg(table_row_stripe_bg(cx)))
             .border_b_1()
             .border_color(self.colors.border_soft)
     }

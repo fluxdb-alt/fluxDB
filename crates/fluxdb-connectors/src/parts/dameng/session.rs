@@ -39,14 +39,7 @@ fn dm_connect(config: &ConnectionConfig) -> fluxdb_core::Result<DmSession> {
     } else {
         None
     };
-    let connect_timeout = Duration::from_secs(u64::from(
-        profile.advanced.connect_timeout_secs.max(1),
-    ));
-    let io_timeout = if profile.advanced.query_timeout_secs > 0 {
-        Duration::from_secs(u64::from(profile.advanced.query_timeout_secs))
-    } else {
-        connect_timeout
-    };
+    let io_timeout = dm_io_timeout(profile.advanced.query_timeout_secs);
     let mut client = DmClient::with_config(ClientConfig {
         host,
         port,
@@ -71,6 +64,32 @@ fn dm_connect(config: &ConnectionConfig) -> fluxdb_core::Result<DmSession> {
         client,
         _tunnel: tunnel,
     })
+}
+
+/// 查询超时为 0 表示不限制语句耗时；驱动只支持固定 socket 超时，
+/// 这里给一个长上限兜住死连接。不能沿用 5s 建连超时：
+/// DM 首次访问 `ALL_CONSTRAINTS` 等字典视图可能耗时数十秒，
+/// 会被误判为网络异常（-6852 / os error 35）。
+const DM_DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn dm_io_timeout(query_timeout_secs: u32) -> Duration {
+    if query_timeout_secs > 0 {
+        Duration::from_secs(u64::from(query_timeout_secs))
+    } else {
+        DM_DEFAULT_QUERY_TIMEOUT
+    }
+}
+
+#[cfg(test)]
+mod dameng_io_timeout_tests {
+    use super::{DM_DEFAULT_QUERY_TIMEOUT, dm_io_timeout};
+    use std::time::Duration;
+
+    #[test]
+    fn unset_query_timeout_does_not_fall_back_to_connect_timeout() {
+        assert_eq!(dm_io_timeout(0), DM_DEFAULT_QUERY_TIMEOUT);
+        assert_eq!(dm_io_timeout(45), Duration::from_secs(45));
+    }
 }
 
 fn dm_profile(config: &ConnectionConfig) -> fluxdb_core::Result<&fluxdb_core::DamengConnectionProfile> {

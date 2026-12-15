@@ -264,6 +264,38 @@ impl ConnectionFormSpec for OracleFormSpec {
     }
 }
 
+/// ClickHouse 没有结构化连接档案：主机、端口、库名落在 endpoint，
+/// 账号与 TLS 开关落在扁平 options。
+struct ClickHouseFormSpec;
+
+impl ConnectionFormSpec for ClickHouseFormSpec {
+    fn connection_fields(&self) -> &'static [ConnectionField] {
+        &[
+            ConnectionField::Name,
+            ConnectionField::Host,
+            ConnectionField::Port,
+            ConnectionField::Username,
+            ConnectionField::Password,
+            ConnectionField::Database,
+        ]
+    }
+
+    fn build_into(&self, _form: &NewConnectionForm, _draft: &mut ConnectionDraft) {}
+
+    fn apply_to_form(&self, config: &ConnectionConfig, form: &mut NewConnectionForm) {
+        let option = |key: &str| config.options.get(key).cloned().unwrap_or_default();
+        form.tls_enabled = option("tls") == "true";
+        // 历史连接只有 tls=true，没有 ssl_mode：按开启校验回填更安全。
+        form.tls_verify = !matches!(option("ssl_mode").as_str(), "prefer" | "require");
+        form.tls_ca = option("tls_ca_ref");
+        form.tls_client_cert = option("tls_client_cert_ref");
+        form.tls_client_key = option("tls_client_key_ref");
+        form.apply_ssh_tunnel_profile(&fluxdb_core::SshTunnelProfile::from_options(
+            &config.options,
+        ));
+    }
+}
+
 struct SqliteFormSpec;
 
 impl ConnectionFormSpec for SqliteFormSpec {
@@ -288,6 +320,7 @@ static SQLSERVER_FORM_SPEC: SqlServerFormSpec = SqlServerFormSpec;
 static MONGO_FORM_SPEC: MongoFormSpec = MongoFormSpec;
 static ORACLE_FORM_SPEC: OracleFormSpec = OracleFormSpec;
 static SQLITE_FORM_SPEC: SqliteFormSpec = SqliteFormSpec;
+static CLICKHOUSE_FORM_SPEC: ClickHouseFormSpec = ClickHouseFormSpec;
 
 /// 按数据库类型取表单实现；MySQL 家族共用一份。
 pub(crate) fn connection_form_spec(kind: DatabaseKind) -> &'static dyn ConnectionFormSpec {
@@ -299,6 +332,7 @@ pub(crate) fn connection_form_spec(kind: DatabaseKind) -> &'static dyn Connectio
         DatabaseKind::SqlServer => &SQLSERVER_FORM_SPEC,
         DatabaseKind::MongoDb => &MONGO_FORM_SPEC,
         DatabaseKind::Oracle => &ORACLE_FORM_SPEC,
+        DatabaseKind::ClickHouse => &CLICKHOUSE_FORM_SPEC,
         DatabaseKind::Sqlite => &SQLITE_FORM_SPEC,
     }
 }

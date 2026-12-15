@@ -4,7 +4,14 @@ struct QueryFilesUi {
     task: Option<Task<()>>,
 }
 
+/// SQL 文件来源：工具栏/菜单选择，或系统拖入、双击关联、第二实例转发。
+enum SqlFileOpenSource {
+    Paths(Vec<PathBuf>),
+    Picker(SharedString),
+}
+
 impl NavicatMain {
+    /// 工具栏「打开本地 SQL 文件」：沿用当前查询页签的连接/库/schema。
     fn choose_local_sql_file(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         if self.query_files.loading {
             return;
@@ -20,61 +27,212 @@ impl NavicatMain {
             return;
         };
         // 固定用户点击时的执行作用域；选择文件期间切换页面不得改变新查询的目标。
-        let connection_id = query.connection_id;
-        let database = query.database.clone();
-        let schema = query.schema.clone();
+        let scope = (
+            query.connection_id,
+            query.database.clone(),
+            query.schema.clone(),
+        );
+        self.start_sql_file_open(
+            SqlFileOpenSource::Picker(tr("app.query.picker.open_sql")),
+            scope,
+            true,
+            cx,
+        );
+    }
+
+    /// 系统入口（拖拽 / 文件关联 / 第二实例转发）：连接优先。
+    ///
+    /// 当前页签有工作区作用域时沿用；否则用首个连接及默认库；
+    /// 没有任何连接时明确提示，不静默丢弃。
+    fn open_sql_file_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut seen = BTreeSet::new();
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| fluxdb_app::is_sql_file_path(path))
+            .filter(|path| seen.insert(path.clone()))
+            .collect();
+        if paths.is_empty() {
+            self.show_message(
+                tr("app.query.error.only_sql_files").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
+        let Some(scope) = self.sql_file_open_scope() else {
+            activate_main_window(cx);
+            self.show_message(
+                tr("app.query.error.no_connection_sql_file").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        };
+        // 双击/转发过来时主窗口可能被其他应用遮住，先激活再打开页签。
+        activate_main_window(cx);
+        self.start_sql_file_open(SqlFileOpenSource::Paths(paths), scope, false, cx);
+    }
+
+    fn sql_file_open_scope(&self) -> Option<(ConnectionId, Option<String>, Option<String>)> {
+        if let Some(query) = self
+            .controller
+            .state()
+            .active_tab()
+            .and_then(|tab| match &tab.kind {
+                TabKind::QueryEditor(query) => Some(query),
+                _ => None,
+            })
+        {
+            return Some((
+                query.connection_id,
+                query.database.clone(),
+                query.schema.clone(),
+            ));
+        }
+        if let Some(scope) = self
+            .controller
+            .state()
+            .active_tab()
+            .and_then(tab_workspace_scope)
+        {
+            return Some((scope.connection_id, Some(scope.database), None));
+        }
+        let connection_id = self.first_connection_id()?;
+        let database = self
+            .controller
+            .state()
+            .connections
+            .iter()
+            .find(|connection| connection.config.id == connection_id)
+            .and_then(|connection| connection_default_database(&connection.config));
+        Some((connection_id, database, None))
+    }
+
+    fn start_sql_file_open(
+        &mut self,
+        source: SqlFileOpenSource,
+        scope: (ConnectionId, Option<String>, Option<String>),
+        from_picker: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.query_files.loading {
+            return;
+        }
         self.query_files.loading = true;
         cx.notify();
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr("app.query.picker.open_sql").into()),
-        });
-        self.query_files.task=Some(cx.spawn(async move |view,cx|{
-            let selected=picker.await;
-            let result=match selected {
-                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
-                    Some(path) => Some(cx.background_spawn(async move {
-                        fluxdb_app::read_sql_file(&path).map(|text|(path,text))
-                    }).await),
-                    None=>None,
-                },
-                Ok(Ok(None))=>None,
-                _=>Some(Err(fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal,tr("app.query.error.file_picker").to_string()))),
+        self.query_files.task = Some(cx.spawn(async move |view, cx| {
+            let paths = match source {
+                SqlFileOpenSource::Paths(paths) => paths,
+                SqlFileOpenSource::Picker(title) => pick_sql_file(title.as_ref())
+                    .await
+                    .into_iter()
+                    .collect(),
             };
-            let _=view.update(cx,|this,cx|{
-                this.query_files.loading=false;
-                this.query_files.task=None;
-                match result {
-                    Some(Ok((path,text)))=>{
-                        if let Some(existing)=this.controller.state().tabs.iter().find(|tab|
-                            matches!(&tab.kind,TabKind::QueryEditor(q) if q.origin==Some(QueryOrigin::File{path:path.clone()}))
-                        ).map(|tab|tab.id){
-                            // 已打开文件只激活页签，不覆盖用户后续的未保存修改。
-                            this.dispatch(AppCommand::ActivateTab(existing),cx);
-                        } else {
-                            let event=this.controller.dispatch(AppCommand::OpenQueryEditorInDatabase {
-                                connection_id,database,schema,
-                            });
-                            this.apply_app_event(&event,cx);
-                            if let AppEvent::TabOpened(id)=event{
-                                let key = this.query_pane_key(id);
-                                this.dispatch(AppCommand::UpdateQueryText{tab_id:id,pane_id:key.pane_id,text:text.clone()},cx);
-                                if let Some(editor)=this.query_editors.get(&key){
-                                    editor.update(cx,|editor,cx|editor.sync_text_silent(&text,cx));
-                                }
-                                this.query_save_targets.insert(id,QuerySaveTarget::Local(path.clone()));
-                                this.mark_query_saved(id,local_query_title(&path),QueryOrigin::File{path},cx);
-                                this.show_message(tr("app.query.toast.opened_new_tab").as_ref(),AppMessageKind::Success,cx);
-                            }
-                        }
-                    }
-                    Some(Err(error))=>this.show_message(error.message,AppMessageKind::Error,cx),
-                    None=>{},
-                }
+            let mut results = Vec::with_capacity(paths.len());
+            for path in paths {
+                results.push(
+                    cx.background_spawn(async move {
+                        fluxdb_app::read_sql_file(&path).map(|text| (path, text))
+                    })
+                    .await,
+                );
+            }
+            let _ = view.update(cx, |this, cx| {
+                this.query_files.loading = false;
+                this.query_files.task = None;
+                this.apply_opened_sql_files(results, scope, from_picker, cx);
                 cx.notify();
             });
+        }));
+    }
+
+    /// 在已固定作用域内应用读取结果：已打开的文件只激活页签，不覆盖未保存修改。
+    fn apply_opened_sql_files(
+        &mut self,
+        results: Vec<fluxdb_core::Result<(PathBuf, String)>>,
+        (connection_id, database, schema): (ConnectionId, Option<String>, Option<String>),
+        from_picker: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut opened_any = false;
+        for result in results {
+            let (path, text) = match result {
+                Ok(opened) => opened,
+                Err(error) => {
+                    self.show_message(error.message, AppMessageKind::Error, cx);
+                    continue;
+                }
+            };
+            opened_any = true;
+            if let Some(existing) = self
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| {
+                    matches!(
+                        &tab.kind,
+                        TabKind::QueryEditor(query)
+                            if query.origin == Some(QueryOrigin::File { path: path.clone() })
+                    )
+                })
+                .map(|tab| tab.id)
+            {
+                self.dispatch(AppCommand::ActivateTab(existing), cx);
+                continue;
+            }
+            let event = self
+                .controller
+                .dispatch(AppCommand::OpenQueryEditorInDatabase {
+                    connection_id,
+                    database: database.clone(),
+                    schema: schema.clone(),
+                });
+            self.apply_app_event(&event, cx);
+            let AppEvent::TabOpened(id) = event else {
+                continue;
+            };
+            let key = self.query_pane_key(id);
+            self.dispatch(
+                AppCommand::UpdateQueryText {
+                    tab_id: id,
+                    pane_id: key.pane_id,
+                    text: text.clone(),
+                },
+                cx,
+            );
+            if let Some(editor) = self.query_editors.get(&key) {
+                editor.update(cx, |editor, cx| editor.sync_text_silent(&text, cx));
+            }
+            self.query_save_targets
+                .insert(id, QuerySaveTarget::Local(path.clone()));
+            self.mark_query_saved(id, local_query_title(&path), QueryOrigin::File { path }, cx);
+            self.show_message(
+                tr("app.query.toast.opened_new_tab").as_ref(),
+                AppMessageKind::Success,
+                cx,
+            );
+        }
+        if from_picker && opened_any && !self.sql_association_tip_shown {
+            self.sql_association_tip_shown = true;
+            self.show_message(
+                tr("app.query.toast.sql_association_tip").as_ref(),
+                AppMessageKind::Info,
+                cx,
+            );
+        }
+    }
+
+    /// 接收主实例监听线程转发的打开请求（第二实例 / 冷启动参数）。
+    fn listen_sql_open_requests(
+        &mut self,
+        mut requests: futures::channel::mpsc::UnboundedReceiver<Vec<PathBuf>>,
+        cx: &mut Context<Self>,
+    ) {
+        self._sql_open_task = Some(cx.spawn(async move |view, cx| {
+            while let Some(paths) = requests.next().await {
+                let _ = view.update(cx, |this, cx| this.open_sql_file_paths(paths, cx));
+            }
         }));
     }
 }

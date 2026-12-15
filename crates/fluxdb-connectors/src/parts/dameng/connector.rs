@@ -150,6 +150,18 @@ impl Connector for DamengConnector {
         )
     }
 
+    fn count_data_expression(
+        &self,
+        path: &ObjectPath,
+        expression: &fluxdb_core::FilterExpression,
+    ) -> fluxdb_core::Result<u64> {
+        dm_count_data_expression(
+            self.config("达梦行数统计需要连接配置上下文")?,
+            path,
+            expression,
+        )
+    }
+
     fn apply_changes(&self, changes: &DataChangeSet) -> fluxdb_core::Result<AppliedChangeOutcome> {
         dm_apply_changes(
             self.config("达梦数据提交需要连接配置上下文")?,

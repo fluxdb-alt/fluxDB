@@ -52,6 +52,33 @@ fn dm_load_data_expression(
     )
 }
 
+/// 统计当前筛选条件下的总行数；只走计数查询，不读取数据行。
+fn dm_count_data_expression(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    expression: &fluxdb_core::FilterExpression,
+) -> fluxdb_core::Result<u64> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(ErrorKind::Unsupported, "仅表和视图支持统计行数"));
+    }
+    let schema = dm_request_schema(config, path)?;
+    let mut client = dm_connect(config)?;
+    let columns = dm_load_columns(&mut client, &schema, &path.name)?;
+    let table = dm_qualified_table(&schema, &path.name);
+    let (where_sql, params) = dm_expression_where_params(expression, &columns)?;
+    let sql = format!("SELECT COUNT(*) FROM {table}{where_sql}");
+    let result = dm_execute(&mut client, &sql, &params)?;
+    client.close();
+    let ExecuteResult::Query { rows, .. } = result else {
+        return Err(Error::new(ErrorKind::Query, "达梦行数统计返回类型异常"));
+    };
+    Ok(rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(dm_value_u64)
+        .unwrap_or(0))
+}
+
 fn dm_load_data_with_expression(
     config: &ConnectionConfig,
     path: &ObjectPath,

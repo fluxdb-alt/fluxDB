@@ -134,6 +134,9 @@ impl NavicatMain {
         self.data_filter_popover = if is_same_popover {
             None
         } else {
+            if self.field_jump_popover.is_some() {
+                self.close_field_jump(cx);
+            }
             self.local_filter_popover = None;
             self.local_filter_manager_popover = None;
             if matches!(
@@ -278,6 +281,8 @@ impl NavicatMain {
         if self.request_dirty_data_action(PendingDirtyDataAction::ApplyFilterSort(tab_id), cx) {
             return;
         }
+        // 只有重新应用筛选时才让旧总数失效；翻页/排序复用加载路径，必须保留已统计的总数。
+        self.invalidate_data_total_rows(tab_id);
         self.perform_data_filter_and_sort(tab_id, cx);
     }
 
@@ -351,22 +356,31 @@ impl NavicatMain {
                 .and_then(|parsed| parsed.limit)
         {
             let effective_limit = data_editor_effective_limit(limit);
-            let offset = self
+            let (offset, limit, from_end) = self
                 .controller
                 .state()
                 .tabs
                 .iter()
                 .find_map(|tab| match &tab.kind {
-                    TabKind::DataEditor(editor) if tab.id == tab_id => {
-                        Some(editor.pagination.offset)
-                    }
+                    TabKind::DataEditor(editor) if tab.id == tab_id => Some((
+                        editor.pagination.offset,
+                        editor.pagination.limit,
+                        editor.pagination.from_end,
+                    )),
                     _ => None,
                 })
-                .unwrap_or(0);
+                .unwrap_or((0, effective_limit, false));
             let _ = self.controller.dispatch(AppCommand::SetDataPagePagination {
                 tab_id,
-                offset,
+                // 倒推边界随页大小变化；只有页大小真的变了才重新定位到末页，
+                // 否则「末页往前翻」会被每次刷新重置回末页。
+                offset: if from_end && limit != effective_limit {
+                    0
+                } else {
+                    offset
+                },
                 limit: effective_limit,
+                from_end,
             });
             // 只在「超出封顶」时提示。下限（0 → 1）静默处理，否则会弹出
             // 「最大支持 1000，已自动改为 1000」这种对不上号的文案。
@@ -853,7 +867,26 @@ impl NavicatMain {
         cx.notify();
     }
 
+    /// 只清筛选、保留排序（Esc 快捷清筛选用）。
+    fn clear_data_filter_rules(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        self.invalidate_data_total_rows(tab_id);
+        self.data_filter_draft_rules.remove(&tab_id);
+        self.data_filter_rules.remove(&tab_id);
+        self.data_filter_grouped_tabs.remove(&tab_id);
+        self.data_filter_texts.remove(&tab_id);
+        self.data_filter_condition_completion_signatures.remove(&tab_id);
+        if self
+            .data_filter_popover
+            .is_some_and(|popover| popover.tab_id == tab_id)
+        {
+            self.data_filter_popover = None;
+            self.sync_table_hover_overlay_block(cx);
+        }
+        cx.notify();
+    }
+
     fn clear_data_filter_and_sort_rules(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        self.invalidate_data_total_rows(tab_id);
         self.data_filter_draft_rules.remove(&tab_id);
         self.data_sort_draft_rules.remove(&tab_id);
         self.data_sort_clear_undo.remove(&tab_id);

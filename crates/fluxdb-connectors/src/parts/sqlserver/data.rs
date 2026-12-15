@@ -306,6 +306,45 @@ fn sqlserver_data_order_by(
     }
 }
 
+/// 统计当前筛选条件下的总行数；只走计数查询，不读取数据行。
+fn sqlserver_count_data_expression(
+    config: &ConnectionConfig,
+    path: &ObjectPath,
+    expression: &fluxdb_core::FilterExpression,
+) -> fluxdb_core::Result<u64> {
+    if !matches!(path.kind, ObjectKind::Table | ObjectKind::View) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "仅表和视图支持统计行数",
+        ));
+    }
+    let schema = sqlserver_request_schema(config, path)?;
+    let database = sqlserver_request_database(config, path.database.as_deref())?;
+    let mut client = sqlserver_connect_database(config, Some(&database))?;
+    let columns = sqlserver_columns_to_page_columns(&sqlserver_load_columns(
+        &mut client,
+        &schema,
+        &path.name,
+    )?);
+    let table = sqlserver_qualified_table(&schema, &path.name);
+    let mut parameters = Vec::new();
+    let where_sql =
+        sqlserver_expression_where_clause(expression, &columns, None, &mut parameters)?;
+    let count_sql = format!("SELECT COUNT_BIG(*) FROM {table}{where_sql}");
+    let batch = sqlserver_block_on(async {
+        let batch = sqlserver_run_query(&mut client, &count_sql, &parameters).await?;
+        sqlserver_close(client).await;
+        Ok(batch)
+    })?;
+    let row_count = sqlserver_first_rows(&batch, "SQL Server 行数统计返回类型异常")?
+        .first()
+        .and_then(|row| row.values.first())
+        .and_then(cell_i64)
+        .unwrap_or(0)
+        .max(0) as u64;
+    Ok(row_count)
+}
+
 /// 导出预览：统计满足过滤条件的行数，并生成与实际导出一致的 SELECT。
 ///
 /// 这里不复用 `load_data`，因为预览只需要计数和 SQL 文本，不应把整页数据

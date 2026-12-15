@@ -1108,7 +1108,8 @@ fn format_sql_with_options(sql: &str, dialect: DatabaseKind) -> String {
                 | DatabaseKind::Kingbase
                 | DatabaseKind::Dameng
                 | DatabaseKind::SqlServer
-                | DatabaseKind::Oracle => Dialect::Generic,
+                | DatabaseKind::Oracle
+                | DatabaseKind::ClickHouse => Dialect::Generic,
             },
             ..FormatOptions::default()
         },

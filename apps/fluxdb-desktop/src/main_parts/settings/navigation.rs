@@ -180,6 +180,7 @@ fn settings_sidebar_groups(
         SidebarGroup::new(tr("app.settings.group.general")).children([
             item(SettingsPanelSection::Appearance),
             item(SettingsPanelSection::Shortcuts),
+            item(SettingsPanelSection::Personalization),
         ]),
     ];
     if settings.database_enabled {
@@ -320,6 +321,18 @@ fn settings_panel_header(
                 cx,
             ))
         })
+        .when(
+            active_section == SettingsPanelSection::Personalization,
+            |this| {
+                this.child(settings_section_header_actions(
+                    SettingsPanelSection::Personalization,
+                    &state.settings,
+                    &editor_draft,
+                    false,
+                    cx,
+                ))
+            },
+        )
         .when(active_section == SettingsPanelSection::System, |this| {
             this.child(settings_section_header_actions(
                 SettingsPanelSection::System,
@@ -428,6 +441,9 @@ fn settings_panel_body(
             window,
             cx,
         ),
+        SettingsPanelSection::Personalization => {
+            settings_personalization_panel(&editor_draft, colors, cx)
+        }
         SettingsPanelSection::System => settings_system_panel(&editor_draft, colors, cx),
         SettingsPanelSection::Modules => {
             settings_modules_panel(state, &editor_draft, colors, cx)

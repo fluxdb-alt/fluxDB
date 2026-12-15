@@ -190,6 +190,38 @@ fn settings_performance_diagnostics_row(
     )
 }
 
+/// 通用开关行：点击切换草稿值；`preview` 为真时立即套用（仅外观类设置适合）。
+#[allow(
+    clippy::too_many_arguments,
+    reason = "设置行参数逐项对应 GPUI 控件契约，打包成结构体反而隐藏调用点差异"
+)]
+fn settings_switch_row(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    icon: AppIcon,
+    checked: bool,
+    colors: UiColors,
+    apply: fn(&mut Settings, bool),
+    preview: bool,
+    cx: &mut Context<NavicatMain>,
+) -> Stateful<Div> {
+    let this = cx.entity().downgrade();
+    settings_action_row_with_id(id, title, detail, icon, colors).child(
+        Switch::new(id)
+            .checked(checked)
+            .on_click(move |checked, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    apply(&mut this.settings_editor_draft, *checked);
+                    if preview {
+                        this.preview_settings(cx);
+                    }
+                    cx.notify();
+                });
+            }),
+    )
+}
+
 fn settings_log_level_row(
     current: LogLevel,
     colors: UiColors,

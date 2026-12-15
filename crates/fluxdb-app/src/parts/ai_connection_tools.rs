@@ -23,6 +23,7 @@ impl AiConnectionsListTool {
                         | fluxdb_core::DatabaseKind::MariaDb
                         | fluxdb_core::DatabaseKind::Dameng
                         | fluxdb_core::DatabaseKind::SqlServer
+                        | fluxdb_core::DatabaseKind::ClickHouse
                 );
                 serde_json::json!({
                     "connection_id": config.id.0,

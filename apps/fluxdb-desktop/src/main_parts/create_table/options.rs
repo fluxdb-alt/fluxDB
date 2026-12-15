@@ -6,6 +6,9 @@ fn create_table_options(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    if create.database_kind == DatabaseKind::ClickHouse {
+        return create_table_clickhouse_options(tab_id, create, this, window, colors, cx);
+    }
     if !matches!(create.database_kind, DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb) {
         return create_table_empty_state(tr("app.create_table.table_options.unsupported"), colors);
     }
@@ -158,6 +161,113 @@ fn create_table_options(
                             cx,
                         ),
                         132.,
+                        window,
+                        colors,
+                        cx,
+                    )),
+            ),
+        )
+}
+
+fn create_table_clickhouse_options(
+    tab_id: TabId,
+    create: &CreateTableState,
+    this: &mut NavicatMain,
+    window: &mut Window,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let input = |this: &mut NavicatMain,
+                 key: CreateTableInputKey,
+                 placeholder: SharedString,
+                 value: &str,
+                 window: &mut Window,
+                 cx: &mut Context<NavicatMain>| {
+        this.create_table_input(key, placeholder, value, window, cx)
+    };
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_hidden()
+        .px_4()
+        .py_4()
+        .child(
+            div().size_full().overflow_y_scrollbar().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(create_table_table_option_input(
+                        tr("app.create_table.table_options.engine"),
+                        input(
+                            this,
+                            CreateTableInputKey::TableEngineInput(tab_id),
+                            "MergeTree".into(),
+                            &create.engine,
+                            window,
+                            cx,
+                        ),
+                        300.,
+                        window,
+                        colors,
+                        cx,
+                    ))
+                    .child(create_table_table_option_input(
+                        tr("app.create_table.table_options.order_by"),
+                        input(
+                            this,
+                            CreateTableInputKey::TableOrderBy(tab_id),
+                            tr("app.create_table.table_options.order_by_example"),
+                            &create.order_by,
+                            window,
+                            cx,
+                        ),
+                        420.,
+                        window,
+                        colors,
+                        cx,
+                    ))
+                    .child(create_table_table_option_input(
+                        tr("app.create_table.table_options.partition_by"),
+                        input(
+                            this,
+                            CreateTableInputKey::TablePartitionBy(tab_id),
+                            "toYYYYMM(created_at)".into(),
+                            &create.partition_expression,
+                            window,
+                            cx,
+                        ),
+                        420.,
+                        window,
+                        colors,
+                        cx,
+                    ))
+                    .child(create_table_table_option_input(
+                        tr("app.create_table.table_options.ttl"),
+                        input(
+                            this,
+                            CreateTableInputKey::TableTtl(tab_id),
+                            "created_at + INTERVAL 30 DAY".into(),
+                            &create.ttl,
+                            window,
+                            cx,
+                        ),
+                        420.,
+                        window,
+                        colors,
+                        cx,
+                    ))
+                    .child(create_table_table_option_input(
+                        tr("app.create_table.table_options.settings"),
+                        input(
+                            this,
+                            CreateTableInputKey::TableSettings(tab_id),
+                            "index_granularity = 8192".into(),
+                            &create.settings,
+                            window,
+                            cx,
+                        ),
+                        420.,
                         window,
                         colors,
                         cx,

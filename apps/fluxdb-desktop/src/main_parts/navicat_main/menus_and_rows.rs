@@ -1,4 +1,19 @@
 impl NavicatMain {
+    /// 侧边栏「查询」节点右键：与其他右键菜单互斥，统一走视口收敛。
+    fn show_saved_query_context_menu(
+        &mut self,
+        query_id: u64,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = clamp_context_menu_position(position, 168., context_menu_height(2., 0.), window);
+        self.close_context_menus(cx);
+        self.saved_query_context_menu = Some(SavedQueryContextMenu { query_id, position });
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
     fn show_connection_context_menu(
         &mut self,
         connection_id: ConnectionId,
@@ -54,6 +69,7 @@ impl NavicatMain {
         self.data_row_context_menu = None;
         self.tab_switcher = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -80,6 +96,7 @@ impl NavicatMain {
         self.data_row_context_menu = None;
         self.tab_switcher = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -106,6 +123,7 @@ impl NavicatMain {
         self.data_row_context_menu = None;
         self.tab_switcher = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -131,6 +149,7 @@ impl NavicatMain {
         self.data_row_context_menu = None;
         self.tab_switcher = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -160,6 +179,7 @@ impl NavicatMain {
         self.data_row_context_menu = None;
         self.tab_switcher = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -186,6 +206,7 @@ impl NavicatMain {
         self.data_row_context_menu = None;
         self.tab_switcher = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -212,6 +233,7 @@ impl NavicatMain {
         self.data_row_context_menu = None;
         self.tab_switcher = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -238,6 +260,7 @@ impl NavicatMain {
         self.data_row_context_menu = None;
         self.tab_switcher = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -292,6 +315,7 @@ impl NavicatMain {
         self.tab_context_menu = None;
         self.data_row_context_menu = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -317,6 +341,7 @@ impl NavicatMain {
         self.tab_context_menu = None;
         self.data_cell_context_menu = None;
         self.group_context_menu = None;
+        self.saved_query_context_menu = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -1374,6 +1399,32 @@ impl NavicatMain {
         }
     }
 
+    /// 批量填充：复用右键单元格的内联编辑框，提交时把同一个值写到选中行。
+    fn begin_batch_data_cell_edit(
+        &mut self,
+        menu: DataCellContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if menu.batch_edit_source_rows.len() < 2 {
+            return;
+        }
+        let Some(table_state) = self.active_data_table_state(menu.tab_id) else {
+            return;
+        };
+        let edit_state = menu.edit_state;
+        let value = menu.value.clone();
+        self.data_cell_context_menu = None;
+        self.begin_data_cell_edit(edit_state, value, window, cx);
+        // begin_data_cell_edit 会清空批量状态，因此必须在它之后写入。
+        self.data_cell_batch_edit_rows = Some(menu.batch_edit_source_rows);
+        table_state.update(cx, |table, cx| {
+            table.delegate_mut().editing_cell = Some(edit_state);
+            table.refresh(cx);
+        });
+        cx.notify();
+    }
+
     fn set_data_cell_value(
         &mut self,
         menu: &DataCellContextMenu,
@@ -1478,9 +1529,9 @@ fn collection_context_menu_height(read_only: bool) -> f32 {
 }
 
 fn data_cell_context_menu_height(menu: &DataCellContextMenu) -> f32 {
-    // data_cell_context_menu：基础 10 个菜单项 + 4 个分隔符；
+    // data_cell_context_menu：基础 11 个菜单项（含「编辑」）+ 4 个分隔符；
     // 选中复制（含带列名复制共 2 项）/选中导出各追加，任一存在时追加 1 个分隔符。
-    let mut items = 10.;
+    let mut items = 11.;
     let mut separators = 4.;
     if menu.selection_copy_label.is_some() {
         items += 2.;
@@ -1489,6 +1540,9 @@ fn data_cell_context_menu_height(menu: &DataCellContextMenu) -> f32 {
     if menu.selection_export_label.is_some() {
         items += 1.;
         separators += 1.;
+    }
+    if menu.batch_edit_source_rows.len() > 1 {
+        items += 1.;
     }
     context_menu_height(items, separators)
 }

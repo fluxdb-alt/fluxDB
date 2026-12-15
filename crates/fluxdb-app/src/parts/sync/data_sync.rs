@@ -45,6 +45,7 @@ impl AppController {
         let (source_config, target_config) =
             self.sync_endpoint_configs(&request.source, &request.target)?;
         ensure_data_sync_comparable(&source_config, &target_config)?;
+        ensure_data_sync_kinds(source_config.kind, target_config.kind)?;
 
         let source_tables = inventory::endpoint_tables(self, &request.source)?;
         let target_tables = inventory::endpoint_tables(self, &request.target)?;
@@ -240,6 +241,7 @@ impl AppController {
         let (source_config, target_config) =
             self.sync_endpoint_configs(&request.source, &request.target)?;
         ensure_data_sync_comparable(&source_config, &target_config)?;
+        ensure_data_sync_kinds(source_config.kind, target_config.kind)?;
 
         let source_tables = inventory::endpoint_tables(self, &request.source)?;
         let target_tables = inventory::endpoint_tables(self, &request.target)?;
@@ -1106,6 +1108,21 @@ pub(super) fn ensure_data_sync_comparable(
     Ok(())
 }
 
+/// ClickHouse 不参与跨连接数据传输：菜单不提供入口，后端也明确拒绝，
+/// 避免外部调用走入未覆盖的建表 DDL 与事务语义。
+pub(super) fn ensure_data_sync_kinds(
+    source: DatabaseKind,
+    target: DatabaseKind,
+) -> fluxdb_core::Result<()> {
+    if source == DatabaseKind::ClickHouse || target == DatabaseKind::ClickHouse {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "ClickHouse 不支持跨连接数据传输",
+        ));
+    }
+    Ok(())
+}
+
 /// 同方言 / MySQL 家族可直接复用源端 DDL；其它组合走类型映射生成 DDL。
 pub(super) fn structure_kinds_compatible(source: DatabaseKind, target: DatabaseKind) -> bool {
     source == target || (source.is_mysql_family() && target.is_mysql_family())
@@ -1253,6 +1270,7 @@ impl AppController {
         let (source_config, target_config) =
             self.sync_endpoint_configs(&request.source, &request.target)?;
         ensure_data_sync_comparable(&source_config, &target_config)?;
+        ensure_data_sync_kinds(source_config.kind, target_config.kind)?;
         crate::ensure_read_only_allows(&target_config, WriteIntent::Mutation)?;
 
         let source_tables = inventory::endpoint_tables(self, &request.source)?;
@@ -2273,6 +2291,20 @@ mod tests {
         // 很快的块翻倍，上限不超过连接器单页。
         assert_eq!(next_chunk_rows(1024, Duration::from_millis(100)), 2048);
         assert_eq!(next_chunk_rows(4096, Duration::from_millis(100)), 4096);
+    }
+
+    #[test]
+    fn clickhouse_data_sync_is_rejected() {
+        for (source, target) in [
+            (DatabaseKind::ClickHouse, DatabaseKind::Postgres),
+            (DatabaseKind::Postgres, DatabaseKind::ClickHouse),
+            (DatabaseKind::ClickHouse, DatabaseKind::ClickHouse),
+        ] {
+            let error = ensure_data_sync_kinds(source, target)
+                .expect_err("ClickHouse must not participate in data sync");
+            assert!(error.message.contains("不支持"), "{error:?}");
+        }
+        assert!(ensure_data_sync_kinds(DatabaseKind::Postgres, DatabaseKind::Postgres).is_ok());
     }
 
     #[test]

@@ -252,6 +252,8 @@ enum ObjectGroup {
     Queries,
     Tables,
     Views,
+    /// ClickHouse 字典；与表共用命名空间，但定义和备份语义不同。
+    Dictionaries,
     Procedures,
     Functions,
     Backup,
@@ -276,10 +278,21 @@ impl ObjectGroup {
     /// MongoDB 库下只展示「集合」一个分组。
     const MONGO: [Self; 1] = [Self::Collections];
 
+    /// ClickHouse 额外有字典分组；它没有存储过程，也不浏览 UDF，故不展示这两个分组。
+    const CLICKHOUSE: [Self; 6] = [
+        Self::Tables,
+        Self::Dictionaries,
+        Self::Views,
+        Self::Queries,
+        Self::Backup,
+        Self::ErDiagram,
+    ];
+
     /// 某类连接的数据库分组顺序：Mongo 与 SQL 型连接的分组语义不同。
     fn for_kind(kind: DatabaseKind) -> &'static [Self] {
         match kind {
             DatabaseKind::MongoDb => &Self::MONGO,
+            DatabaseKind::ClickHouse => &Self::CLICKHOUSE,
             _ => &Self::ALL,
         }
     }
@@ -289,6 +302,7 @@ impl ObjectGroup {
             Self::Queries => "app.connection.kind.queries",
             Self::Tables => "app.connection.kind.tables",
             Self::Views => "app.connection.kind.views",
+            Self::Dictionaries => "app.connection.kind.dictionaries",
             Self::Procedures => "app.connection.kind.procedures",
             Self::Functions => "app.connection.kind.functions",
             Self::Backup => "app.connection.kind.backup",
@@ -302,6 +316,7 @@ impl ObjectGroup {
             Self::Queries => "queries",
             Self::Tables => "tables",
             Self::Views => "views",
+            Self::Dictionaries => "dictionaries",
             Self::Procedures => "procedures",
             Self::Functions => "functions",
             Self::Backup => "backup",
@@ -315,6 +330,7 @@ impl ObjectGroup {
             Self::Queries => "queries",
             Self::Tables => "tables",
             Self::Views => "views",
+            Self::Dictionaries => "dictionaries",
             Self::Procedures => "procedures",
             Self::Functions => "functions",
             Self::Backup => "backup",
@@ -900,6 +916,13 @@ impl NewConnectionForm {
                 form.port = "1521".to_string();
                 form.username = "system".to_string();
                 form.oracle_service_name = "FREEPDB1".to_string();
+            }
+            DatabaseKind::ClickHouse => {
+                form.name = format!("ClickHouse Local {index}");
+                form.host = "127.0.0.1".to_string();
+                form.port = "8123".to_string();
+                form.username = "default".to_string();
+                form.database = "default".to_string();
             }
         }
         form

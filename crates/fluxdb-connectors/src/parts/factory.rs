@@ -40,6 +40,7 @@ pub fn connector_for(config: &ConnectionConfig) -> fluxdb_core::Result<Box<dyn C
         DatabaseKind::Oracle => Box::new(OracleConnector::with_config(config.clone())),
         DatabaseKind::Redis => Box::new(RedisConnector::with_config(config.clone())),
         DatabaseKind::MongoDb => Box::new(MongoConnector::with_config(config.clone())),
+        DatabaseKind::ClickHouse => Box::new(ClickHouseConnector::with_config(config.clone())),
     };
     Ok(connector)
 }

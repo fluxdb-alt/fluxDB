@@ -159,6 +159,18 @@ impl Connector for SqlServerConnector {
         )
     }
 
+    fn count_data_expression(
+        &self,
+        path: &ObjectPath,
+        expression: &fluxdb_core::FilterExpression,
+    ) -> fluxdb_core::Result<u64> {
+        sqlserver_count_data_expression(
+            self.config("SQL Server 行数统计需要连接配置上下文")?,
+            path,
+            expression,
+        )
+    }
+
     fn preview_data_export(
         &self,
         path: &ObjectPath,

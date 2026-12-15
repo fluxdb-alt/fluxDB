@@ -42,6 +42,7 @@ pub enum QueryPlanSource {
     PostgresJson,
     SqliteQueryPlan,
     TabularExplain,
+    ClickHouseExplain,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +111,9 @@ pub fn query_plan_from_page(kind: DatabaseKind, page: &DataPage) -> Option<Query
 
     if kind == DatabaseKind::Sqlite {
         return parse_sqlite_query_plan(page);
+    }
+    if kind == DatabaseKind::ClickHouse {
+        return parse_clickhouse_explain(page);
     }
     parse_tabular_explain(page)
 }
@@ -786,6 +790,126 @@ fn merge_extra(extra: &mut Option<String>, value: &str) {
     }
 }
 
+// ClickHouse：默认 `EXPLAIN` 返回单列 `explain`，每行一个计划节点，用缩进表达层级。
+fn parse_clickhouse_explain(page: &DataPage) -> Option<QueryPlan> {
+    if page.columns.len() != 1
+        || !page.columns[0].name.eq_ignore_ascii_case("explain")
+        || page.rows.is_empty()
+    {
+        return None;
+    }
+
+    struct Flat {
+        indent: usize,
+        node: RawNode,
+        children: Vec<usize>,
+    }
+
+    let mut flat: Vec<Flat> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for row in &page.rows {
+        if flat.len() >= MAX_PLAN_NODES {
+            break;
+        }
+        let Some(text) = row.values.first().and_then(plan_cell_text) else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = text.len() - text.trim_start().len();
+        while stack
+            .last()
+            .is_some_and(|index| flat[*index].indent >= indent)
+        {
+            stack.pop();
+        }
+        let parent = stack.last().copied();
+        let id = flat.len();
+        flat.push(Flat {
+            indent,
+            node: clickhouse_plan_node(trimmed),
+            children: Vec::new(),
+        });
+        if let Some(parent) = parent {
+            flat[parent].children.push(id);
+        }
+        stack.push(id);
+    }
+    if flat.is_empty() {
+        return None;
+    }
+
+    fn materialize(flat: &[Flat], id: usize) -> RawNode {
+        let mut node = flat[id].node.clone();
+        node.children = flat[id]
+            .children
+            .iter()
+            .map(|child| materialize(flat, *child))
+            .collect();
+        node
+    }
+
+    let roots = (0..flat.len())
+        .filter(|index| {
+            !flat
+                .iter()
+                .any(|candidate| candidate.children.contains(index))
+        })
+        .collect::<Vec<_>>();
+    let raw = if roots.len() == 1 {
+        materialize(&flat, roots[0])
+    } else {
+        let mut root = RawNode::new(PlanOpKind::Query, "Query");
+        root.children = roots
+            .iter()
+            .map(|index| materialize(&flat, *index))
+            .collect();
+        root
+    };
+    Some(flatten_plan(raw, QueryPlanSource::ClickHouseExplain))
+}
+
+fn clickhouse_plan_node(line: &str) -> RawNode {
+    let (operation, argument) = match line.split_once(" (") {
+        Some((head, tail)) => (
+            head.trim(),
+            Some(tail.trim_end_matches(')').trim().to_string()),
+        ),
+        None => (line, None),
+    };
+    let operation = if operation.is_empty() { line } else { operation };
+    let lower = operation.to_ascii_lowercase();
+    let op = if lower.contains("join") {
+        PlanOpKind::Join
+    } else if lower.contains("aggregat") {
+        PlanOpKind::Aggregate
+    } else if lower.contains("sort") || lower.contains("order") {
+        PlanOpKind::Sort
+    } else if lower.contains("limit") {
+        PlanOpKind::Limit
+    } else if lower.contains("union") {
+        PlanOpKind::Union
+    } else if lower.contains("subquery") {
+        PlanOpKind::Subquery
+    } else if lower.contains("read") || lower.contains("scan") {
+        PlanOpKind::Scan
+    } else {
+        PlanOpKind::Other
+    };
+    let mut node = RawNode::new(op, operation);
+    if let Some(argument) = argument.filter(|argument| !argument.is_empty()) {
+        // `ReadFromMergeTree (default.hits)` 的括号里是对象名；表达式则作为细节。
+        if !argument.starts_with('(') && argument.contains('.') {
+            node.object = Some(argument);
+        } else {
+            node.detail = Some(argument);
+        }
+    }
+    node
+}
+
 #[cfg(test)]
 mod query_plan_tests {
     use super::*;
@@ -1019,5 +1143,25 @@ mod query_plan_tests {
             vec![vec![text("menu"), CellValue::I64(12)]],
         );
         assert_eq!(query_plan_from_page(DatabaseKind::MySql, &table_like), None);
+    }
+
+    #[test]
+    fn clickhouse_explain_uses_indentation_hierarchy() {
+        let plan = page(
+            &["explain"],
+            vec![
+                vec![text("Expression ((Projection + Before ORDER BY))")],
+                vec![text("  Aggregating")],
+                vec![text("    ReadFromMergeTree (default.hits)")],
+            ],
+        );
+        let plan = query_plan_from_page(DatabaseKind::ClickHouse, &plan).expect("plan");
+        assert_eq!(plan.source, QueryPlanSource::ClickHouseExplain);
+        assert_eq!(plan.nodes[plan.root].op, PlanOpKind::Other);
+        let aggregate = plan.nodes[plan.root].children[0];
+        assert_eq!(plan.nodes[aggregate].op, PlanOpKind::Aggregate);
+        let scan = plan.nodes[aggregate].children[0];
+        assert_eq!(plan.nodes[scan].op, PlanOpKind::Scan);
+        assert_eq!(plan.nodes[scan].object.as_deref(), Some("default.hits"));
     }
 }

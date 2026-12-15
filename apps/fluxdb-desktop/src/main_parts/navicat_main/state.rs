@@ -82,6 +82,10 @@ struct HttpScriptLogEntry {
 struct NavicatMain {
     ai_chat: AiChatUi,
     query_files: QueryFilesUi,
+    /// 接收第二实例/冷启动转发的 `.sql` 打开请求；持有到窗口生命周期结束。
+    _sql_open_task: Option<Task<()>>,
+    /// 系统关联引导只在本次进程内提示一次，避免每次手动打开都打扰。
+    sql_association_tip_shown: bool,
     focus_handle: FocusHandle,
     controller: AppController,
     storage: FileStorage,
@@ -193,6 +197,15 @@ struct NavicatMain {
     _field_filter_search_subscription: Subscription,
     field_filter_search: String,
     field_filter_popover: Option<TabId>,
+    field_jump_search_input: Entity<InputState>,
+    _field_jump_search_subscription: Subscription,
+    field_jump_search: String,
+    field_jump_popover: Option<TabId>,
+    field_jump_selected: usize,
+    field_jump_scroll: ScrollHandle,
+    // 打开命令面板时的横向滚动与可见列；Esc 取消预览时恢复。
+    field_jump_restore_x: Option<Pixels>,
+    field_jump_restore_visible: Option<BTreeSet<String>>,
     visible_table_fields: BTreeMap<TabId, BTreeSet<String>>,
     data_filter_value_input: Entity<InputState>,
     _data_filter_value_input_subscription: Subscription,
@@ -216,6 +229,8 @@ struct NavicatMain {
     data_cell_edit_input: Entity<InputState>,
     _data_cell_edit_subscription: Subscription,
     data_cell_editing: Option<DataCellEditState>,
+    /// 批量填充：本次内联编辑提交后要写入的源行；单格编辑为空。
+    data_cell_batch_edit_rows: Option<Vec<usize>>,
     temporal_part_input: Entity<InputState>,
     _temporal_part_subscription: Subscription,
     temporal_part_editing: Option<TemporalPartEditState>,
@@ -589,6 +604,11 @@ struct NavicatMain {
     tab_switcher_selected: usize,
     tab_switcher_scroll: ScrollHandle,
     tab_switcher_scroll_pending: bool,
+    /// 工作区一级/二级页签的横向滚动句柄：活动标签变化时滚入可视区。
+    first_level_tab_scroll: ScrollHandle,
+    table_tab_scroll: ScrollHandle,
+    /// 上一帧已处理的活动标签，避免每帧重复滚动、覆盖用户手动横向滚动。
+    tab_scroll_active: Option<TabId>,
     tab_switcher_commit_on_ctrl_release: bool,
     query_history_search_input: Entity<InputState>,
     _query_history_search_subscription: Subscription,
@@ -655,6 +675,15 @@ struct NavicatMain {
     pending_delete_backup: Option<PathBuf>,
     /// Windows 关闭确认弹框：点击自绘关闭按钮后先确认再退出（true = 弹框打开）。
     pending_exit_confirm: bool,
+    /// 表概览：搜索框在所有概览页签间共用，切页签时按当前页状态回填。
+    object_list_search_input: Entity<InputState>,
+    _object_list_search_subscription: Subscription,
+    /// 表概览读取任务；同一页签同时只允许一次读取。
+    _object_list_load_tasks: BTreeMap<TabId, Task<()>>,
+    /// 表概览可拖动列宽：名称与注释列，所有概览页签共用。
+    object_list_name_width: f32,
+    object_list_comment_width: f32,
+    object_list_column_resize_start: Option<ObjectListColumnResizeStart>,
     user_admin_search_input: Entity<InputState>,
     _user_admin_search_subscription: Subscription,
     user_admin_create_user_input: Entity<InputState>,
@@ -815,6 +844,8 @@ struct NavicatMain {
     column_choice_value_input: Entity<InputState>,
     column_choice_label_input: Entity<InputState>,
     query_save_name_input: Entity<InputState>,
+    /// 侧边栏保存查询的重命名输入框，与「另存为」输入框分开，避免互相覆盖草稿。
+    saved_query_rename_input: Entity<InputState>,
     _file_picker_task: Option<Task<()>>,
     _connection_tasks: BTreeMap<u64, Task<()>>,
     /// 侧边栏「刷新连接树」的后台任务。只保留最近一次：连点刷新时旧任务被丢弃即取消，
@@ -956,10 +987,13 @@ struct NavicatMain {
     data_cell_context_menu: Option<DataCellContextMenu>,
     data_row_context_menu: Option<DataRowContextMenu>,
     group_context_menu: Option<GroupContextMenu>,
+    saved_query_context_menu: Option<SavedQueryContextMenu>,
     pending_query_save: Option<TabId>,
     pending_connection_query_save: Option<TabId>,
     pending_rename_group: Option<PendingRenameGroup>,
     pending_rename_table_folder: Option<PendingRenameTableFolder>,
+    pending_save_query_rename: Option<PendingSaveQueryRename>,
+    pending_delete_saved_query: Option<PendingDeleteSavedQuery>,
     pending_delete_connection: Option<ConnectionId>,
     /// 服务器面板终止查询/会话的二次确认。
     server_kill_confirm: Option<ServerKillConfirm>,
@@ -987,6 +1021,9 @@ struct NavicatMain {
     data_row_viewer: Option<DataRowViewer>,
     pending_dirty_data_action: Option<PendingDirtyDataAction>,
     pending_apply_data_changes: Option<TabId>,
+    /// 开启了「编辑即提交」的数据标签：每次编辑落定后立即提交，不弹确认框。
+    /// 标签打开时默认不在集合里，关闭标签时移除。
+    auto_commit_data_tabs: BTreeSet<TabId>,
     /// 正在后台提交改动的标签（`TabId.0` → 任务）；键存在即表示该标签提交中，
     /// 用于提交按钮 loading/disabled 与重复提交拦截。
     data_change_apply_tasks: BTreeMap<u64, Task<()>>,
@@ -1129,11 +1166,14 @@ struct NavicatMain {
     query_schema_items: Vec<QueryScopeItem>,
     /// 查询页语句执行状态仓库（按 tab 缓存；与 SqlAdapter 共享，供装饰还原行背景）。
     query_statement_statuses: BTreeMap<QueryPaneKey, sql_editor_adapter::SqlStatusStore>,
+    /// 语句切分结果缓存：键为编辑器缓冲区版本。工具栏每帧都要判断当前语句能否 Explain，
+    /// 不能每帧重新分词整篇 SQL（大文件会卡死 UI）。
+    query_statement_runs_cache: BTreeMap<QueryPaneKey, (u64, Rc<Vec<SqlStatementRun>>)>,
     /// 最近一次从编辑器发起的执行语句快照，与结果摘要同序。
     /// 仅用于失败修复定位，不能用于执行或刷新 SQL。
     query_execution_sources: BTreeMap<QueryPaneKey, Vec<SqlStatementRun>>,
     query_save_targets: BTreeMap<TabId, QuerySaveTarget>,
-    saved_queries: Vec<SavedQuery>,
+    pub(crate) saved_queries: Vec<SavedQuery>,
     /// 启动后是否已完成持久化历史/保存查询的一次性异步恢复（防重复触发）。
     persisted_history_loaded: bool,
     _query_editor_subscriptions: BTreeMap<QueryPaneKey, Subscription>,
@@ -1595,6 +1635,10 @@ struct NavicatMain {
     _data_filter_apply_tasks: BTreeMap<u64, Task<()>>,
     /// 每个表页当前筛选加载对应的 generation；旧任务回调不得清理新任务状态。
     _data_filter_apply_generations: BTreeMap<u64, u64>,
+    /// 用户主动统计的总行数（按当前筛选条件）；筛选变化即失效。
+    data_total_rows: BTreeMap<TabId, u64>,
+    _data_total_count_tasks: BTreeMap<TabId, Task<()>>,
+    _data_total_count_generations: BTreeMap<TabId, u64>,
     app_message: Option<AppMessage>,
     _app_message_task: Option<Task<()>>,
     table_hover_color: Option<Hsla>,

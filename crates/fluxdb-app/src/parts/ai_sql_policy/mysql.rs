@@ -6,9 +6,12 @@ use super::{NamespaceScope, SqlPolicy};
 pub static MYSQL: MySqlPolicy = MySqlPolicy;
 /// MariaDB 与 MySQL 共用 SQL 语法与拒绝清单，只在类型标签上区分。
 pub static MARIADB: MariaDbPolicy = MariaDbPolicy;
+/// ClickHouse 的基础语法接近 MySQL，但多出可读外部存储的表函数。
+pub static CLICKHOUSE: ClickHousePolicy = ClickHousePolicy;
 
 pub struct MySqlPolicy;
 pub struct MariaDbPolicy;
+pub struct ClickHousePolicy;
 
 impl SqlPolicy for MySqlPolicy {
     fn kind(&self) -> DatabaseKind {
@@ -50,6 +53,53 @@ impl SqlPolicy for MySqlPolicy {
 
     fn read_only_show_heads(&self) -> &'static [&'static str] {
         &["INDEX", "INDEXES", "KEYS", "COLUMNS", "FIELDS", "TRIGGERS"]
+    }
+}
+
+impl SqlPolicy for ClickHousePolicy {
+    fn kind(&self) -> DatabaseKind {
+        DatabaseKind::ClickHouse
+    }
+
+    fn label(&self) -> &'static str {
+        "clickhouse"
+    }
+
+    fn parser_dialect(&self) -> &'static dyn Dialect {
+        MYSQL.parser_dialect()
+    }
+
+    fn function_denylist(&self) -> &'static [&'static str] {
+        &[
+            "sleep",
+            "benchmark",
+            // 表函数可读服务器本地文件或访问外部网络。
+            "file",
+            "url",
+            "s3",
+            "hdfs",
+            "remote",
+            "remotesecure",
+            "mysql",
+            "postgresql",
+            "jdbc",
+            "odbc",
+            "input",
+            "azureblobstorage",
+        ]
+    }
+
+    fn relation_denylist(&self) -> &'static [&'static str] {
+        &[
+            "system.users",
+            "system.quotas",
+            "system.roles",
+            "system.row_policies",
+        ]
+    }
+
+    fn namespace_scope(&self) -> NamespaceScope {
+        NamespaceScope::Database
     }
 }
 

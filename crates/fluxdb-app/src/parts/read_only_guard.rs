@@ -184,6 +184,9 @@ fn read_only_policy_for(kind: DatabaseKind) -> &'static dyn ReadOnlyPolicy {
     static DAMENG: SqlReadOnlyPolicy = SqlReadOnlyPolicy {
         kind: DatabaseKind::Dameng,
     };
+    static CLICKHOUSE: SqlReadOnlyPolicy = SqlReadOnlyPolicy {
+        kind: DatabaseKind::ClickHouse,
+    };
     static REDIS: RedisReadOnlyPolicy = RedisReadOnlyPolicy;
     static MONGO: MongoReadOnlyPolicy = MongoReadOnlyPolicy;
 
@@ -196,6 +199,7 @@ fn read_only_policy_for(kind: DatabaseKind) -> &'static dyn ReadOnlyPolicy {
         DatabaseKind::SqlServer => &SQLSERVER,
         DatabaseKind::Oracle => &ORACLE,
         DatabaseKind::Dameng => &DAMENG,
+        DatabaseKind::ClickHouse => &CLICKHOUSE,
         DatabaseKind::Redis => &REDIS,
         DatabaseKind::MongoDb => &MONGO,
     }

@@ -144,77 +144,38 @@ impl NavicatMain {
     }
 
     fn choose_sql_file_for_execution(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-        prompt: Some(tr("app.sql_file.choose_file")),
-        });
         self._file_picker_task = Some(cx.spawn_in(window, async move |view, cx| {
-            let selected = receiver.await;
-            let path = match selected {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Ok(None)) => None,
-                Ok(Err(error)) => {
-                    let _ = cx.update(|_, cx| {
-                        let Some(view) = view.upgrade() else {
-                            return;
-                        };
-                        view.update(cx, |this, cx| {
-                            this.show_message(
-                                format!("{}: {error}", tr("app.sql_file.choose_file_failed")),
-                                AppMessageKind::Error,
-                                cx,
-                            );
-                        });
-                    });
-                    None
-                }
-                Err(error) => {
-                    let _ = cx.update(|_, cx| {
-                        let Some(view) = view.upgrade() else {
-                            return;
-                        };
-                        view.update(cx, |this, cx| {
-                            this.show_message(
-                                format!("{}: {error}", tr("app.sql_file.choose_file_failed")),
-                                AppMessageKind::Error,
-                                cx,
-                            );
-                        });
-                    });
-                    None
-                }
-            };
-            let Some(path) = path else {
+            let Some(path) = pick_sql_file(tr("app.sql_file.choose_file").as_ref()).await else {
                 return;
             };
             let _ = cx.update(|window, cx| {
                 let Some(view) = view.upgrade() else {
                     return;
                 };
-                view.update(cx, |this, cx| {
-                    // 快照路径文本并释放借用后再 set_value：
-                    // set_value 会同步触发输入框订阅（内部 borrow_mut），持锁调用会 panic
-                    let path_display = {
-                        let mut data = this.sql_file_modal.borrow_mut();
-                        match &mut data.form {
-                            Some(form) => {
-                                form.path = Some(path.clone());
-                                Some(path.display().to_string())
-                            }
-                            None => None,
-                        }
-                    };
-                    if let Some(display) = path_display {
-                        this.sql_file_path_input.update(cx, |input, cx| {
-                            input.set_value(display, window, cx);
-                        });
-                    }
-                    cx.notify();
-                });
+                view.update(cx, |this, cx| this.set_sql_file_path(path, window, cx));
             });
         }));
+    }
+
+    fn set_sql_file_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // 快照路径文本并释放借用后再 set_value：
+        // set_value 会同步触发输入框订阅（内部 borrow_mut），持锁调用会 panic
+        let path_display = {
+            let mut data = self.sql_file_modal.borrow_mut();
+            match &mut data.form {
+                Some(form) => {
+                    form.path = Some(path.clone());
+                    Some(path.display().to_string())
+                }
+                None => None,
+            }
+        };
+        if let Some(display) = path_display {
+            self.sql_file_path_input.update(cx, |input, cx| {
+                input.set_value(display, window, cx);
+            });
+        }
+        cx.notify();
     }
 
     fn confirm_sql_file_execution(&mut self, cx: &mut Context<Self>) {

@@ -70,6 +70,7 @@ fn editor(type_name: &str) -> DataEditorState {
         pagination: Pagination {
             offset: 0,
             limit: 100,
+            from_end: false,
         },
         load_generation: 0,
         changes: None,

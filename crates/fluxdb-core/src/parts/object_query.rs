@@ -4,6 +4,8 @@ pub enum ObjectKind {
     Schema,
     Table,
     View,
+    /// ClickHouse 字典。定义与表不同（`CREATE DICTIONARY`），备份/恢复需单独识别。
+    Dictionary,
     Procedure,
     Function,
     Column,

@@ -834,6 +834,95 @@ fn dameng_design_table_applies_alter_statements() {
     }
 }
 
+/// 设计表必须保留字符列的 `CHAR` 单位，不能把 `VARCHAR(10 CHAR)` 改成按字节解释。
+#[test]
+#[ignore = "需要 FLUXDB_DM_SMOKE=host:port:user:password 指向可达的 DM8"]
+fn dameng_design_preserves_char_length_unit() {
+    let config = smoke_config().expect("FLUXDB_DM_SMOKE must be host:port:user:password");
+    let schema = config
+        .dameng_profile
+        .as_ref()
+        .expect("DM profile")
+        .basic
+        .schema
+        .clone();
+    let table = "FLUXDB_TEST_CHAR_UNIT";
+    let qualified = format!("\"{schema}\".\"{table}\"");
+
+    execute(
+        &config,
+        &schema,
+        &format!("DROP TABLE IF EXISTS {qualified}"),
+    );
+    let result = std::panic::catch_unwind(|| {
+        execute(
+            &config,
+            &schema,
+            &format!("CREATE TABLE {qualified} (\"ID\" INT, \"NAME\" VARCHAR(10 CHAR))"),
+        );
+
+        let connector = connector_for(&config).expect("DM connector");
+        let path = ObjectPath {
+            connection_id: config.id,
+            database: Some("DAMENG".into()),
+            schema: Some(schema.clone()),
+            name: table.into(),
+            kind: ObjectKind::Table,
+        };
+        let metadata = connector
+            .load_table_design_base_metadata(&path)
+            .expect("DM design metadata");
+        let name = metadata
+            .columns
+            .iter()
+            .find(|column| column.name == "NAME")
+            .expect("NAME column");
+        assert_eq!(name.type_name.as_deref(), Some("VARCHAR(10 CHAR)"));
+
+        let mut create = CreateTableState::design(
+            path.clone(),
+            DatabaseKind::Dameng,
+            metadata.columns,
+            metadata.indexes,
+            metadata.foreign_keys,
+            metadata.triggers,
+            Some(metadata.ddl),
+        );
+        let name = create
+            .columns
+            .iter_mut()
+            .find(|column| column.name == "NAME")
+            .expect("NAME column");
+        name.length = "12".into();
+
+        let statements = create_table_provider(DatabaseKind::Dameng)
+            .design_statements(&create)
+            .expect("DM design statements");
+        for sql in &statements {
+            execute(&config, &schema, sql);
+        }
+
+        let metadata = connector
+            .load_table_design_base_metadata(&path)
+            .expect("DM design metadata after alter");
+        let name = metadata
+            .columns
+            .iter()
+            .find(|column| column.name == "NAME")
+            .expect("NAME column after alter");
+        assert_eq!(name.type_name.as_deref(), Some("VARCHAR(12 CHAR)"));
+    });
+
+    execute(
+        &config,
+        &schema,
+        &format!("DROP TABLE IF EXISTS {qualified}"),
+    );
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// 走生产命令派发路径（AppCommand → AppController）验证达梦表操作。
 #[test]
 #[ignore = "需要 FLUXDB_DM_SMOKE=host:port:user:password 指向可达的 DM8"]

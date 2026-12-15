@@ -9,6 +9,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# 不占满整机 CPU：并发按「逻辑核数 - 2」设置（至少 2），留核给系统和编辑器。
+jobs=$(( $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4) - 2 ))
+if (( jobs < 2 )); then jobs=2; fi
+export CARGO_BUILD_JOBS=$jobs
+export RUST_TEST_THREADS=$jobs
+
 echo "==> 检查界面文本字号是否走 rem"
 # 界面字号通过 gpui 的 rem 基准整体缩放，文本尺寸必须用 ui_text_size(...)；
 # 编辑器/终端等有独立字号的代码区域在下方白名单内。

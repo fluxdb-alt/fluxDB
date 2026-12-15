@@ -882,6 +882,7 @@ fn data_cell_context_menu(
     let can_empty = can_modify && data_type_supports_empty_string(menu.type_name.as_str());
     let can_null = can_modify && menu.nullable;
     let can_paste = can_modify;
+    let menu_for_edit = menu.clone();
     let menu_for_empty = menu.clone();
     let menu_for_null = menu.clone();
     let menu_for_delete = menu.clone();
@@ -901,6 +902,7 @@ fn data_cell_context_menu(
     let menu_for_asc = menu.clone();
     let menu_for_desc = menu.clone();
     let menu_for_remove_sort = menu.clone();
+    let menu_for_batch = menu.clone();
     let menu_for_clear = menu.clone();
     let menu_for_refresh = menu.clone();
 
@@ -927,6 +929,37 @@ fn data_cell_context_menu(
         .text_color(colors.text)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(
+            data_cell_action_menu_item(
+                tr("app.context.edit_cell").to_string(),
+                AppIcon::Edit,
+                menu.cell_editable,
+                &menu,
+                colors,
+                cx,
+            )
+            .debug_selector(|| "data-cell-edit".to_string())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    if menu_for_edit.cell_editable {
+                        this.data_cell_context_menu = None;
+                        let value = if menu_for_edit.cell_null {
+                            String::new()
+                        } else {
+                            menu_for_edit.value.clone()
+                        };
+                        this.begin_data_cell_edit_in_table(
+                            menu_for_edit.edit_state,
+                            value,
+                            window,
+                            cx,
+                        );
+                    }
+                    cx.stop_propagation();
+                }),
+            ),
+        )
         .child(
             data_cell_action_menu_item(
                 tr("app.context.set_empty_string").to_string(),
@@ -969,6 +1002,26 @@ fn data_cell_context_menu(
                     }),
                 ),
         )
+        .when(menu.batch_edit_source_rows.len() > 1, |this| {
+            this.child(
+                data_cell_action_menu_item(
+                    tr("app.context.batch_fill_selected_rows").to_string(),
+                    AppIcon::Edit,
+                    true,
+                    &menu,
+                    colors,
+                    cx,
+                )
+                .debug_selector(|| "data-cell-batch-fill".to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.begin_batch_data_cell_edit(menu_for_batch.clone(), window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+        })
         .child(data_cell_menu_separator(colors))
         .child(
             data_cell_action_menu_item(
@@ -1229,7 +1282,7 @@ fn data_cell_context_menu(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         this.data_cell_context_menu = None;
-                        this.request_data_editor_refresh(menu_for_refresh.tab_id, cx);
+                        this.request_data_editor_manual_refresh(menu_for_refresh.tab_id, cx);
                         cx.stop_propagation();
                     }),
                 ),
@@ -1402,5 +1455,86 @@ fn data_row_context_menu(
         .when(
             menu.submenu == Some(DataRowContextSubmenu::Export),
             |this| this.child(data_row_export_submenu(export_menu, window, colors, cx)),
+        )
+}
+
+/// 侧边栏「查询」节点右键菜单：重命名当前保存查询 / 删除（需二次确认）。
+fn saved_query_context_menu(
+    menu: SavedQueryContextMenu,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let rename_item = saved_query_menu_item(
+        tr("app.context.rename").to_string(),
+        AppIcon::Edit,
+        false,
+        menu,
+        false,
+        colors,
+        cx,
+    );
+    let delete_item = saved_query_menu_item(
+        tr("app.common.delete").to_string(),
+        AppIcon::Trash,
+        true,
+        menu,
+        true,
+        colors,
+        cx,
+    );
+    div()
+        .absolute()
+        .top(menu.position.y)
+        .left(menu.position.x)
+        .w(px(168.))
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(colors.border)
+        .bg(menu_surface_bg(colors))
+        .occlude()
+        .shadow(vec![box_shadow(
+            px(0.),
+            px(14.),
+            px(30.),
+            px(0.),
+            hsla(0., 0., 0., 0.18),
+        )])
+        .p_1()
+        .text_size(ui_text_size(13.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(colors.text)
+        .key_context("SavedQueryContextMenu")
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .debug_selector(|| "saved-query-context-menu".into())
+        .child(rename_item)
+        .child(delete_item)
+}
+
+fn saved_query_menu_item(
+    label: impl Into<String>,
+    icon: AppIcon,
+    destructive: bool,
+    menu: SavedQueryContextMenu,
+    delete: bool,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Stateful<Div> {
+    let label = label.into();
+    let selector = format!("saved-query-menu-item:{label}");
+    table_inert_menu_item(label, icon, destructive, colors)
+        .debug_selector(move || selector)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.saved_query_context_menu = None;
+                if delete {
+                    this.request_delete_saved_query(menu.query_id, window, cx);
+                } else {
+                    this.start_rename_saved_query(menu.query_id, window, cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }),
         )
 }

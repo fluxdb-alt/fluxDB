@@ -190,6 +190,7 @@ impl DataPageTableDelegate {
             selected_cells: BTreeSet::new(),
             selected_rows: BTreeSet::new(),
             selection_anchor: None,
+            drag_selecting: false,
             hovered_cell: None,
             search_matches,
             active_search_match,
@@ -385,6 +386,102 @@ impl DataPageTableDelegate {
         self.foreign_key_targets.insert(source_index, target);
     }
 
+    /// 可见格 → 内联编辑状态；键盘 Enter 与右键菜单共用。
+    fn data_cell_edit_state_at(&self, row_ix: usize, col_ix: usize) -> DataCellEditState {
+        let source_row = self
+            .source_row_indexes
+            .get(row_ix)
+            .copied()
+            .unwrap_or(row_ix);
+        let fallback_col = if self.show_row_index {
+            col_ix.saturating_sub(1)
+        } else {
+            col_ix
+        };
+        let source_col = self
+            .source_column_indexes
+            .get(col_ix)
+            .and_then(|index| *index)
+            .unwrap_or(fallback_col);
+        let temporal_kind = self
+            .column_meta
+            .get(col_ix)
+            .and_then(|meta| data_cell_temporal_kind(&meta.type_name));
+        DataCellEditState {
+            tab_id: self.tab_id,
+            pane_id: self.pane_id,
+            query_result_page_index: self.query_result_page_index,
+            visible_row: row_ix,
+            source_row,
+            col_ix,
+            source_col,
+            temporal_kind,
+        }
+    }
+
+    fn is_redis_cell_at(&self, col_ix: usize) -> bool {
+        self.column_meta.get(col_ix).is_some_and(|meta| {
+            meta.type_name == "redis" || meta.type_name == "redis_action"
+        })
+    }
+
+    /// 当前格是否可进内联编辑（与双击入口使用同一组判定）。
+    fn cell_inline_editable_at(&self, row_ix: usize, col_ix: usize) -> bool {
+        if (self.show_row_index && col_ix == 0)
+            || !self.cells_editable
+            || row_ix >= self.page.rows.len()
+            || col_ix >= self.column_meta.len()
+        {
+            return false;
+        }
+        let Some(meta) = self.column_meta.get(col_ix) else {
+            return false;
+        };
+        if self.is_redis_cell_at(col_ix) || data_type_is_binary(meta.type_name.as_str()) {
+            return false;
+        }
+        let state = self.data_cell_edit_state_at(row_ix, col_ix);
+        if self.deleted_rows.contains(&state.source_row) {
+            return false;
+        }
+        !self
+            .page
+            .rows
+            .get(state.source_row)
+            .and_then(|row| row.values.get(state.source_col))
+            .is_some_and(CellValue::is_truncated)
+    }
+
+    /// 键盘 Enter 的内联编辑目标：状态 + 完整文本。
+    fn keyboard_inline_edit_target(&self) -> Option<(DataCellEditState, String)> {
+        let (row_ix, col_ix) = self.keyboard_current_cell()?;
+        if !self.cell_inline_editable_at(row_ix, col_ix) {
+            return None;
+        }
+        let state = self.data_cell_edit_state_at(row_ix, col_ix);
+        let value = if self
+            .null_cells
+            .contains(&(state.source_row, state.source_col))
+        {
+            String::new()
+        } else {
+            self.data_cell_full_text(row_ix, col_ix)
+        };
+        Some((state, value))
+    }
+
+    /// 键盘 Shift+Enter 的全量编辑器目标：状态 + 当前页是否可编辑。
+    fn keyboard_detail_target(&self) -> Option<(DataCellEditState, bool)> {
+        let (row_ix, col_ix) = self.keyboard_current_cell()?;
+        if (self.show_row_index && col_ix == 0) || self.is_redis_cell_at(col_ix) {
+            return None;
+        }
+        Some((
+            self.data_cell_edit_state_at(row_ix, col_ix),
+            self.cells_editable,
+        ))
+    }
+
     /// 单元格完整显示文本（换行折叠）。只在编辑/右键/复制等交互时调用。
     fn data_cell_full_text(&self, row_ix: usize, col_ix: usize) -> String {
         if self.show_row_index && col_ix == 0 {
@@ -435,15 +532,84 @@ fn redis_table_cell_padding() -> gpui::Edges<Pixels> {
     }
 }
 
-fn apply_data_table_column_widths(
-    columns: &mut [TableColumn],
-    widths: &BTreeMap<String, Pixels>,
-) {
-    for column in columns {
-        if let Some(width) = widths.get(column.key.as_ref()) {
-            column.width = *width;
-        }
-    }
+/// 数据页列宽自适应的上下限与取样行数。
+///
+/// 上限避免长文本列占满整屏；只读前 200 行，翻页后不再为整页重新估算。
+const DATA_TABLE_FIT_MIN_WIDTH: f32 = 80.;
+const DATA_TABLE_FIT_MAX_WIDTH: f32 = 400.;
+const DATA_TABLE_FIT_ROWS: usize = 200;
+
+/// 估算文字宽度：ASCII 按 0.55em，CJK/emoji 按 1em。
+///
+/// 重建表格时拿不到 `Window` 逐字排版，按字符估算（与 dbdelve 同一思路）；
+/// 偏差由列宽上下限和省略号兜底。
+fn estimated_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars()
+        .map(|ch| if ch.is_ascii() { 0.55 } else { 1.0 } * font_size)
+        .sum()
+}
+
+/// 按表头和前若干行的内容估算数据页各列宽度。
+///
+/// 只用于数据页：查询结果列多且按屏复用宽度，不适合每页重新估算。
+/// 返回的宽度与 `delegate.columns` 一一对应；行号列等没有源列的保持原宽。
+fn fitted_data_table_column_widths(
+    delegate: &DataPageTableDelegate,
+    ui_scale: f32,
+) -> Vec<Pixels> {
+    let padding = data_table_cell_padding();
+    let padding_width = f32::from(padding.left) + f32::from(padding.right);
+    delegate
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(col_ix, column)| {
+            let Some(source_col) = delegate
+                .source_column_indexes
+                .get(col_ix)
+                .copied()
+                .flatten()
+            else {
+                return column.width;
+            };
+            let mut width = estimated_text_width(
+                localized_column_header(column.name.as_ref()).as_ref(),
+                11. * ui_scale,
+            );
+            let type_name = delegate
+                .column_types
+                .get(col_ix)
+                .map(String::as_str)
+                .unwrap_or_default();
+            if delegate.header_actions && !type_name.is_empty() {
+                width = width.max(estimated_text_width(type_name, 9. * ui_scale));
+            }
+            // 表头右侧固定三个 20px 动作按钮、按钮间 2px 间隔与文本区间距。
+            if delegate.header_actions {
+                width += 3. * 20. + 2. * 2. + 4.;
+            }
+            // 留 8px 余量，避免单元格分隔线与亚像素舍入把最后一个字截掉。
+            width += padding_width + 8.;
+            for row in delegate.page.rows.iter().take(DATA_TABLE_FIT_ROWS) {
+                if let Some(value) = row.values.get(source_col) {
+                    width = width.max(
+                        estimated_text_width(&data_cell_clipped_text(value), 12. * ui_scale)
+                            + padding_width
+                            + 8.,
+                    );
+                }
+            }
+            fitted_data_table_width(width, ui_scale)
+        })
+        .collect()
+}
+
+/// 把估算出的内容宽度夹到数据页列宽上下限内。
+fn fitted_data_table_width(content_width: f32, ui_scale: f32) -> Pixels {
+    px(content_width.clamp(
+        DATA_TABLE_FIT_MIN_WIDTH * ui_scale,
+        DATA_TABLE_FIT_MAX_WIDTH * ui_scale,
+    ))
 }
 
 fn apply_data_table_column_widths_from_list(columns: &mut [TableColumn], widths: &[Pixels]) {
@@ -559,6 +725,7 @@ impl TableDelegate for TableInfoTableDelegate {
 
         div()
             .id(("table-info-row", row_ix))
+            .when(row_ix % 2 == 1, |row| row.bg(table_row_stripe_bg(cx)))
             .when(highlighted, |row| row.bg(cx.theme().table_hover))
     }
 
@@ -996,6 +1163,28 @@ mod data_cell_clip_tests {
             DATA_CELL_DISPLAY_LIMIT
         );
         assert!(clipped.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod data_table_fit_width_tests {
+    use super::*;
+
+    #[test]
+    fn estimated_width_counts_cjk_as_a_full_em() {
+        assert!((estimated_text_width("abcd", 10.) - 22.).abs() < 0.01);
+        assert!((estimated_text_width("中文", 10.) - 20.).abs() < 0.01);
+    }
+
+    #[test]
+    fn fitted_width_clamps_to_the_bounds_and_scales_with_the_ui_font() {
+        assert_eq!(fitted_data_table_width(10., 1.), px(DATA_TABLE_FIT_MIN_WIDTH));
+        assert_eq!(fitted_data_table_width(10_000., 1.), px(DATA_TABLE_FIT_MAX_WIDTH));
+        assert_eq!(
+            fitted_data_table_width(10., 1.25),
+            px(DATA_TABLE_FIT_MIN_WIDTH * 1.25)
+        );
+        assert_eq!(fitted_data_table_width(240., 1.), px(240.));
     }
 }
 

@@ -97,27 +97,29 @@ fn handle_tray_menu_events(cx: &mut App) {
     }
 }
 
-fn activate_main_window(cx: &mut App) {
-    cx.activate(true);
-    if let Some(window) = cx
-        .window_stack()
-        .and_then(|windows| windows.into_iter().next())
-        .or_else(|| cx.windows().into_iter().next())
-    {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
-    }
-}
-
+/// 关闭主窗口：按设置选择隐藏到托盘或走统一退出流程。
+///
+/// 退出走 `request_app_quit`，未保存内容仍会弹出确认；直接 `cx.quit()` 会绕过确认。
 #[cfg(target_os = "macos")]
 fn install_close_to_tray(window: &Window, cx: &mut App) {
     window.on_window_should_close(cx, |window, cx| {
-        // 关闭到托盘不等于退出，但先把当前标签与草稿记下来。
-        if let Some(root) = window.root::<Root>().flatten()
-            && let Some(main) = navicat_main_from_root(&root.read(cx))
-        {
-            main.update(cx, |main, _| main.save_workspace_snapshot());
+        let close_to_tray = window
+            .root::<Root>()
+            .flatten()
+            .and_then(|root| navicat_main_from_root(root.read(cx)))
+            .map(|main| main.read(cx).controller.state().settings.close_to_tray)
+            .unwrap_or(true);
+        if close_to_tray {
+            // 关闭到托盘不等于退出，但先把当前标签与草稿记下来。
+            if let Some(root) = window.root::<Root>().flatten()
+                && let Some(main) = navicat_main_from_root(&root.read(cx))
+            {
+                main.update(cx, |main, _| main.save_workspace_snapshot());
+            }
+            cx.hide();
+        } else {
+            cx.defer(request_app_quit);
         }
-        cx.hide();
         false
     });
 }

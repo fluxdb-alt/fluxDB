@@ -43,7 +43,8 @@ use fluxdb_core::{
     UserAdminSqlDialect, UserFacingError, UserRoleMember, UserRoleMembership, WorkbenchHistoryItem,
     WorkbenchHistoryScope, WorkbenchHistoryStore, WriteCommit, WriteReviewOutcome,
     WriteRiskDecision, WriteRiskFacts, database_user_admin_provider, grants_from_query_result,
-    role_memberships_from_grants, set_sqlite_attached_database, sqlite_attached_database_path,
+    reversed_sort_specs, role_memberships_from_grants, set_sqlite_attached_database,
+    sqlite_attached_database_path,
 };
 pub use fluxdb_core::{
     TableDataImport, TableImportFormat, TableImportProgress, TableImportReport, TableImportRequest,
@@ -80,6 +81,7 @@ include!("parts/create_table_postgres.rs");
 include!("parts/create_table_postgres_design.rs");
 include!("parts/create_table_dameng.rs");
 include!("parts/create_table_oracle.rs");
+include!("parts/create_table_clickhouse.rs");
 include!("parts/controller.rs");
 include!("parts/data_editor.rs");
 include!("parts/cell_content_store.rs");

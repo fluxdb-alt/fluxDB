@@ -18,6 +18,7 @@ mod backup_restore {
     include!("backup_restore/format.rs");
     include!("backup_restore/process.rs");
     include!("backup_restore/scope.rs");
+    include!("backup_restore/clickhouse.rs");
     include!("backup_restore/providers.rs");
     include!("backup_restore/dameng.rs");
     include!("backup_restore/sqlserver.rs");

@@ -530,6 +530,12 @@ fn alias_position_candidates(ctx: &SlotContext<'_>) -> Vec<Candidate> {
         "GROUP BY",
         "ORDER BY",
         "LIMIT",
+        // ClickHouse 表名后的子句；词表里没有该词的方言会在下面被过滤掉。
+        "PREWHERE",
+        "FINAL",
+        "SAMPLE",
+        "ARRAY JOIN",
+        "SETTINGS",
     ] {
         if ctx.dialect.keywords().contains(&keyword) {
             candidates.push(

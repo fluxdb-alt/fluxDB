@@ -82,6 +82,7 @@ impl NavicatMain {
                         .iter()
                         .any(|tab| tab.id == tab_id);
                     if tab_still_exists {
+                        let loaded = result.is_ok();
                         let event = this
                             .controller
                             .dispatch(AppCommand::FinishDataPageLoad {
@@ -90,6 +91,9 @@ impl NavicatMain {
                                 result,
                             });
                         this.apply_app_event(&event, cx);
+                        if loaded {
+                            this.maybe_auto_count_data_rows(tab_id, cx);
+                        }
                     }
                     cx.notify();
                 });
@@ -265,7 +269,7 @@ impl NavicatMain {
     }
 
     fn refresh_data_table_state(&mut self, tab_id: TabId, page: &DataPage, cx: &mut Context<Self>) {
-        let Some(table_state) = self.data_table_states.get(&tab_id) else {
+        let Some(table_state) = self.data_table_states.get(&tab_id).cloned() else {
             return;
         };
         let redis_table_width = table_state.read(cx).delegate().redis_table_width();
@@ -300,7 +304,7 @@ impl NavicatMain {
         );
         self.apply_foreign_key_targets_to_delegate(tab_id, &mut delegate);
         if !delegate.redis_page {
-            self.apply_data_table_column_widths(&mut delegate);
+            self.apply_data_table_column_widths(&mut delegate, cx);
         }
         table_state.update(cx, |table, cx| {
             let old = table.delegate();

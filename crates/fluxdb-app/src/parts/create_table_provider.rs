@@ -18,6 +18,8 @@ pub trait CreateTableProvider {
 pub struct CreateTableTypeCapabilities {
     pub length: bool,
     pub bit_length: bool,
+    /// 字符长度是否支持 `CHAR` / `BYTE` 单位（目前仅达梦）。
+    pub length_unit: bool,
     pub scale: bool,
     pub text_options: bool,
     pub key_length: bool,
@@ -103,9 +105,8 @@ pub fn create_table_provider(kind: DatabaseKind) -> &'static dyn CreateTableProv
         DatabaseKind::Dameng => &DAMENG_CREATE_TABLE_PROVIDER,
         DatabaseKind::SqlServer => &SQLSERVER_CREATE_TABLE_PROVIDER,
         DatabaseKind::Oracle => &ORACLE_CREATE_TABLE_PROVIDER,
-        DatabaseKind::MongoDb | DatabaseKind::Redis => {
-            &UNSUPPORTED_CREATE_TABLE_PROVIDER
-        }
+        DatabaseKind::ClickHouse => &CLICKHOUSE_CREATE_TABLE_PROVIDER,
+        DatabaseKind::MongoDb | DatabaseKind::Redis => &UNSUPPORTED_CREATE_TABLE_PROVIDER,
     }
 }
 
@@ -206,6 +207,7 @@ impl CreateTableProvider for DamengCreateTableProvider {
         let base = create_table_base_type(data_type);
         CreateTableTypeCapabilities {
             length: dameng_supports_length(&base),
+            length_unit: dameng_supports_char_unit(&base),
             scale: dameng_supports_scale(&base),
             number_options: dameng_supports_scale(&base),
             auto_increment: dameng_is_integer_type(&base),
@@ -337,6 +339,7 @@ impl CreateTableProvider for PostgresCreateTableProvider {
         CreateTableTypeCapabilities {
             length,
             bit_length,
+            length_unit: false,
             scale,
             text_options: false,
             key_length: false,
@@ -492,6 +495,7 @@ impl CreateTableProvider for MySqlCreateTableProvider {
         CreateTableTypeCapabilities {
             length: create_table_mysql_supports_length(data_type),
             bit_length,
+            length_unit: false,
             scale: create_table_mysql_supports_scale(data_type),
             text_options: create_table_mysql_is_text_type(data_type),
             key_length: create_table_mysql_supports_key_length(data_type),

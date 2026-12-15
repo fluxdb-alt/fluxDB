@@ -524,7 +524,7 @@ impl SqlAdapter {
         // 表/列/模式等标识符候选点击插入时补引号（与解析器补全路径一致）：MySQL 反引号，
         // 其余（SQLite/PostgreSQL 等）双引号。函数/关键字保持原样，避免 `COUNT`() 被误引号。
         let quote = |name: &str| match self.dialect {
-            SqlDialect::Mysql => format!("`{name}`"),
+            SqlDialect::Mysql | SqlDialect::ClickHouse => format!("`{name}`"),
             _ => format!("\"{name}\""),
         };
         for item in &mut items {
@@ -794,6 +794,7 @@ fn completion_dialect(dialect: SqlDialect) -> &'static dyn fluxdb_completion::Co
         SqlDialect::Sqlite => &fluxdb_completion::SQLITE,
         SqlDialect::Oracle => &fluxdb_completion::ORACLE,
         SqlDialect::Dameng => &fluxdb_completion::DAMENG,
+        SqlDialect::ClickHouse => &fluxdb_completion::CLICKHOUSE,
     }
 }
 

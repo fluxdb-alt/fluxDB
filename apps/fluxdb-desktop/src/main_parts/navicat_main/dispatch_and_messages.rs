@@ -15,9 +15,16 @@ impl NavicatMain {
             .iter()
             .map(|tab| tab.id)
             .collect::<Vec<_>>();
+        let auto_commit_tab = self.auto_commit_edit_tab(&command);
         let event = self.controller.dispatch(command);
         self.apply_app_event(&event, cx);
         self.apply_closed_tabs(previous_tabs.clone(), cx);
+        // 编辑落定后立刻提交；只在命令成功时触发，失败不改动仍是内存态。
+        if let Some(tab_id) = auto_commit_tab
+            && matches!(&event, AppEvent::TabActivated(_))
+        {
+            self.auto_apply_data_changes(tab_id, cx);
+        }
         let current_tabs = self
             .controller
             .state()
@@ -233,8 +240,24 @@ impl NavicatMain {
             {
                 continue;
             }
+            // 每个标签的自动提交开关只属于该标签的生命周期。
+            self.auto_commit_data_tabs.remove(&tab_id);
             self.apply_app_event(&AppEvent::TabClosed(tab_id), cx);
         }
+    }
+
+    /// 本次命令是否是一次数据编辑，且该标签开了「编辑即提交」。
+    fn auto_commit_edit_tab(&self, command: &AppCommand) -> Option<TabId> {
+        let tab_id = match command {
+            AppCommand::EditDataCell { tab_id, .. }
+            | AppCommand::InsertDataRow { tab_id, .. }
+            | AppCommand::CloneDataRow { tab_id, .. }
+            | AppCommand::DeleteDataRow { tab_id, .. } => *tab_id,
+            _ => return None,
+        };
+        self.auto_commit_data_tabs
+            .contains(&tab_id)
+            .then_some(tab_id)
     }
 
     fn active_cell_detail_edit_value(&self, cx: &App) -> Option<String> {
@@ -1709,6 +1732,9 @@ impl NavicatMain {
                 self.data_filter_applying_tabs.remove(tab_id);
                 self._data_filter_apply_tasks.remove(&tab_id.0);
                 self._data_filter_apply_generations.remove(&tab_id.0);
+                self.data_total_rows.remove(tab_id);
+                self._data_total_count_tasks.remove(tab_id);
+                self._data_total_count_generations.remove(tab_id);
                 self.data_search_panels.remove(tab_id);
                 self.data_search_queries.remove(tab_id);
                 self.data_search_active_matches.remove(tab_id);
@@ -1735,6 +1761,13 @@ impl NavicatMain {
                 self.tab_order.retain(|order_tab_id| order_tab_id != tab_id);
                 if self.field_filter_popover == Some(*tab_id) {
                     self.field_filter_popover = None;
+                }
+                if self.field_jump_popover == Some(*tab_id) {
+                    self.field_jump_popover = None;
+                    self.field_jump_search.clear();
+                    self.field_jump_selected = 0;
+                    self.field_jump_restore_x = None;
+                    self.field_jump_restore_visible = None;
                 }
                 if self
                     .data_filter_popover

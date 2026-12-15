@@ -1,3 +1,15 @@
+/// 激活应用与主窗口（托盘、文件关联/第二实例转发共用）。
+fn activate_main_window(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx
+        .window_stack()
+        .and_then(|windows| windows.into_iter().next())
+        .or_else(|| cx.windows().into_iter().next())
+    {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
 fn platform_titlebar_options() -> TitlebarOptions {
     TitlebarOptions {
         title: Some(tr("app.window_title")),
@@ -468,6 +480,10 @@ fn register_shortcuts(cx: &mut App, settings: &Settings) {
             QueryHistoryQuickSearchConfirm,
             Some("QueryHistoryQuickSearch"),
         ),
+        KeyBinding::new("up", FieldJumpPrevious, Some("FieldJump")),
+        KeyBinding::new("down", FieldJumpNext, Some("FieldJump")),
+        KeyBinding::new("enter", FieldJumpConfirm, Some("FieldJump")),
+        KeyBinding::new("escape", FieldJumpCancel, Some("FieldJump")),
         KeyBinding::new("up", QuickOpenTablePrevious, Some("QuickOpenTable")),
         KeyBinding::new("down", QuickOpenTableNext, Some("QuickOpenTable")),
         KeyBinding::new("enter", QuickOpenTableConfirm, Some("QuickOpenTable")),
@@ -510,6 +526,16 @@ fn register_shortcuts(cx: &mut App, settings: &Settings) {
             "enter",
             DeleteConnectionShortcut,
             Some("DeleteConnectionModal"),
+        ),
+        KeyBinding::new(
+            "enter",
+            DeleteConnectionShortcut,
+            Some("SaveQueryRenameModal"),
+        ),
+        KeyBinding::new(
+            "enter",
+            DeleteConnectionShortcut,
+            Some("DeleteSavedQueryModal"),
         ),
         KeyBinding::new("up", TableShortcutPickerPrevious, Some("TableShortcutPicker")),
         KeyBinding::new("down", TableShortcutPickerNext, Some("TableShortcutPicker")),

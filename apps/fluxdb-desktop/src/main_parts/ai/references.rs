@@ -481,6 +481,7 @@ fn ai_reference_badge(kind: &str, colors: UiColors) -> gpui::AnyElement {
         "schema" => tr("app.ai.chat.reference.kind.schema"),
         "table" => tr("app.ai.chat.reference.kind.table"),
         "view" => tr("app.ai.chat.reference.kind.view"),
+        "dictionary" => tr("app.ai.chat.reference.kind.dictionary"),
         "collection" => tr("app.ai.chat.reference.kind.collection"),
         "redis_db" => tr("app.ai.chat.reference.kind.redis_db"),
         "redis_key" => tr("app.ai.chat.reference.kind.redis_key"),

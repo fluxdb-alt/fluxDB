@@ -7,12 +7,65 @@ impl NavicatMain {
         cx: &mut Context<Self>,
     ) {
         self.data_cell_editing = Some(state);
+        self.data_cell_batch_edit_rows = None;
         self.temporal_part_editing = None;
         self.data_cell_edit_input.update(cx, |input, cx| {
             input.set_value(value, window, cx);
             input.focus(window, cx);
         });
         cx.notify();
+    }
+
+    /// 打开单格内联编辑，同时标记表格的 `editing_cell` 让覆盖输入框渲染出来。
+    fn begin_data_cell_edit_in_table(
+        &mut self,
+        state: DataCellEditState,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_data_cell_edit(state, value, window, cx);
+        if let Some(table_state) = self.active_data_table_state(state.tab_id) {
+            table_state.update(cx, |table, cx| {
+                table.delegate_mut().editing_cell = Some(state);
+                table.refresh(cx);
+            });
+        }
+    }
+
+    /// 打开全量/多行单元格编辑器：数据页走详情抽屉，查询结果走结果单元格详情。
+    fn open_data_cell_detail(
+        &mut self,
+        state: DataCellEditState,
+        cells_editable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !cells_editable {
+            self.query_result_cell_detail.insert(
+                QueryPaneKey::new(state.tab_id, state.pane_id),
+                QueryResultCellDetail {
+                    row: state.source_row,
+                    column: state.source_col,
+                },
+            );
+            cx.notify();
+            return;
+        }
+        self.dispatch(
+            AppCommand::OpenCellDetail {
+                tab_id: state.tab_id,
+                row: state.source_row,
+                column: state.source_col,
+            },
+            cx,
+        );
+        let event = self
+            .controller
+            .dispatch(AppCommand::StartCellDetailEdit(state.tab_id));
+        if let AppEvent::Failed(error) = &event {
+            self.show_message(error.message.clone(), AppMessageKind::Warning, cx);
+        }
+        self.apply_app_event(&event, cx);
     }
 
     fn commit_data_cell_edit(&mut self, cx: &mut Context<Self>) {
@@ -28,10 +81,13 @@ impl NavicatMain {
             return true;
         };
         let value = self.data_cell_edit_input.read(cx).value().to_string();
-        if self
-            .current_data_cell_value(editing)
-            .as_ref()
-            .is_some_and(|current| data_cell_edit_text_unchanged(current, value.as_str()))
+        // 批量填充时目标行里可能有值与输入相同、有的不同，不能按当前格短路。
+        let batch_edit = self.data_cell_batch_edit_rows.is_some();
+        if !batch_edit
+            && self
+                .current_data_cell_value(editing)
+                .as_ref()
+                .is_some_and(|current| data_cell_edit_text_unchanged(current, value.as_str()))
         {
             if refresh_table {
                 self.refresh_active_data_table(editing.tab_id, cx);
@@ -130,15 +186,31 @@ impl NavicatMain {
     ) {
         self.data_cell_editing = None;
         self.temporal_part_editing = None;
-        self.dispatch(
-            AppCommand::EditDataCell {
-                tab_id: editing.tab_id,
-                row: editing.source_row,
-                column: editing.source_col,
-                value,
-            },
-            cx,
-        );
+        let batch_rows = self.data_cell_batch_edit_rows.take();
+        if let Some(rows) = batch_rows {
+            // ponytail: 逐行发命令，几十行够用；超大选区再改成批量命令。
+            for row in rows {
+                self.dispatch(
+                    AppCommand::EditDataCell {
+                        tab_id: editing.tab_id,
+                        row,
+                        column: editing.source_col,
+                        value: value.clone(),
+                    },
+                    cx,
+                );
+            }
+        } else {
+            self.dispatch(
+                AppCommand::EditDataCell {
+                    tab_id: editing.tab_id,
+                    row: editing.source_row,
+                    column: editing.source_col,
+                    value,
+                },
+                cx,
+            );
+        }
         if refresh_table {
             self.refresh_active_data_table(editing.tab_id, cx);
         }
@@ -149,6 +221,7 @@ impl NavicatMain {
         let Some(editing) = self.data_cell_editing.take() else {
             return false;
         };
+        self.data_cell_batch_edit_rows = None;
         self.temporal_part_editing = None;
         self.refresh_active_data_table(editing.tab_id, cx);
         cx.notify();

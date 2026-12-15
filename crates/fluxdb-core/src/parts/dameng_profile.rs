@@ -42,7 +42,7 @@ impl Default for DamengBasicOptions {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DamengAdvancedOptions {
     pub connect_timeout_secs: u32,
-    /// 0 表示不设置语句超时；>0 时在客户端侧中止等待。
+    /// 0 表示不设置语句超时；>0 时在客户端侧中止等待。驱动仍保留 300s socket 上限兜底。
     pub query_timeout_secs: u32,
     /// 服务器字符集提示；空表示由驱动握手自动检测。
     pub encoding: String,

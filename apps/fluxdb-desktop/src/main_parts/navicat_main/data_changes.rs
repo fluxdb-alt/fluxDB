@@ -46,6 +46,17 @@ impl NavicatMain {
             })
     }
 
+    /// 提交改动是否可能改变当前结果的总行数：增删一定影响；
+    /// 更新只在有筛选时可能让行进出结果集，纯排序不受影响。
+    fn data_changes_affect_row_count(&self, tab_id: TabId) -> bool {
+        self.data_change_preview_for_tab(tab_id)
+            .is_some_and(|(_, changes)| {
+                !changes.inserts.is_empty()
+                    || !changes.deletes.is_empty()
+                    || (!changes.updates.is_empty() && self.data_filter_is_active(tab_id))
+            })
+    }
+
     fn request_apply_data_changes(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         if self.data_change_preview_for_tab(tab_id).is_some() {
             self.pending_apply_data_changes = Some(tab_id);
@@ -62,6 +73,7 @@ impl NavicatMain {
             return;
         }
         let query_refresh = self.active_query_result_refresh_request(tab_id);
+        let row_count_may_change = self.data_changes_affect_row_count(tab_id);
         // 写入与提交后的重载都要访问数据库，放在后台线程执行：数据库响应慢时
         // 界面保持可交互，确认框转为「提交中…」而不是卡住整个前端。
         // `pending_apply_data_changes` 保留到回桥，保证提交期间确认框持续可见。
@@ -91,7 +103,14 @@ impl NavicatMain {
                     AppCommand::FinishApplyDataChanges { tab_id, result },
                     cx,
                 );
-                this.finish_apply_data_changes(tab_id, event, query_refresh, window, cx);
+                this.finish_apply_data_changes(
+                    tab_id,
+                    event,
+                    query_refresh,
+                    row_count_may_change,
+                    Some(window),
+                    cx,
+                );
                 cx.notify();
             });
         });
@@ -104,13 +123,20 @@ impl NavicatMain {
         tab_id: TabId,
         event: AppEvent,
         query_refresh: Option<QueryResultRefreshRequest>,
-        window: &mut Window,
+        row_count_may_change: bool,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         self.apply_app_event(&event, cx);
+        if row_count_may_change && !matches!(&event, AppEvent::Failed(_)) {
+            // 行数或筛选结果变了，旧总数失效；小表继续后台重算。
+            self.invalidate_data_total_rows(tab_id);
+            self.maybe_auto_count_data_rows(tab_id, cx);
+        }
         self.refresh_active_data_table(tab_id, cx);
         // 提交失败用 Alert 弹框而不是轻量 toast：写入失败意味着改动仍留在编辑器里，
         // 需要用户明确知晓并处理，不能像轻量反馈一样几秒后自动消失。
+        // 自动提交路径没有确认框窗口可挂 Alert，退回轻量提示（改动同样保留）。
         if let AppEvent::Failed(error) = &event {
             let title = if error.title.is_empty() {
                 tr("app.query.error.submit").to_string()
@@ -124,15 +150,20 @@ impl NavicatMain {
                 _ => error.message.clone(),
             };
             let description = localize_backend_error_text(&description);
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                alert
-                    .title(title.clone())
-                    .description(description.clone())
-                    .ok_text(tr("app.data.action.acknowledge"))
-                    .show_cancel(false)
-                    .close_button(true)
-                    .keyboard(true)
-            });
+            match window {
+                Some(window) => {
+                    window.open_alert_dialog(cx, move |alert, _, _| {
+                        alert
+                            .title(title.clone())
+                            .description(description.clone())
+                            .ok_text(tr("app.data.action.acknowledge"))
+                            .show_cancel(false)
+                            .close_button(true)
+                            .keyboard(true)
+                    });
+                }
+                None => self.show_message(description, AppMessageKind::Error, cx),
+            }
         }
         if !matches!(event, AppEvent::Failed(_))
             && let Some(request) = query_refresh
@@ -144,6 +175,64 @@ impl NavicatMain {
     /// 该标签是否有改动正在提交（用于提交按钮 loading/disabled 与重复提交拦截）。
     fn data_change_apply_in_flight(&self, tab_id: TabId) -> bool {
         self.data_change_apply_tasks.contains_key(&tab_id.0)
+    }
+
+    /// 设置「编辑即提交」：只影响该标签，默认关闭，关标签即丢弃。
+    fn set_data_auto_commit(&mut self, tab_id: TabId, enabled: bool, cx: &mut Context<Self>) {
+        if enabled {
+            self.auto_commit_data_tabs.insert(tab_id);
+        } else {
+            self.auto_commit_data_tabs.remove(&tab_id);
+        }
+        cx.notify();
+    }
+
+    /// 编辑落定后立即提交：复用与手动提交相同的 apply 路径，只是不弹确认框。
+    fn auto_apply_data_changes(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.data_change_apply_tasks.contains_key(&tab_id.0)
+            || self.data_change_preview_for_tab(tab_id).is_none()
+        {
+            return;
+        }
+        let query_refresh = self.active_query_result_refresh_request(tab_id);
+        let row_count_may_change = self.data_changes_affect_row_count(tab_id);
+        self.dispatch(AppCommand::StartApplyDataChanges(tab_id), cx);
+        let sort = self.data_sort_specs_for_tab(tab_id);
+        let filters = self.data_filter_specs_for_tab(tab_id);
+        let mut controller = self.controller.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    controller.run_apply_data_changes_command(tab_id, sort, filters)
+                })
+                .await;
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            view.update(cx, |this, cx| {
+                this.data_change_apply_tasks.remove(&tab_id.0);
+                let event =
+                    this.dispatch(AppCommand::FinishApplyDataChanges { tab_id, result }, cx);
+                let succeeded = !matches!(&event, AppEvent::Failed(_));
+                this.finish_apply_data_changes(
+                    tab_id,
+                    event,
+                    query_refresh,
+                    row_count_may_change,
+                    None,
+                    cx,
+                );
+                // 提交期间开关仍开着且又攒下改动时继续提交；失败不自动重试。
+                if succeeded
+                    && this.auto_commit_data_tabs.contains(&tab_id)
+                    && this.data_change_preview_for_tab(tab_id).is_some()
+                {
+                    this.auto_apply_data_changes(tab_id, cx);
+                }
+                cx.notify();
+            });
+        });
+        self.data_change_apply_tasks.insert(tab_id.0, task);
     }
 
     fn active_query_result_refresh_request(
@@ -210,7 +299,34 @@ impl NavicatMain {
     }
 
     fn request_data_editor_refresh(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
-        self.apply_data_filter_and_sort(tab_id, cx);
+        // 刷新/翻页不改筛选条件，不能复用 `apply_data_filter_and_sort`
+        //（那条路径会让总行数失效，导致每次翻页都重新统计）。
+        if self.request_dirty_data_action(
+            PendingDirtyDataAction::RefreshDataPage {
+                tab_id,
+                invalidate_total: false,
+            },
+            cx,
+        ) {
+            return;
+        }
+        self.perform_data_filter_and_sort(tab_id, cx);
+    }
+
+    /// 用户主动刷新：数据可能已被其他客户端改过，旧总数必须重算。
+    /// 翻页仍走 `request_data_editor_refresh`，保留已统计的总数。
+    fn request_data_editor_manual_refresh(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.request_dirty_data_action(
+            PendingDirtyDataAction::RefreshDataPage {
+                tab_id,
+                invalidate_total: true,
+            },
+            cx,
+        ) {
+            return;
+        }
+        self.invalidate_data_total_rows(tab_id);
+        self.perform_data_filter_and_sort(tab_id, cx);
     }
 
     fn request_data_editor_pagination(
@@ -218,29 +334,39 @@ impl NavicatMain {
         tab_id: TabId,
         offset: u64,
         limit: u64,
+        from_end: bool,
         cx: &mut Context<Self>,
     ) {
         let action = PendingDirtyDataAction::SetPagination {
             tab_id,
             offset,
             limit,
+            from_end,
         };
         if self.request_dirty_data_action(action, cx) {
             return;
         }
-        self.perform_data_editor_pagination(tab_id, offset, limit, cx);
+        self.perform_data_editor_pagination(tab_id, offset, limit, from_end, cx);
     }
 
     fn sync_data_page_input_value(
         &mut self,
         offset: u64,
         limit: u64,
+        from_end: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page_no = data_page_number(offset, limit);
         self.data_page_input.update(cx, |input, cx| {
-            input.set_value(page_no.to_string(), window, cx);
+            if from_end {
+                // 倒推分页不知道总页数，页码框只保留「末页」占位；用户输入页码即回到从起始端分页。
+                input.set_value("", window, cx);
+                input.set_placeholder(tr("app.pagination.last_short"), window, cx);
+            } else {
+                let page_no = data_page_number(offset, limit);
+                input.set_value(page_no.to_string(), window, cx);
+                input.set_placeholder("", window, cx);
+            }
         });
     }
 
@@ -249,17 +375,19 @@ impl NavicatMain {
         tab_id: TabId,
         offset: u64,
         limit: u64,
+        from_end: bool,
         cx: &mut Context<Self>,
     ) {
         let _ = self.controller.dispatch(AppCommand::SetDataPagePagination {
             tab_id,
             offset,
             limit,
+            from_end,
         });
         self.request_data_editor_refresh(tab_id, cx);
     }
 
-    fn active_data_editor_page_context(&self) -> Option<(TabId, u64, u64)> {
+    fn active_data_editor_page_context(&self) -> Option<(TabId, u64, u64, bool)> {
         self.controller.state().active_tab().and_then(|tab| {
             let TabKind::DataEditor(editor) = &tab.kind else {
                 return None;
@@ -270,7 +398,12 @@ impl NavicatMain {
                 .map(|page| (page.offset, page.limit))
                 .unwrap_or((editor.pagination.offset, editor.pagination.limit));
             let limit = data_page_limit(limit);
-            Some((tab.id, data_page_number(offset, limit), limit))
+            Some((
+                tab.id,
+                data_page_number(offset, limit),
+                limit,
+                editor.pagination.from_end,
+            ))
         })
     }
 
@@ -285,16 +418,18 @@ impl NavicatMain {
                 tab_id: TabId,
                 current_page: u64,
                 limit: u64,
+                from_end: bool,
             },
             QueryResult(QueryResultRefreshRequest),
         }
 
         let target = self
             .active_data_editor_page_context()
-            .map(|(tab_id, current_page, limit)| PageInputTarget::DataEditor {
+            .map(|(tab_id, current_page, limit, from_end)| PageInputTarget::DataEditor {
                 tab_id,
                 current_page,
                 limit,
+                from_end,
             })
             .or_else(|| {
                 let tab_id = self.controller.state().active_tab()?.id;
@@ -319,20 +454,34 @@ impl NavicatMain {
             Ok(page_no) if page_no > 0 => page_no,
             _ => {
                 self.show_message(tr("app.data.error.page_positive").as_ref(), AppMessageKind::Warning, cx);
+                let from_end = matches!(
+                    &target,
+                    PageInputTarget::DataEditor {
+                        from_end: true,
+                        ..
+                    }
+                );
                 self.data_page_input.update(cx, |input, cx| {
-                    input.set_value(current_page.to_string(), window, cx);
+                    if from_end {
+                        input.set_value("", window, cx);
+                        input.set_placeholder(tr("app.pagination.last_short"), window, cx);
+                    } else {
+                        input.set_value(current_page.to_string(), window, cx);
+                        input.set_placeholder("", window, cx);
+                    }
                 });
                 return;
             }
         };
-        let page_no = data_page_supported_number(page_no);
         self.data_page_input.update(cx, |input, cx| {
             input.set_value(page_no.to_string(), window, cx);
+            input.set_placeholder("", window, cx);
         });
-        let offset = data_page_offset_for_supported_page(page_no, limit);
+        // 页码始终是从起始端计的绝对页；输入即退出倒推模式。
+        let offset = data_page_offset_for_page(page_no, limit);
         match target {
             PageInputTarget::DataEditor { tab_id, .. } => {
-                self.request_data_editor_pagination(tab_id, offset, limit, cx);
+                self.request_data_editor_pagination(tab_id, offset, limit, false, cx);
             }
             PageInputTarget::QueryResult(mut request) => {
                 request.offset = offset;
@@ -368,6 +517,16 @@ impl NavicatMain {
     ) {
         match action {
             PendingDirtyDataAction::ApplyFilterSort(tab_id) => {
+                self.invalidate_data_total_rows(tab_id);
+                self.perform_data_filter_and_sort(tab_id, cx);
+            }
+            PendingDirtyDataAction::RefreshDataPage {
+                tab_id,
+                invalidate_total,
+            } => {
+                if invalidate_total {
+                    self.invalidate_data_total_rows(tab_id);
+                }
                 self.perform_data_filter_and_sort(tab_id, cx);
             }
             PendingDirtyDataAction::HeaderSort {
@@ -391,11 +550,16 @@ impl NavicatMain {
                 self.clear_data_filter_and_sort_rules(tab_id, cx);
                 self.perform_data_filter_and_sort(tab_id, cx);
             }
+            PendingDirtyDataAction::ClearFilter(tab_id) => {
+                self.clear_data_filter_rules(tab_id, cx);
+                self.perform_data_filter_and_sort(tab_id, cx);
+            }
             PendingDirtyDataAction::SetPagination {
                 tab_id,
                 offset,
                 limit,
-            } => self.perform_data_editor_pagination(tab_id, offset, limit, cx),
+                from_end,
+            } => self.perform_data_editor_pagination(tab_id, offset, limit, from_end, cx),
         }
     }
 
@@ -439,6 +603,7 @@ impl NavicatMain {
             }],
         );
         self.data_cell_context_menu = None;
+        self.invalidate_data_total_rows(menu.tab_id);
         self.perform_data_filter_and_sort(menu.tab_id, cx);
     }
 
@@ -503,6 +668,7 @@ impl NavicatMain {
             rules.retain(|rule| rule.field.as_deref() != Some(menu.column_name.as_str()));
         }
         self.data_cell_context_menu = None;
+        self.invalidate_data_total_rows(menu.tab_id);
         self.perform_data_filter_and_sort(menu.tab_id, cx);
     }
 

@@ -6,10 +6,21 @@ fn main() {
         std::process::exit(1);
     }
 
+    // 文件关联/命令行传入的 `.sql`：主实例自己打开；第二实例转发给主实例后退出。
+    let startup_sql_files = fluxdb_app::sql_file_paths_from_args(std::env::args_os().skip(1));
+    let (sql_open_tx, sql_open_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
+
     // 单实例守卫最先执行（方案 §12.1 方案 A）：避免第二实例与首实例并发写同一
     // SQLite/配置。第二实例明确提示并退出；锁基础设施失败时降级放行（见 single_instance.rs）。
-    if !acquire_single_instance() {
-        notify_second_instance_and_exit();
+    match acquire_single_instance(sql_open_tx.clone(), &startup_sql_files) {
+        SingleInstance::Primary => {
+            if !startup_sql_files.is_empty() {
+                // 开窗/视图就绪前先入队，窗口创建后由监听任务按序打开。
+                let _ = sql_open_tx.unbounded_send(startup_sql_files);
+            }
+        }
+        SingleInstance::Forwarded => std::process::exit(0),
+        SingleInstance::AlreadyRunning => notify_second_instance_and_exit(),
     }
 
     // 应用数据目录解析失败时明确报错退出（AI-01，方案 §4.1/§10.4-4：启动失败必须有证据），
@@ -45,9 +56,23 @@ fn main() {
         &saved_settings.locale,
     );
 
-    gpui_platform::application()
-        .with_assets(Assets { base: assets_base })
-        .run(move |cx: &mut App| {
+    let application = gpui_platform::application().with_assets(Assets { base: assets_base });
+    // macOS 双击关联文件走 application:openURLs:，不经过 argv；在 run 之前注册，
+    // 冷启动的第一批 URL 也不会丢。视图就绪前先入队，之后统一打开。
+    #[cfg(target_os = "macos")]
+    {
+        let sql_open_tx = sql_open_tx.clone();
+        application.on_open_urls(move |urls| {
+            let paths = urls
+                .iter()
+                .filter_map(|url| fluxdb_app::sql_file_path_from_url(url))
+                .collect::<Vec<_>>();
+            if !paths.is_empty() {
+                let _ = sql_open_tx.unbounded_send(paths);
+            }
+        });
+    }
+    application.run(move |cx: &mut App| {
             set_dock_icon();
             // 组件库必须在首次查找组件文案前完成命名空间扩展。
             extend_component_i18n();
@@ -155,6 +180,8 @@ fn main() {
                     // 首帧后异步恢复查询/工作台历史与保存的查询（不阻塞建窗；
                     // saved_queries 经内部 notify 补显，详见 load_persisted_history_in_background）。
                     view.update(cx, |this, cx| {
+                        // 首个 `.sql` 打开请求可能在窗口创建前已入队（冷启动/关联双击）。
+                        this.listen_sql_open_requests(sql_open_rx, cx);
                         this.load_persisted_history_in_background(cx);
                         // 只维护用户明确接入的客户端，不自动接管检测到的配置。
                         this.sync_mcp_clients(cx);
@@ -977,6 +1004,8 @@ fn navicat_main_new(
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.choice_label")));
     let query_save_name_input =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.query_name")));
+    let saved_query_rename_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.query_name")));
     let sidebar_search_input =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search_table")));
     let sidebar_search_subscription = cx.subscribe(
@@ -1027,6 +1056,16 @@ fn navicat_main_new(
         |this: &mut NavicatMain, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.update_field_filter_search(input.read(cx).value().to_string(), cx);
+            }
+        },
+    );
+    let field_jump_search_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search_field")));
+    let field_jump_search_subscription = cx.subscribe(
+        &field_jump_search_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.update_field_jump_search(input.read(cx).value().to_string(), cx);
             }
         },
     );
@@ -1601,6 +1640,8 @@ fn navicat_main_new(
     // 备份 tab：备注编辑弹框输入。
     let backup_note_edit_input =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.note_clear")));
+    let object_list_search_input = cx
+        .new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search_table")));
     let user_admin_search_input = cx
         .new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.search_user_host")));
     let user_admin_create_user_input =
@@ -2302,6 +2343,22 @@ fn navicat_main_new(
             {
                 form.note = input.read(cx).value().to_string();
                 cx.notify();
+            }
+        },
+    );
+    let object_list_search_subscription = cx.subscribe(
+        &object_list_search_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(tab_id) = this.active_object_list_tab_id()
+            {
+                this.dispatch(
+                    AppCommand::SetObjectListSearch {
+                        tab_id,
+                        search: input.read(cx).value().to_string(),
+                    },
+                    cx,
+                );
             }
         },
     );
@@ -3326,6 +3383,14 @@ fn navicat_main_new(
         _field_filter_search_subscription: field_filter_search_subscription,
         field_filter_search: String::new(),
         field_filter_popover: None,
+        field_jump_search_input,
+        _field_jump_search_subscription: field_jump_search_subscription,
+        field_jump_search: String::new(),
+        field_jump_popover: None,
+        field_jump_selected: 0,
+        field_jump_scroll: ScrollHandle::new(),
+        field_jump_restore_x: None,
+        field_jump_restore_visible: None,
         visible_table_fields: BTreeMap::new(),
         data_filter_value_input,
         _data_filter_value_input_subscription: data_filter_value_input_subscription,
@@ -3349,6 +3414,7 @@ fn navicat_main_new(
         data_cell_edit_input,
         _data_cell_edit_subscription: data_cell_edit_subscription,
         data_cell_editing: None,
+        data_cell_batch_edit_rows: None,
         temporal_part_input,
         _temporal_part_subscription: temporal_part_subscription,
         temporal_part_editing: None,
@@ -3613,6 +3679,9 @@ fn navicat_main_new(
         tab_switcher_selected: 0,
         tab_switcher_scroll: ScrollHandle::new(),
         tab_switcher_scroll_pending: false,
+        first_level_tab_scroll: ScrollHandle::new(),
+        table_tab_scroll: ScrollHandle::new(),
+        tab_scroll_active: None,
         tab_switcher_commit_on_ctrl_release: false,
         query_history_search_input,
         _query_history_search_subscription: query_history_search_subscription,
@@ -3674,6 +3743,12 @@ fn navicat_main_new(
         backup_pending_metas: BTreeMap::new(),
         pending_delete_backup: None,
         pending_exit_confirm: false,
+        object_list_search_input,
+        _object_list_search_subscription: object_list_search_subscription,
+        _object_list_load_tasks: BTreeMap::new(),
+        object_list_name_width: OBJECT_LIST_NAME_WIDTH,
+        object_list_comment_width: OBJECT_LIST_COMMENT_WIDTH,
+        object_list_column_resize_start: None,
         user_admin_search_input,
         _user_admin_search_subscription: user_admin_search_subscription,
         user_admin_create_user_input,
@@ -3827,8 +3902,11 @@ fn navicat_main_new(
         column_choice_value_input,
         column_choice_label_input,
         query_save_name_input,
+        saved_query_rename_input,
         _file_picker_task: None,
         query_files: QueryFilesUi::default(),
+        _sql_open_task: None,
+        sql_association_tip_shown: false,
         _connection_tasks: BTreeMap::new(),
         _tree_refresh_task: None,
         _database_tasks: BTreeMap::new(),
@@ -3920,10 +3998,13 @@ fn navicat_main_new(
         data_cell_context_menu: None,
         data_row_context_menu: None,
         group_context_menu: None,
+        saved_query_context_menu: None,
         pending_query_save: None,
         pending_connection_query_save: None,
         pending_rename_group: None,
         pending_rename_table_folder: None,
+        pending_save_query_rename: None,
+        pending_delete_saved_query: None,
         pending_delete_connection: None,
         server_kill_confirm: None,
         server_maintenance_confirm: None,
@@ -3944,6 +4025,7 @@ fn navicat_main_new(
         data_row_viewer: None,
         pending_dirty_data_action: None,
         pending_apply_data_changes: None,
+        auto_commit_data_tabs: BTreeSet::new(),
         data_change_apply_tasks: BTreeMap::new(),
         pending_query_parameters: None,
         pending_dangerous_query: None,
@@ -4054,6 +4136,7 @@ fn navicat_main_new(
         _data_export_object_select_subscriptions: BTreeMap::new(),
         query_editors: BTreeMap::new(),
         query_statement_statuses: BTreeMap::new(),
+        query_statement_runs_cache: BTreeMap::new(),
         query_execution_sources: BTreeMap::new(),
         query_save_targets: BTreeMap::new(),
         // 初始为空，首帧后由 load_persisted_history_in_background 异步填充。
@@ -4412,6 +4495,9 @@ fn navicat_main_new(
         data_filter_applying_tabs: BTreeSet::new(),
         _data_filter_apply_tasks: BTreeMap::new(),
         _data_filter_apply_generations: BTreeMap::new(),
+        data_total_rows: BTreeMap::new(),
+        _data_total_count_tasks: BTreeMap::new(),
+        _data_total_count_generations: BTreeMap::new(),
         app_message: None,
         _app_message_task: None,
         table_hover_color: None,

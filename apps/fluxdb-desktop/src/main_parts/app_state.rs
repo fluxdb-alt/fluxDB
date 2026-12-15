@@ -25,6 +25,11 @@ enum CreateTableInputKey {
     TableMaxRows(TabId),
     TableMinRows(TabId),
     TableKeyBlockSize(TabId),
+    TableEngineInput(TabId),
+    TableOrderBy(TabId),
+    TablePartitionBy(TabId),
+    TableTtl(TabId),
+    TableSettings(TabId),
     TablePartitionExpression(TabId),
     TablePartitionSql(TabId),
 }
@@ -33,6 +38,7 @@ enum CreateTableInputKey {
 enum CreateTableSelectKey {
     ColumnCharset(TabId, u64),
     ColumnCollation(TabId, u64),
+    ColumnLengthUnit(TabId, u64),
     IndexType(TabId, u64),
     IndexMethod(TabId, u64),
     ForeignKeyReferencedDatabase(TabId, u64),
@@ -109,6 +115,7 @@ enum SettingsPanelSection {
     Editor,
     Shortcuts,
     Appearance,
+    Personalization,
     System,
     Modules,
     HttpEnvironments,
@@ -868,11 +875,13 @@ impl RestoreTab {
 struct BackupForm {
     database_kind: DatabaseKind,
     connection_id: ConnectionId,
+    /// 备份一级目录：打开弹框时由连接配置算好，避免路径构造时再查 controller。
+    connection_folder: String,
     database: Option<String>,
     mode: BackupMode,
     target_dir: String,
     tab: BackupTab,
-    /// 常规：文件名/模板；留空用默认（库名_时间戳.sql）。
+    /// 常规：文件名/模板；留空用默认（时间戳.sql，库名已由所在目录标识）。
     file_name: String,
     /// 对象选择：已勾选的表名集合（`scope_all` 为 false 时生效）。
     selected_tables: BTreeSet<String>,
@@ -984,6 +993,7 @@ enum TableDataExportFormat {
     Sql,
     Txt,
     Csv,
+    Xlsx,
     Json,
     Xml,
 }
@@ -994,6 +1004,7 @@ impl TableDataExportFormat {
             Self::Sql => "SQL",
             Self::Txt => "TXT",
             Self::Csv => "CSV",
+            Self::Xlsx => "XLSX",
             Self::Json => "JSON",
             Self::Xml => "XML",
         }
@@ -1004,18 +1015,26 @@ impl TableDataExportFormat {
             Self::Sql => "sql",
             Self::Txt => "txt",
             Self::Csv => "csv",
+            Self::Xlsx => "xlsx",
             Self::Json => "json",
             Self::Xml => "xml",
         }
     }
 
     fn all() -> &'static [Self] {
-        &[Self::Sql, Self::Txt, Self::Csv, Self::Json, Self::Xml]
+        &[
+            Self::Sql,
+            Self::Txt,
+            Self::Csv,
+            Self::Xlsx,
+            Self::Json,
+            Self::Xml,
+        ]
     }
 
     /// 查询结果导出不提供 SQL INSERT：结果 SQL 没有可写入的目标表名。
     fn query_result_all() -> &'static [Self] {
-        &[Self::Txt, Self::Csv, Self::Json, Self::Xml]
+        &[Self::Txt, Self::Csv, Self::Xlsx, Self::Json, Self::Xml]
     }
 }
 
@@ -1132,6 +1151,13 @@ impl SqlFileEncoding {
     }
 }
 
+/// 侧边栏「查询」节点右键菜单：仅承载已保存查询的身份与弹出位置。
+#[derive(Clone, Copy, Debug)]
+struct SavedQueryContextMenu {
+    query_id: u64,
+    position: Point<Pixels>,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ConnectionContextMenu {
     connection_id: ConnectionId,
@@ -1197,6 +1223,19 @@ struct PendingRenameTableFolder {
     parent_key: String,
     original_name: String,
     name: String,
+}
+
+/// 保存查询重命名弹框：按 id 定位，名称取输入框当前值，不改变查询文本与作用域。
+#[derive(Clone, Debug)]
+struct PendingSaveQueryRename {
+    query_id: u64,
+    error: Option<String>,
+}
+
+/// 保存查询删除确认弹框：只记 id，删除前从列表读取名称展示，避免状态副本过期。
+#[derive(Clone, Copy, Debug)]
+struct PendingDeleteSavedQuery {
+    query_id: u64,
 }
 
 /// MongoDB「重命名集合」弹框。
@@ -1444,6 +1483,14 @@ struct DataCellContextMenu {
     selection_row_count: usize,
     selection_copy_label: Option<String>,
     selection_export_label: Option<String>,
+    /// 批量填充的目标源行（同一列）；多于一行时菜单显示批量项。
+    batch_edit_source_rows: Vec<usize>,
+    /// 右键单元格是否可进内联编辑；控制菜单「编辑」项。
+    cell_editable: bool,
+    /// 右键单元格是否为 NULL；编辑时输入框留空而不是显示 "NULL"。
+    cell_null: bool,
+    /// 右键单元格的内联编辑状态，批量填充复用它打开输入框。
+    edit_state: DataCellEditState,
 }
 
 #[derive(Clone, Debug)]
@@ -1566,6 +1613,10 @@ struct DataRowSnapshot {
 #[derive(Clone, Debug)]
 enum PendingDirtyDataAction {
     ApplyFilterSort(TabId),
+    RefreshDataPage {
+        tab_id: TabId,
+        invalidate_total: bool,
+    },
     HeaderSort {
         tab_id: TabId,
         field: String,
@@ -1582,17 +1633,22 @@ enum PendingDirtyDataAction {
     RemoveContextFilter(DataCellContextMenu),
     RemoveContextSort(DataCellContextMenu),
     ClearFilterSort(TabId),
+    ClearFilter(TabId),
     SetPagination {
         tab_id: TabId,
         offset: u64,
         limit: u64,
+        from_end: bool,
     },
 }
 
 impl PendingDirtyDataAction {
     fn tab_id(&self) -> TabId {
         match self {
-            Self::ApplyFilterSort(tab_id) | Self::ClearFilterSort(tab_id) => *tab_id,
+            Self::ApplyFilterSort(tab_id)
+            | Self::ClearFilterSort(tab_id)
+            | Self::ClearFilter(tab_id) => *tab_id,
+            Self::RefreshDataPage { tab_id, .. } => *tab_id,
             Self::SetPagination { tab_id, .. } => *tab_id,
             Self::HeaderSort { tab_id, .. } => *tab_id,
             Self::ContextFilter { menu, .. }
@@ -1838,6 +1894,8 @@ struct DataPageTableDelegate {
     selected_cells: BTreeSet<(usize, usize)>,
     selected_rows: BTreeSet<usize>,
     selection_anchor: Option<DataTableSelectionAnchor>,
+    /// 左键按下后是否进入拖动框选；Shift/Cmd 追加选区不起拖。
+    drag_selecting: bool,
     hovered_cell: Option<(usize, usize)>,
     search_matches: Vec<DataSearchMatch>,
     active_search_match: Option<DataSearchMatch>,
