@@ -1,9 +1,9 @@
 cask "fluxdb" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.1.22"
-  sha256 arm:   "17c56c2069321661261f3c7b4f3ca1535e9ff86e9554833051abdab5a5e8f436",
-         intel: "48e1293db346f2b5c3eccd1348426e390d3d0a0bd2f23db5b7540be93190b031"
+  version "0.1.22-http.1"
+  sha256 arm:   "3afdbf93186ac9f792511a2da5126ac78d15b8a0b04713dd50796aaafc340262",
+         intel: "1177486871027cbc492156612322747e7c641ce18c3fc26009e4633fe5d0f671"
 
   url "https://github.com/fluxdb-alt/fluxDB/releases/download/v#{version}/FluxDB-#{version}-macos-#{arch}.dmg"
   name "FluxDB"
