@@ -15397,12 +15397,6 @@ impl NavicatMain {
                             )
                     };
                     source_section = source_section.child(request_content);
-                    if selected_request.is_some() {
-                        source_section = source_section.child(hint_row(
-                            tr("app.http.import_custom_hint").to_string(),
-                            colors.muted,
-                        ));
-                    }
                 }
             }
         } else if is_curl {
@@ -15413,6 +15407,7 @@ impl NavicatMain {
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.input_bg)
+                    .overflow_hidden()
                     .font_family(crate::PLATFORM_MONOSPACE_FONT)
                     .child(Textarea::new(&draft.curl_text).h(px(96.))),
             );
@@ -15431,7 +15426,7 @@ impl NavicatMain {
             HttpImportFormat::Postman => tr("app.http.import_hint_postman").to_string(),
             HttpImportFormat::Curl => tr("app.http.import_hint_curl").to_string(),
             HttpImportFormat::YApi => tr("app.http.import_hint_yapi").to_string(),
-            HttpImportFormat::Custom => tr("app.http.import_hint_custom").to_string(),
+            HttpImportFormat::Custom => String::new(),
             HttpImportFormat::Har => match preview_bundle {
                 Some(bundle)
                     if (draft.har_only_xhr || draft.har_skip_static)
@@ -15446,12 +15441,6 @@ impl NavicatMain {
         };
         if !source_hint.is_empty() {
             source_section = source_section.child(hint_row(source_hint, colors.muted));
-        }
-        if is_custom {
-            source_section = source_section.child(hint_row(
-                tr("app.http.import_hint_custom").to_string(),
-                colors.muted,
-            ));
         }
 
         // 选项区：自定义脚本选择 / OpenAPI 接口地址 / HAR 过滤。
