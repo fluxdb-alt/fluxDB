@@ -4191,6 +4191,7 @@ fn navicat_main_new(
         http_folder_collapsed: BTreeSet::new(),
         http_collections_open: true,
         http_focus_folder: None,
+        home_recent_filter: HomeRecentFilter::All,
         http_history_section_open: true,
         http_history_groups_open: BTreeMap::new(),
         http_sidebar_menu: None,

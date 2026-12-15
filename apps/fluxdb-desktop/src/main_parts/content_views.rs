@@ -332,8 +332,9 @@ fn workbench_home_visible(state: &AppState) -> bool {
 
 /// 首页 = 已启用模块的入口。
 ///
-/// 模块各自成卡：卡片自带图标、说明、快捷操作与最近内容，关闭的模块整张卡不渲染。
-/// 新增模块时在 `modules` 里追加一张卡，不要往首页堆全局统计或通用操作。
+/// 模块区按启用数量自适应列数（1 个铺满、2 个对半、3 个及以上换行），
+/// 最近使用是跨模块的单一列表并按模块分组。新增模块时在 `workbench_home_modules`
+/// 注册，并补齐卡片统计、快捷操作、最近行与筛选分支。
 fn workbench_home(
     state: &AppState,
     this: &mut NavicatMain,
@@ -341,23 +342,37 @@ fn workbench_home(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let database_enabled = state.settings.database_enabled;
-    let http_enabled = state.settings.http_enabled;
-    let module_count = usize::from(database_enabled) + usize::from(http_enabled);
-    let compact_home = window.viewport_size().width < px(1080.);
-    let columns = if compact_home || module_count < 2 { 1 } else { 2 };
+    let modules = workbench_home_modules(state);
+    let module_count = modules.len();
+    let compact = window.viewport_size().width < px(1080.);
+    let columns = if compact {
+        1
+    } else {
+        module_count.clamp(1, 3) as u16
+    };
+    let filter = active_home_recent_filter(this.home_recent_filter, state);
 
-    let mut modules = Vec::new();
-    if database_enabled {
-        modules.push(workbench_database_module(state, colors, cx));
-    }
-    if http_enabled {
-        modules.push(workbench_http_module(this, colors, cx));
-    }
-    let has_modules = !modules.is_empty();
     let mut grid = div().grid().grid_cols(columns).gap_4();
-    for module in modules {
-        grid = grid.child(module);
+    for module in &modules {
+        grid = grid.child(workbench_module_card(*module, state, this, colors, cx));
+    }
+
+    let mut page = div()
+        .w_full()
+        .max_w(px(1160.))
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(workbench_home_header(module_count, colors, cx))
+        .child(home_module_section_header(module_count, colors, cx))
+        .when(module_count > 0, |this| this.child(grid))
+        .when(module_count == 0, |this| {
+            this.child(workbench_home_no_modules(colors, cx))
+        });
+    if module_count > 0 {
+        page = page.child(workbench_recent_panel(
+            &modules, filter, state, this, colors, cx,
+        ));
     }
 
     div()
@@ -365,43 +380,112 @@ fn workbench_home(
         .bg(colors.content_bg)
         .overflow_hidden()
         .child(
-            div().size_full().p_8().flex().justify_center().child(
-                div()
-                    .w_full()
-                    .max_w(px(1100.))
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(workbench_home_header(colors, cx))
-                    .when(has_modules, |this| this.child(grid))
-                    .when(!has_modules, |this| {
-                        this.child(
-                            div()
-                                .rounded(colors.radius_lg)
-                                .border_1()
-                                .border_color(colors.border)
-                                .bg(colors.panel_bg)
-                                .py_16()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_3()
-                                .child(app_icon(AppIcon::Layout, 28., colors.muted))
-                                .child(
-                                    div()
-                                        .max_w(px(360.))
-                                        .text_center()
-                                        .text_size(ui_text_size(14.))
-                                        .text_color(colors.muted)
-                                        .child(tr("app.home.no_modules")),
-                                ),
-                        )
-                    }),
-            ),
+            div()
+                .size_full()
+                .p(px(24.))
+                .flex()
+                .justify_center()
+                .child(page),
         )
 }
 
-fn workbench_home_header(colors: UiColors, cx: &mut Context<NavicatMain>) -> Div {
+/// 工作台「最近使用」的模块筛选；对应模块关闭后渲染回落到「全部」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HomeRecentFilter {
+    All,
+    Database,
+    Http,
+}
+
+fn active_home_recent_filter(filter: HomeRecentFilter, state: &AppState) -> HomeRecentFilter {
+    match filter {
+        HomeRecentFilter::Database if !state.settings.database_enabled => HomeRecentFilter::All,
+        HomeRecentFilter::Http if !state.settings.http_enabled => HomeRecentFilter::All,
+        filter => filter,
+    }
+}
+
+/// 工作台已启用的模块。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HomeModule {
+    Database,
+    Http,
+}
+
+fn workbench_home_modules(state: &AppState) -> Vec<HomeModule> {
+    let mut modules = Vec::new();
+    if state.settings.database_enabled {
+        modules.push(HomeModule::Database);
+    }
+    if state.settings.http_enabled {
+        modules.push(HomeModule::Http);
+    }
+    modules
+}
+
+impl HomeModule {
+    fn icon(self) -> AppIcon {
+        match self {
+            Self::Database => AppIcon::Database,
+            Self::Http => AppIcon::Broadcast,
+        }
+    }
+
+    fn accent(self, colors: UiColors) -> gpui::Rgba {
+        match self {
+            Self::Database => colors.info,
+            Self::Http => rgb(0x8b5cf6),
+        }
+    }
+
+    fn debug_id(self) -> &'static str {
+        match self {
+            Self::Database => "home-module-database",
+            Self::Http => "home-module-http",
+        }
+    }
+
+    fn open_selector(self) -> &'static str {
+        match self {
+            Self::Database => "home-open-database",
+            Self::Http => "home-open-http",
+        }
+    }
+
+    fn title(self) -> SharedString {
+        match self {
+            Self::Database => tr("app.home.database_title"),
+            Self::Http => tr("app.home.api_title"),
+        }
+    }
+
+    fn description(self) -> SharedString {
+        match self {
+            Self::Database => tr("app.home.database_desc"),
+            Self::Http => tr("app.home.api_desc"),
+        }
+    }
+
+    fn filter(self) -> HomeRecentFilter {
+        match self {
+            Self::Database => HomeRecentFilter::Database,
+            Self::Http => HomeRecentFilter::Http,
+        }
+    }
+}
+
+fn workbench_home_header(
+    module_count: usize,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let subtitle: SharedString = if module_count == 0 {
+        tr("app.home.subtitle_empty")
+    } else {
+        SharedString::from(
+            tr("app.home.subtitle_count").replace("%{count}", &module_count.to_string()),
+        )
+    };
     div()
         .w_full()
         .flex()
@@ -409,34 +493,23 @@ fn workbench_home_header(colors: UiColors, cx: &mut Context<NavicatMain>) -> Div
         .gap_3()
         .child(
             div()
-                .size(px(44.))
-                .flex_none()
-                .rounded(colors.radius_lg)
-                .bg(colors.info.opacity(0.10))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(app_icon(AppIcon::Home, 22., colors.info)),
-        )
-        .child(
-            div()
                 .flex_1()
                 .min_w(px(0.))
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap_0p5()
                 .child(
                     div()
-                        .text_size(ui_text_size(22.))
+                        .text_size(ui_text_size(18.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors.text)
                         .child(tr("app.home.title")),
                 )
                 .child(
                     div()
-                        .text_size(ui_text_size(13.))
+                        .text_size(ui_text_size(12.5))
                         .text_color(colors.muted)
-                        .child(tr("app.home.subtitle")),
+                        .child(subtitle),
                 ),
         )
         .child(home_settings_button(colors, cx))
@@ -448,17 +521,18 @@ fn home_settings_button(colors: UiColors, cx: &mut Context<NavicatMain>) -> Stat
         .id("home-settings")
         .debug_selector(|| "home-settings".to_string())
         .aria_label(tr("app.home.settings"))
-        .size(px(36.))
+        .size(px(30.))
         .flex_none()
         .rounded(colors.radius_lg)
         .border_1()
         .border_color(colors.border)
+        .bg(colors.panel_bg)
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .hover(move |style| style.bg(colors.hover))
-        .child(app_icon(AppIcon::Settings, 17., colors.muted))
+        .child(app_icon(AppIcon::Settings, 16., colors.muted))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -468,104 +542,216 @@ fn home_settings_button(colors: UiColors, cx: &mut Context<NavicatMain>) -> Stat
         )
 }
 
-#[derive(Clone, Copy)]
-enum HomeModuleAction {
-    Database,
-    Http,
+/// 打开设置并定位到「功能模块」分区。
+fn open_settings_modules_section(this: &mut NavicatMain, cx: &mut Context<NavicatMain>) {
+    this.settings_panel_section = SettingsPanelSection::Modules;
+    this.dispatch(AppCommand::OpenSettings, cx);
 }
 
-/// 模块卡右上角入口：和顶栏模块按钮一致，打开侧边栏或最近标签。
-fn home_module_open_button(
-    action: HomeModuleAction,
+fn home_module_section_header(
+    module_count: usize,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let (tooltip, selector) = match action {
-        HomeModuleAction::Database => (
-            tr("app.topbar.database_module"),
-            "home-open-database",
-        ),
-        HomeModuleAction::Http => (tr("app.topbar.http_module"), "home-open-http"),
-    };
     div()
-        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
         .child(
             div()
-                .id(selector)
-                .debug_selector(move || selector.to_string())
-                .aria_label(tooltip.clone())
-                .h(px(30.))
-                .px_3()
-                .rounded(colors.radius_lg)
-                .border_1()
-                .border_color(colors.border)
+                .text_size(ui_text_size(12.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.muted)
+                .child(tr("app.home.module_section")),
+        )
+        .child(
+            div()
+                .h(px(17.))
+                .px(px(6.))
+                .rounded_full()
                 .bg(colors.panel_alt)
+                .border_1()
+                .border_color(colors.border_soft)
                 .flex()
                 .items_center()
-                .gap_1()
-                .cursor_pointer()
-                .text_size(ui_text_size(12.))
+                .text_size(ui_text_size(11.))
                 .text_color(colors.muted)
-                .hover(move |style| style.bg(colors.hover).text_color(colors.text))
-                .tooltip({
-                    let tooltip = tooltip.to_string();
-                    move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)
-                })
-                .child(tr("app.home.open_module"))
-                .child(app_icon(AppIcon::ChevronRight, 12., colors.muted))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        match action {
-                            HomeModuleAction::Database => this.open_database_module(cx),
-                            HomeModuleAction::Http => this.open_http_module(cx),
-                        }
-                        cx.stop_propagation();
-                    }),
-                ),
+                .child(module_count.to_string()),
+        )
+        .child(div().flex_1())
+        .child(home_link_button(
+            "home-manage-modules",
+            tr("app.home.manage_modules"),
+            colors,
+            cx,
+            open_settings_modules_section,
+        ))
+}
+
+fn home_link_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+    action: fn(&mut NavicatMain, &mut Context<NavicatMain>),
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .aria_label(label.clone())
+        .cursor_pointer()
+        .text_size(ui_text_size(12.))
+        .text_color(colors.info)
+        .hover(move |style| style.text_color(colors.text))
+        .child(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                action(this, cx);
+                cx.stop_propagation();
+            }),
         )
 }
 
-/// 模块卡：图标 + 标题/说明 + 快捷操作 + 最近内容。
-fn home_module_card(
-    accent: (AppIcon, gpui::Rgba, &'static str),
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    header_action: Div,
-    actions: Div,
-    body: Div,
-    colors: UiColors,
-) -> Div {
-    let (icon, tint, debug_id) = accent;
-    let title = title.into();
-    let description = description.into();
+/// 未启用任何模块时的空态：说明 + 前往设置。
+fn workbench_home_no_modules(colors: UiColors, cx: &mut Context<NavicatMain>) -> Div {
+    let label = tr("app.home.open_settings");
     div()
-        .debug_selector(move || debug_id.to_string())
         .rounded(colors.radius_lg)
         .border_1()
         .border_color(colors.border)
         .bg(colors.panel_bg)
-        .overflow_hidden()
+        .py(px(28.))
+        .px_4()
         .flex()
         .flex_col()
+        .items_center()
+        .gap(px(10.))
         .child(
             div()
-                .px_5()
-                .pt_5()
-                .pb_3()
+                .size(px(30.))
+                .rounded_full()
+                .bg(colors.panel_alt)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(AppIcon::Plus, 15., colors.muted)),
+        )
+        .child(
+            div()
+                .text_size(ui_text_size(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.text)
+                .child(tr("app.home.no_modules_title")),
+        )
+        .child(
+            div()
+                .max_w(px(420.))
+                .text_center()
+                .text_size(ui_text_size(12.))
+                .text_color(colors.muted)
+                .child(tr("app.home.no_modules")),
+        )
+        .child(
+            home_action_button(
+                "home-no-modules-settings",
+                None,
+                Some(label.clone()),
+                label,
+                true,
+                colors,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    open_settings_modules_section(this, cx);
+                    cx.stop_propagation();
+                }),
+            ),
+        )
+}
+
+/// 模块卡右上角入口：和顶栏模块按钮一致，打开侧边栏或最近标签。
+fn home_module_open_button(
+    module: HomeModule,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Stateful<Div> {
+    let (tooltip, selector) = match module {
+        HomeModule::Database => (
+            tr("app.topbar.database_module"),
+            module.open_selector(),
+        ),
+        HomeModule::Http => (tr("app.topbar.http_module"), module.open_selector()),
+    };
+    div()
+        .id(selector)
+        .debug_selector(move || selector.to_string())
+        .aria_label(tooltip.clone())
+        .flex_none()
+        .h(px(26.))
+        .px(px(8.))
+        .rounded(colors.radius)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.panel_alt)
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .cursor_pointer()
+        .text_size(ui_text_size(12.))
+        .text_color(colors.muted)
+        .hover(move |style| style.bg(colors.hover).text_color(colors.text))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(tr("app.home.open_module"))
+        .child(app_icon(AppIcon::ChevronRight, 12., colors.muted))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                match module {
+                    HomeModule::Database => this.open_database_module(cx),
+                    HomeModule::Http => this.open_http_module(cx),
+                }
+                cx.stop_propagation();
+            }),
+        )
+}
+
+/// 模块卡：图标 + 标题/说明 + 入口 + 统计行 + 快捷操作。
+fn workbench_module_card(
+    module: HomeModule,
+    state: &AppState,
+    this: &NavicatMain,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let accent = module.accent(colors);
+    div()
+        .debug_selector(move || module.debug_id().to_string())
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.panel_bg)
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
                 .flex()
                 .items_start()
-                .gap_3()
+                .gap(px(11.))
                 .child(
                     div()
-                        .size(px(40.))
+                        .size(px(34.))
                         .flex_none()
                         .rounded(colors.radius_lg)
-                        .bg(tint.opacity(0.12))
+                        .bg(accent.opacity(0.12))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(app_icon(icon, 20., tint)),
+                        .child(app_icon(module.icon(), 18., accent)),
                 )
                 .child(
                     div()
@@ -573,239 +759,706 @@ fn home_module_card(
                         .min_w(px(0.))
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap_0p5()
                         .child(
                             div()
-                                .text_size(ui_text_size(16.))
+                                .text_size(ui_text_size(14.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors.text)
-                                .child(title),
+                                .child(module.title()),
                         )
                         .child(
                             div()
-                                .text_size(ui_text_size(12.5))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(ui_text_size(12.))
                                 .text_color(colors.muted)
-                                .child(description),
+                                .child(module.description()),
                         ),
                 )
-                .child(header_action),
+                .child(home_module_open_button(module, colors, cx)),
         )
-        .child(div().px_5().pb_3().flex().gap_2().child(actions))
+        .child(home_module_stats(module, state, this, colors))
+        .child(home_module_actions(module, state, colors, cx))
+}
+
+fn home_module_stats(
+    module: HomeModule,
+    state: &AppState,
+    this: &NavicatMain,
+    colors: UiColors,
+) -> Div {
+    match module {
+        HomeModule::Database => {
+            if state.connections.is_empty() {
+                return home_muted_line(tr("app.home.database_empty"), colors);
+            }
+            let connected = state
+                .connections
+                .iter()
+                .filter(|connection| connection.connected)
+                .count();
+            let mut row = home_stat_row(colors);
+            row = row.child(home_stat_text(
+                "app.home.stat.connections",
+                state.connections.len(),
+                colors,
+            ));
+            row = row.child(home_stat_dot(colors));
+            row = row.child(home_stat_text(
+                "app.home.stat.online",
+                connected,
+                colors,
+            ));
+            row = row.child(home_stat_dot(colors));
+            row = row.child(home_stat_text(
+                "app.home.stat.kinds",
+                database_kind_count(state),
+                colors,
+            ));
+            row
+        }
+        HomeModule::Http => {
+            if this.http_saved_requests.is_empty() {
+                return home_muted_line(tr("app.home.api_empty"), colors);
+            }
+            let mut row = home_stat_row(colors);
+            row = row.child(home_stat_text(
+                "app.home.stat.requests",
+                this.http_saved_requests.len(),
+                colors,
+            ));
+            row = row.child(home_stat_dot(colors));
+            row = row.child(home_stat_text(
+                "app.home.stat.environments",
+                state.settings.http_environments.len(),
+                colors,
+            ));
+            if let Some(name) = home_active_environment_name(this, state) {
+                row = row.child(home_stat_dot(colors));
+                row = row.child(home_stat_text("app.home.stat.current_env", name, colors));
+            }
+            row
+        }
+    }
+}
+
+fn home_active_environment_name(this: &NavicatMain, state: &AppState) -> Option<String> {
+    let active = this.http_active_environment.as_deref()?;
+    state
+        .settings
+        .http_environments
+        .iter()
+        .find(|environment| environment.id == active)
+        .map(|environment| environment.name.clone())
+        .filter(|name| !name.is_empty())
+}
+
+fn home_stat_row(colors: UiColors) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .flex_wrap()
+        .text_size(ui_text_size(12.))
+        .text_color(colors.muted)
+}
+
+fn home_stat_text(key: &'static str, value: impl std::fmt::Display, colors: UiColors) -> Div {
+    let value = value.to_string();
+    div()
+        .text_size(ui_text_size(12.))
+        .text_color(colors.muted)
         .child(
-            div()
-                .border_t_1()
-                .border_color(colors.border_soft)
-                .flex()
-                .flex_col()
-                .child(body),
+            tr(key)
+                .replace("%{count}", &value)
+                .replace("%{name}", &value),
         )
 }
 
-fn workbench_database_module(
+fn home_stat_dot(colors: UiColors) -> Div {
+    div()
+        .size(px(3.))
+        .flex_none()
+        .rounded_full()
+        .bg(colors.border)
+}
+
+fn home_muted_line(text: impl Into<SharedString>, colors: UiColors) -> Div {
+    div()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(ui_text_size(12.))
+        .text_color(colors.muted)
+        .child(text.into())
+}
+
+/// 模块快捷操作按钮：主操作为实心按钮，其余描边；`label` 为空时是图标按钮。
+fn home_action_button(
+    id: &'static str,
+    icon: Option<AppIcon>,
+    label: Option<SharedString>,
+    aria: SharedString,
+    primary: bool,
+    colors: UiColors,
+) -> Stateful<Div> {
+    let primary_fg = colors.panel_bg;
+    let mut button = div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .aria_label(aria)
+        .cursor_pointer()
+        .h(px(26.))
+        .rounded(colors.radius)
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .text_size(ui_text_size(12.));
+    button = if label.is_some() {
+        button.px(px(9.))
+    } else {
+        button.w(px(26.))
+    };
+    button = if primary {
+        button
+            .border_color(colors.text)
+            .bg(colors.text)
+            .text_color(primary_fg)
+            .hover(move |style| style.opacity(0.88))
+    } else {
+        button
+            .border_color(colors.border)
+            .bg(colors.panel_bg)
+            .text_color(colors.text)
+            .hover(move |style| style.bg(colors.hover))
+    };
+    if let Some(icon) = icon {
+        let icon_color = if primary { primary_fg } else { colors.muted };
+        button = button.child(app_icon(icon, 13., icon_color));
+    }
+    if let Some(label) = label {
+        button = button.child(label);
+    }
+    button
+}
+
+fn home_module_actions(
+    module: HomeModule,
     state: &AppState,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let has_connection = !state.connections.is_empty();
-    let actions = div()
-        .flex()
-        .gap_2()
-        .child(
-            home_action_row(
-                "home-new-connection",
-                tr("app.home.new_connection"),
-                "＋",
-                colors,
-            )
-            .flex_none()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.show_new_connection(window, cx);
-                    cx.stop_propagation();
-                }),
-            ),
-        )
-        .child(
-            home_action_row("home-new-query", tr("app.home.new_query"), "SQL", colors)
-                .flex_none()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        if has_connection {
-                            this.open_new_query(None, cx);
-                        }
-                        cx.stop_propagation();
-                    }),
-                ),
-        )
-        .child(
-            home_action_row(
-                "home-refresh-connections",
-                tr("app.home.refresh_connections"),
-                "⟳",
-                colors,
-            )
-            .flex_none()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.refresh_connection_tree(cx);
-                    cx.stop_propagation();
-                }),
-            ),
-        );
-
-    let body = div()
-        .flex()
-        .flex_col()
-        .child(workbench_database_stats(state, colors))
-        .child(home_section_label(tr("app.home.recent_connections"), colors))
-        .child(recent_connections_list(state, colors, cx));
-
-    home_module_card(
-        (AppIcon::Database, colors.info, "home-module-database"),
-        tr("app.home.database_title"),
-        tr("app.home.database_desc"),
-        home_module_open_button(HomeModuleAction::Database, colors, cx),
-        actions,
-        body,
-        colors,
-    )
+    match module {
+        HomeModule::Database => {
+            let has_connection = !state.connections.is_empty();
+            let new_connection = tr("app.home.new_connection");
+            let new_query = tr("app.home.new_query");
+            let refresh = tr("app.home.refresh_connections");
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .flex_wrap()
+                .child(
+                    home_action_button(
+                        "home-new-connection",
+                        Some(AppIcon::Plus),
+                        Some(new_connection.clone()),
+                        new_connection,
+                        true,
+                        colors,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.show_new_connection(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    home_action_button(
+                        "home-new-query",
+                        Some(AppIcon::Table),
+                        Some(new_query.clone()),
+                        new_query,
+                        false,
+                        colors,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if has_connection {
+                                this.open_new_query(None, cx);
+                            }
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    home_action_button(
+                        "home-refresh-connections",
+                        Some(AppIcon::Refresh),
+                        None,
+                        refresh,
+                        false,
+                        colors,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.refresh_connection_tree(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+        }
+        HomeModule::Http => {
+            let new_request = tr("app.home.new_http_request");
+            let import_label = tr("app.http.import_title");
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .flex_wrap()
+                .child(
+                    home_action_button(
+                        "home-new-http-request",
+                        Some(AppIcon::Plus),
+                        Some(new_request.clone()),
+                        new_request,
+                        true,
+                        colors,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.open_http_request_in_folder(None, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    home_action_button(
+                        "home-import-http",
+                        Some(AppIcon::FolderInput),
+                        Some(import_label.clone()),
+                        import_label,
+                        false,
+                        colors,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.http_import_open(window, None, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+        }
+    }
 }
 
-fn workbench_http_module(
+/// 跨模块「最近使用」：按模块分组，可在模块间筛选。
+fn workbench_recent_panel(
+    modules: &[HomeModule],
+    filter: HomeRecentFilter,
+    state: &AppState,
     this: &mut NavicatMain,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let actions = div().flex().gap_2().child(
-        home_action_row(
-            "home-new-http-request",
-            tr("app.home.new_http_request"),
-            "API",
-            colors,
-        )
-        .flex_none()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, cx| {
-                this.open_http_request_in_folder(None, window, cx);
-                cx.stop_propagation();
-            }),
-        ),
-    );
-
-    let body = div()
-        .flex()
-        .flex_col()
-        .child(home_section_label(tr("app.home.api_recent"), colors))
-        .child(workbench_http_recent_list(this, colors, cx));
-
-    home_module_card(
-        (AppIcon::Broadcast, rgb(0x8b5cf6), "home-module-http"),
-        tr("app.home.api_title"),
-        tr("app.home.api_desc"),
-        home_module_open_button(HomeModuleAction::Http, colors, cx),
-        actions,
-        body,
-        colors,
-    )
-}
-
-fn workbench_database_stats(state: &AppState, colors: UiColors) -> Div {
-    let connected_count = state
-        .connections
+    let visible: Vec<HomeModule> = modules
         .iter()
-        .filter(|connection| connection.connected)
-        .count();
-    div()
-        .px_5()
-        .pb_3()
-        .flex()
-        .gap_2()
-        .child(home_stat_pill(
-            state.connections.len(),
-            tr("app.home.stat.connections_hint"),
-            colors,
-        ))
-        .child(home_stat_pill(
-            connected_count,
-            tr("app.home.stat.connected_hint"),
-            colors,
-        ))
-        .child(home_stat_pill(
-            database_kind_count(state),
-            tr("app.home.stat.database_kinds_hint"),
-            colors,
-        ))
-}
+        .copied()
+        .filter(|module| filter == HomeRecentFilter::All || module.filter() == filter)
+        .collect();
 
-fn home_stat_pill(value: usize, hint: impl Into<SharedString>, colors: UiColors) -> Div {
-    let hint = hint.into();
-    div()
-        .flex_1()
-        .min_w(px(0.))
-        .rounded(colors.radius_lg)
-        .bg(colors.panel_alt)
-        .px_3()
-        .py_2()
+    let mut header = div()
+        .h(px(42.))
+        .px(px(14.))
+        .border_b_1()
+        .border_color(colors.border_soft)
         .flex()
-        .flex_col()
-        .gap_0p5()
+        .items_center()
+        .gap(px(8.))
         .child(
             div()
-                .text_size(ui_text_size(18.))
+                .text_size(ui_text_size(13.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors.text)
-                .child(value.to_string()),
+                .child(tr("app.home.recent_section")),
         )
-        .child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_size(ui_text_size(11.5))
-                .text_color(colors.muted)
-                .child(hint),
-        )
-}
+        .child(div().flex_1());
+    if modules.len() > 1 {
+        header = header.child(home_recent_filter_seg(modules, filter, colors, cx));
+    }
 
-fn home_section_label(label: impl Into<SharedString>, colors: UiColors) -> Div {
-    let label = label.into();
+    let mut body = div().flex().flex_col();
+    let mut shown_any = false;
+    for module in &visible {
+        let count = match module {
+            HomeModule::Database => state.connections.len(),
+            HomeModule::Http => this.http_saved_requests.len(),
+        };
+        if count == 0 {
+            continue;
+        }
+        shown_any = true;
+        body = body.child(home_recent_group_header(*module, count, colors));
+        match module {
+            HomeModule::Database => {
+                for connection in state.connections.iter().take(4) {
+                    body = body.child(home_recent_connection_row(connection, colors, cx));
+                }
+            }
+            HomeModule::Http => {
+                let requests: Vec<_> = this
+                    .http_saved_requests
+                    .iter()
+                    .rev()
+                    .take(5)
+                    .cloned()
+                    .collect();
+                for request in requests {
+                    body = body.child(home_recent_http_row(&request, colors, cx));
+                }
+            }
+        }
+    }
+
+    if !shown_any {
+        let target = visible.first().copied().unwrap_or(HomeModule::Database);
+        let message = match target {
+            HomeModule::Database => tr("app.home.no_connections"),
+            HomeModule::Http => tr("app.home.api_empty"),
+        };
+        let cta = match target {
+            HomeModule::Database => tr("app.home.new_connection"),
+            HomeModule::Http => tr("app.home.new_http_request"),
+        };
+        body = div()
+            .py(px(40.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .size(px(40.))
+                    .rounded_full()
+                    .bg(colors.panel_alt)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(app_icon(target.icon(), 20., colors.muted)),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_size(13.))
+                    .text_color(colors.muted)
+                    .child(message),
+            )
+            .child(
+                home_action_button(
+                    "home-empty-action",
+                    Some(AppIcon::Plus),
+                    Some(cta.clone()),
+                    cta,
+                    true,
+                    colors,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        match target {
+                            HomeModule::Database => this.show_new_connection(window, cx),
+                            HomeModule::Http => {
+                                this.open_http_request_in_folder(None, window, cx)
+                            }
+                        }
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+    }
+
     div()
-        .px_5()
-        .pt_2()
-        .pb_2()
-        .text_size(ui_text_size(12.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(colors.muted)
-        .child(label)
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.panel_bg)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(body)
 }
 
-fn recent_connections_list(
-    state: &AppState,
+fn home_recent_filter_seg(
+    modules: &[HomeModule],
+    active: HomeRecentFilter,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let mut list = div().flex().flex_col();
-    for connection in state.connections.iter().take(4) {
-        list = list.child(recent_connection_row(connection, colors, cx));
+    let mut options = vec![(
+        HomeRecentFilter::All,
+        "home-filter-all",
+        tr("app.home.filter_all"),
+    )];
+    for module in modules {
+        let id = match module {
+            HomeModule::Database => "home-filter-database",
+            HomeModule::Http => "home-filter-http",
+        };
+        options.push((module.filter(), id, module.title()));
     }
-
-    if state.connections.is_empty() {
-        list = list.child(
+    let mut seg = div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(colors.radius)
+        .bg(colors.panel_alt)
+        .border_1()
+        .border_color(colors.border_soft);
+    for (value, id, label) in options {
+        let selected = value == active;
+        seg = seg.child(
             div()
-                .h(px(88.))
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .aria_label(label.clone())
+                .cursor_pointer()
+                .h(px(22.))
+                .px(px(9.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .text_size(ui_text_size(12.))
+                .text_color(if selected { colors.text } else { colors.muted })
+                .when(selected, move |style| style.bg(colors.panel_bg))
+                .when(!selected, move |style| {
+                    style.hover(move |style| style.text_color(colors.text))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.home_recent_filter = value;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(label),
+        );
+    }
+    seg
+}
+
+fn home_recent_group_header(module: HomeModule, count: usize, colors: UiColors) -> Div {
+    div()
+        .h(px(26.))
+        .px(px(14.))
+        .bg(colors.panel_alt)
+        .border_b_1()
+        .border_color(colors.border_soft)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(ui_text_size(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.muted)
+                .child(module.title()),
+        )
+        .child(
+            div()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(count.to_string()),
+        )
+}
+
+fn home_recent_connection_row(
+    connection: &ConnectionState,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Stateful<Div> {
+    let connection_id = connection.config.id;
+    let group = SharedString::from(format!("home-recent-db-{}", connection_id.0));
+    let group_hover = group.clone();
+    div()
+        .id(SharedString::from(format!(
+            "workbench-db-recent-{}",
+            connection_id.0
+        )))
+        .debug_selector({
+            let selector = format!("workbench-db-recent:{}", connection_id.0);
+            move || selector.clone()
+        })
+        .group(group)
+        .h(px(36.))
+        .px(px(14.))
+        .border_b_1()
+        .border_color(colors.border_soft)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(colors.hover))
+        .child(app_icon(AppIcon::Database, 15., colors.info))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(ui_text_size(13.))
+                .text_color(colors.text)
+                .child(connection.config.name.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(ui_text_size(12.))
+                .text_color(colors.muted)
+                .child(connection_summary(&connection.config)),
+        )
+        .child(home_connection_status_tag(connection.connected, colors))
+        .child(
+            div()
+                .opacity(0.)
+                .group_hover(group_hover, |style| style.opacity(1.))
+                .child(app_icon(AppIcon::ChevronRight, 13., colors.muted)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                // 建连走侧边栏同款后台路径：不卡主线程，重复点击由 connecting_connections 去重。
+                this.open_connection_from_sidebar(connection_id, cx);
+                cx.stop_propagation();
+            }),
+        )
+}
+
+fn home_connection_status_tag(connected: bool, colors: UiColors) -> Div {
+    div()
+        .h(px(19.))
+        .px(px(6.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(colors.border_soft)
+        .bg(colors.panel_alt)
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .bg(if connected {
+                    colors.success
+                } else {
+                    colors.muted
+                }),
+        )
+        .child(
+            div()
+                .text_size(ui_text_size(10.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.muted)
+                .child(if connected {
+                    tr("app.home.status_connected")
+                } else {
+                    tr("app.home.status_offline")
+                }),
+        )
+}
+
+fn home_recent_http_row(
+    request: &fluxdb_core::SavedHttpRequest,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Stateful<Div> {
+    let method = HttpMethod::parse(&request.method).unwrap_or(HttpMethod::Get);
+    let method_color = http_method_color(method, colors);
+    let route = http_request_route(request);
+    let open_id = request.id.clone();
+    let group = SharedString::from(format!("home-recent-http-{}", request.id));
+    let group_hover = group.clone();
+    div()
+        .id(SharedString::from(format!(
+            "workbench-http-recent-{}",
+            request.id
+        )))
+        .debug_selector({
+            let selector = format!("workbench-http-recent:{}", request.id);
+            move || selector.clone()
+        })
+        .group(group)
+        .h(px(36.))
+        .px(px(14.))
+        .border_b_1()
+        .border_color(colors.border_soft)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(colors.hover))
+        .child(app_icon(AppIcon::Broadcast, 15., rgb(0x8b5cf6)))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(ui_text_size(13.))
+                .text_color(colors.text)
+                .child(request.name.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(ui_text_size(12.))
+                .text_color(colors.muted)
+                .child(route),
+        )
+        .child(
+            div()
+                .w(px(42.))
+                .h(px(19.))
+                .rounded(px(4.))
+                .bg(method_color.opacity(0.12))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(ui_text_size(13.))
-                .text_color(colors.muted)
-                .child(tr("app.home.no_connections")),
-        );
-    }
-
-    list
+                .text_size(ui_text_size(10.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(method_color)
+                .child(method.as_str()),
+        )
+        .child(
+            div()
+                .opacity(0.)
+                .group_hover(group_hover, |style| style.opacity(1.))
+                .child(app_icon(AppIcon::ChevronRight, 13., colors.muted)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.open_http_saved_request(&open_id, window, cx);
+                cx.stop_propagation();
+            }),
+        )
 }
 
 include!("settings/navigation.rs");
@@ -821,223 +1474,6 @@ include!("settings/native_client.rs");
 include!("settings/rows.rs");
 include!("settings/ai.rs");
 include!("settings/preferences.rs");
-
-/// 首页的 API 最近请求：直接列出可回到的接口。
-fn workbench_http_recent_list(
-    this: &mut NavicatMain,
-    colors: UiColors,
-    cx: &mut Context<NavicatMain>,
-) -> Div {
-    let requests: Vec<_> = this
-        .http_saved_requests
-        .iter()
-        .rev()
-        .take(5)
-        .cloned()
-        .collect();
-    let mut list = div().flex().flex_col();
-    if requests.is_empty() {
-        list = list.child(
-            div()
-                .py_6()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(ui_text_size(13.))
-                .text_color(colors.muted)
-                .child(tr("app.home.api_empty")),
-        );
-    }
-    for request in requests {
-        let method = HttpMethod::parse(&request.method).unwrap_or(HttpMethod::Get);
-        let route = http_request_route(&request);
-        let open_id = request.id.clone();
-        list = list.child(
-            div()
-                .id(SharedString::from(format!(
-                    "workbench-http-recent-{}",
-                    request.id
-                )))
-                .debug_selector({
-                    let selector = format!("workbench-http-recent:{}", request.id);
-                    move || selector.clone()
-                })
-                .h(px(52.))
-                .px_4()
-                .border_b_1()
-                .border_color(colors.border_soft)
-                .flex()
-                .items_center()
-                .gap_3()
-                .cursor_pointer()
-                .hover(move |style| style.bg(colors.hover))
-                .child(
-                    div()
-                        .w(px(44.))
-                        .flex_none()
-                        .py_1()
-                        .rounded(colors.radius)
-                        .bg(http_method_color(method, colors).opacity(0.12))
-                        .flex()
-                        .justify_center()
-                        .text_size(ui_text_size(9.5))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(http_method_color(method, colors))
-                        .child(method.as_str()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(ui_text_size(13.))
-                                .text_color(colors.text)
-                                .child(request.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(ui_text_size(11.5))
-                                .text_color(colors.muted)
-                                .child(route),
-                        ),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.open_http_saved_request(&open_id, window, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
-        );
-    }
-    list
-}
-
-fn recent_connection_row(
-    connection: &ConnectionState,
-    colors: UiColors,
-    cx: &mut Context<NavicatMain>,
-) -> Div {
-    let connection_id = connection.config.id;
-    let color = connection_config_color(&connection.config.options);
-    div()
-        .h(px(68.))
-        .border_b_1()
-        .border_color(colors.border_soft)
-        .px_4()
-        .flex()
-        .items_center()
-        .justify_between()
-        .hover(move |style| style.bg(colors.hover))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                // 建连走侧边栏同款后台路径：不卡主线程，重复点击由 connecting_connections 去重。
-                this.open_connection_from_sidebar(connection_id, cx);
-                cx.stop_propagation();
-            }),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(database_kind_badge(connection.config.kind, colors))
-                .child(div().w(px(4.)).h(px(28.)).rounded_full().bg(color))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(ui_text_size(15.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(colors.text)
-                                .child(connection.config.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_text_size(13.))
-                                .text_color(colors.muted)
-                                .child(connection_summary(&connection.config)),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .text_size(ui_text_size(18.))
-                .text_color(if connection.connected {
-                    rgb(0x16a34a)
-                } else {
-                    rgb(0xa0a7b2)
-                })
-                .child(if connection.connected { "●" } else { "○" }),
-        )
-}
-
-/// 首页快捷操作行。
-///
-/// `id` 是稳定业务标识（如 `home-new-connection`），供 UI 自动化与无障碍树定位；
-/// 该行由调用方挂 `on_mouse_down`，是可交互元素，因此纳入 headless 观察。
-fn home_action_row(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    glyph: &'static str,
-    colors: UiColors,
-) -> Stateful<Div> {
-    let label = label.into();
-    div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .aria_label(label.clone())
-        .cursor_pointer()
-        .h(px(44.))
-        .rounded(colors.radius_lg)
-        .px_3()
-        .flex()
-        .items_center()
-        .gap_3()
-        .text_size(ui_text_size(14.))
-        .text_color(colors.text)
-        .hover(move |style| style.bg(colors.hover))
-        .child(
-            div()
-                .w(px(30.))
-                .h(px(24.))
-                .rounded(colors.radius_lg)
-                .bg(colors.panel_alt)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(ui_text_size(12.))
-                .text_color(colors.muted)
-                .child(glyph),
-        )
-        .child(label)
-}
-
-fn database_kind_badge(kind: DatabaseKind, colors: UiColors) -> impl IntoElement {
-    div()
-        .size(px(30.))
-        .rounded(colors.radius_lg)
-        // 与侧边栏一致：品牌 logo 留白各异，用主题色底板统一轮廓。
-        .bg(colors.panel_alt)
-        .border_1()
-        .border_color(colors.border_soft)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(img(database_kind_icon_path(kind)).size(px(20.)))
-}
 
 fn object_list_content(state: &AppState, colors: UiColors, cx: &mut Context<NavicatMain>) -> Div {
     let mut content = div()

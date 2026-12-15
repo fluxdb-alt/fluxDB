@@ -1098,10 +1098,6 @@ fn connection_tree(
         })
 }
 
-fn connection_config_color(options: &BTreeMap<String, String>) -> gpui::Rgba {
-    connection_color_rgba(connection_config_color_hex(options))
-}
-
 fn connection_config_color_hex(options: &BTreeMap<String, String>) -> &str {
     options
         .get(CONNECTION_COLOR_OPTION)

@@ -1370,6 +1370,8 @@ struct NavicatMain {
     http_collections_open: bool,
     /// 新建请求/文件夹的落点：`None` = 集合最外层。
     http_focus_folder: Option<String>,
+    /// 工作台「最近使用」的模块筛选；只存在内存。
+    home_recent_filter: HomeRecentFilter,
     /// 历史记录整体与各日期分组的折叠状态。
     http_history_section_open: bool,
     http_history_groups_open: BTreeMap<String, bool>,

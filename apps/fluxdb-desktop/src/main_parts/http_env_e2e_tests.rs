@@ -7775,6 +7775,26 @@ module.exports.md5 = function (value) { return cryptoJs.MD5(value).toString(); }
         );
     }
 
+    /// 工作台 API 卡的「导入接口」复用侧边栏同一个导入弹框。
+    #[gpui::test]
+    fn home_http_import_button_opens_import_modal(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+
+        click(cx, "导入接口", selector("home-import-http".into()));
+        assert!(
+            redraw_and_bounds(cx, selector("http-import-format:openapi".into())).is_some(),
+            "工作台导入按钮必须打开导入弹框"
+        );
+        assert!(
+            cx.update(|_, cx| view.read(cx).http_import_modal.is_some()),
+            "导入草稿应已创建"
+        );
+    }
+
     /// 父级文件夹的请求头、变量、鉴权和预请求脚本都参与真实发送；请求自身同名头优先。
     #[gpui::test]
     fn folder_settings_are_inherited_by_saved_position(cx: &mut TestAppContext) {
