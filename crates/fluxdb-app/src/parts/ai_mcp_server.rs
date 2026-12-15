@@ -318,6 +318,7 @@ pub fn visible_tools(
     handles: &[McpDatasourceHandle],
     globally_disabled: &BTreeSet<String>,
     relationships_available: bool,
+    database_enabled: bool,
 ) -> fluxdb_core::Result<Vec<McpToolView>> {
     let has_relational = handles
         .iter()
@@ -377,6 +378,13 @@ pub fn visible_tools(
     }
     views.push(operation_status_view()?);
 
+    // 数据库模块关闭后不暴露数据库工具；直接调用也会在 tool_visible 处被拒绝。
+    if !database_enabled {
+        views.retain(|view| {
+            mcp_permission_tool_id(&view.name)
+                .is_none_or(|id| !crate::ai_tool_requires_database_by_id(id))
+        });
+    }
     // 全局工具开关收窄（与内部工具一致，MCP 不能重新打开被全局关掉的工具）。
     views.retain(|view| {
         mcp_permission_tool_id(&view.name).is_none_or(|id| !globally_disabled.contains(id))
@@ -469,6 +477,8 @@ pub struct McpExecutionService {
     globally_disabled: BTreeSet<String>,
     /// ER 关系能力来源；未注入时关系/路径工具不装配，调用会落到「不可用」而不是空结果。
     relationships: Option<Arc<dyn ErRelationshipSource>>,
+    /// 数据库模块开关；关闭时数据库相关 MCP 工具不列出也拒绝调用。
+    database_enabled: bool,
 }
 
 impl McpExecutionService {
@@ -512,6 +522,7 @@ impl McpExecutionService {
             host: None,
             globally_disabled,
             relationships: None,
+            database_enabled: true,
         })
     }
 
@@ -527,6 +538,12 @@ impl McpExecutionService {
     /// 注入宿主 request 仓储（`operation.status` 用）。
     pub fn with_request_host(mut self, host: Arc<dyn McpRequestHost>) -> Self {
         self.host = Some(host);
+        self
+    }
+
+    /// 同步数据库模块开关；关闭后 MCP 不暴露也不执行数据库工具。
+    pub fn with_database_enabled(mut self, enabled: bool) -> Self {
+        self.database_enabled = enabled;
         self
     }
 
@@ -721,6 +738,7 @@ impl McpExecutionService {
             self.datasources.handles(),
             &self.globally_disabled,
             self.relationships.is_some(),
+            self.database_enabled,
         )
     }
 }
@@ -764,6 +782,58 @@ mod configured_databases_tests {
             vec!["main".to_string()]
         );
         assert!(configured_databases(&connection(&[], None)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod database_module_mcp_tests {
+    use super::*;
+
+    fn service(database_enabled: bool) -> McpExecutionService {
+        McpExecutionService::new(
+            Vec::new(),
+            fluxdb_storage::ai_platform::mcp_server::ServerProfileView {
+                id: "default".into(),
+                display_name: "default".into(),
+                enabled: true,
+                options_json: "{}".into(),
+                revision: 1,
+            },
+            Vec::new(),
+            fluxdb_core::McpWritePolicy::ReadOnly,
+            BTreeSet::new(),
+            Arc::new(Mutex::new(crate::ResultStore::new(1024))),
+        )
+        .expect("service")
+        .with_database_enabled(database_enabled)
+    }
+
+    #[test]
+    fn database_module_disabled_hides_and_rejects_mcp_database_tools() {
+        let handles = vec![datasource_handle(1, "db".into(), None, false)];
+        let views = visible_tools(&handles, &BTreeSet::new(), false, false).expect("views");
+        let names: Vec<_> = views.iter().map(|view| view.name.as_str()).collect();
+        assert_eq!(names, vec!["fluxdb_operation_status"]);
+
+        let enabled_views =
+            visible_tools(&handles, &BTreeSet::new(), false, true).expect("views");
+        assert!(enabled_views.iter().any(|view| view.name == "fluxdb_connections_list"));
+        assert!(enabled_views.iter().any(|view| view.name == "fluxdb_run"));
+
+        let service = service(false);
+        let identity = McpCallIdentity {
+            session_id: "s".into(),
+            request_id: "r".into(),
+        };
+        for tool in ["fluxdb_connections_list", "fluxdb_run"] {
+            let outcome = service.call(&identity, tool, "{}", &fluxdb_core::CancelFlag::new());
+            assert!(!outcome.ok, "{tool} should be rejected");
+            assert_eq!(
+                outcome.error.expect("error").code,
+                "tool_not_allowed",
+                "{tool}"
+            );
+        }
     }
 }
 

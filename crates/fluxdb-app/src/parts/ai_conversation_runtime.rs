@@ -47,6 +47,10 @@ impl AiRuntimeHandle {
                     let provider =
                         AiConversationProvider::from_storage(storage, &job.model_profile_id)?;
                     let security = ai_turn_security_context(storage, &job.turn_id)?;
+                    let database_enabled = storage
+                        .load_settings()
+                        .map(|settings| settings.database_enabled)
+                        .unwrap_or(true);
                     let turn = with_ai_storage(storage, |conn| {
                         fluxdb_storage::ai_platform::sessions::load_turn(conn, &job.turn_id)
                     })?;
@@ -200,6 +204,9 @@ impl AiRuntimeHandle {
                     // 放到目录冻结之前，确保 toolbox 也看不到它们。
                     if pinned.is_none() {
                         without_unbound_sql_tools(&mut tools);
+                    }
+                    if !database_enabled {
+                        remove_database_tools(&mut tools);
                     }
                     tools.without_tools(&security.disabled_tools);
                     mark_builtin_long_tail_tools(&mut tools)?;

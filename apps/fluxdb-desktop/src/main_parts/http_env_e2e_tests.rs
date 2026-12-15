@@ -23,7 +23,7 @@ mod http_env_e2e_tests {
     use crate::{
         FirstLevelScope, HTTP_ROOT_SETTINGS_ID, HttpBodyKind, HttpImportDataSource,
         HttpImportFolderStrategy, HttpImportScriptSource, HttpParamBulkMode, HttpTransportText,
-        NavicatMain, TabId, WorkspaceTabGroup,
+        NavicatMain, SettingsPanelSection, TabId, WorkspaceTabGroup,
         app_assets_base_path, extend_component_i18n, first_level_tab_groups, http_tab_saved_names,
         init_i18n, navicat_main_new, parse_http_param_bulk, tab_first_level_scope,
         tab_matches_workspace_scope,
@@ -7986,6 +7986,140 @@ module.exports.md5 = function (value) { return cryptoJs.MD5(value).toString(); }
         assert!(
             redraw_and_bounds(cx, "connection-browser").is_none(),
             "从 API 进入设置后不应显示数据库侧边栏"
+        );
+    }
+
+    #[gpui::test]
+    fn settings_module_toggle_applies_immediately_and_hides_database_sections(
+        cx: &mut TestAppContext,
+    ) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+
+        click(cx, "打开设置", selector("home-settings".into()));
+        assert!(
+            redraw_and_bounds(cx, selector("settings-module-card:settings-module-database".into()))
+                .is_some(),
+            "设置默认打开功能模块分区"
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("settings-module-card:settings-module-http".into()))
+                .is_some(),
+            "功能模块分区应显示 API 请求卡片"
+        );
+
+        click(
+            cx,
+            "关闭数据库模块",
+            selector("settings-module-database-switch".into()),
+        );
+        let saved = wait_until(cx, "数据库模块关闭落盘", |_| {
+            storage
+                .load_settings()
+                .ok()
+                .filter(|saved| !saved.database_enabled)
+        });
+        assert!(!saved.database_enabled, "模块开关应即时保存");
+        cx.update(|_, cx| {
+            assert!(
+                !view.read(cx).settings_editor_draft.database_enabled,
+                "草稿应与已保存设置一致"
+            );
+            // 即使当前分区指向已隐藏的数据库分区，也应回落到功能模块。
+            view.update(cx, |app, _| {
+                app.settings_panel_section = SettingsPanelSection::Editor;
+            });
+        });
+        assert!(
+            redraw_and_bounds(cx, selector("settings-module-card:settings-module-database".into()))
+                .is_some(),
+            "数据库分区隐藏后应回落到功能模块"
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("settings-editor-save".into())).is_none(),
+            "数据库模块关闭后不应渲染查询编辑器设置"
+        );
+    }
+
+    #[gpui::test]
+    fn settings_network_page_saves_global_proxy(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            ..Default::default()
+        };
+        let (view, storage, cx) = launch_app(cx, settings);
+        click(cx, "打开设置", selector("home-settings".into()));
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.settings_panel_section = SettingsPanelSection::HttpEnvironments;
+                app.http_network_load_inputs(window, cx);
+            });
+        });
+        type_input(
+            cx,
+            &view,
+            |app| app.http_network_proxy_input.clone(),
+            "http://127.0.0.1:8080",
+        );
+        click(
+            cx,
+            "保存网络设置",
+            selector("settings-HttpEnvironments-save".into()),
+        );
+        let saved = wait_until(cx, "全局代理落盘", |_| {
+            storage
+                .load_settings()
+                .ok()
+                .filter(|saved| saved.http_network.proxy_url == "http://127.0.0.1:8080")
+        });
+        assert_eq!(saved.http_network.proxy_url, "http://127.0.0.1:8080");
+    }
+
+    #[gpui::test]
+    fn settings_ai_and_mcp_hide_database_items_when_database_disabled(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            database_enabled: false,
+            http_enabled: true,
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+
+        click(cx, "打开设置", selector("home-settings".into()));
+        cx.update(|_, cx| {
+            view.update(cx, |app, _| {
+                app.settings_panel_section = SettingsPanelSection::AiToolsMcp;
+                app.ai_tools_tab = crate::AiToolsTab::Tools;
+            });
+        });
+        assert!(
+            redraw_and_bounds(cx, selector("ai-tool:file.read".into())).is_some(),
+            "非数据库工具应保留"
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("ai-tool:db.run".into())).is_none(),
+            "数据库模块关闭后应隐藏 SQL 工具"
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("ai-tool:page.find_table".into())).is_none(),
+            "数据库模块关闭后应隐藏数据库页面工具"
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("ai-tool:connections.list".into())).is_none(),
+            "数据库模块关闭后应隐藏连接列表工具"
+        );
+
+        click(cx, "本地 MCP 页签", selector("ai-tools-tab:Local MCP".into()));
+        assert!(
+            redraw_and_bounds(cx, selector("ai-mcp-datasource-new".into())).is_none(),
+            "数据库模块关闭后应隐藏 MCP 数据库数据源入口"
+        );
+        assert!(
+            redraw_and_bounds(cx, selector("ai-mcp-global-policy".into())).is_none(),
+            "数据库模块关闭后应隐藏 MCP 默认写入策略"
         );
     }
 

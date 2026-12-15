@@ -28,6 +28,7 @@ fn settings_content(
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let active_section = settings_effective_section(active_section, &editor_draft);
     div()
         .flex_1()
         .bg(colors.content_bg)
@@ -41,7 +42,12 @@ fn settings_content(
                 .flex()
                 .bg(colors.panel_bg)
                 .overflow_hidden()
-                .child(settings_sidebar(active_section, colors, cx))
+                .child(settings_sidebar(
+                    active_section,
+                    &editor_draft,
+                    colors,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -101,8 +107,28 @@ fn settings_content(
         )
 }
 
+fn settings_section_available(section: SettingsPanelSection, settings: &Settings) -> bool {
+    match section {
+        SettingsPanelSection::Editor
+        | SettingsPanelSection::Data
+        | SettingsPanelSection::ConnectionSecurity
+        | SettingsPanelSection::DatabaseSupport => settings.database_enabled,
+        SettingsPanelSection::HttpEnvironments => settings.http_enabled,
+        _ => true,
+    }
+}
+
+fn settings_effective_section(section: SettingsPanelSection, settings: &Settings) -> SettingsPanelSection {
+    if settings_section_available(section, settings) {
+        section
+    } else {
+        SettingsPanelSection::Modules
+    }
+}
+
 fn settings_sidebar(
     active_section: SettingsPanelSection,
+    settings: &Settings,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Sidebar<SidebarGroup<SidebarMenuItem>> {
@@ -117,12 +143,15 @@ fn settings_sidebar(
         .py_2()
         .collapsible(false)
         .collapsed(false)
-        .children(settings_sidebar_groups(active_section, cx))
+        .children(settings_sidebar_groups(active_section, settings, cx))
 }
 
-/// 设置菜单分组：通用 / 数据与连接 / AI 助手 / 应用。
+/// 设置菜单分组：概览 / 通用 / 已启用模块分组 / AI 助手 / 应用。
+///
+/// 模块关闭时对应分组整体隐藏；数据保留，重新开启即可恢复。
 fn settings_sidebar_groups(
     active_section: SettingsPanelSection,
+    settings: &Settings,
     cx: &mut Context<NavicatMain>,
 ) -> Vec<SidebarGroup<SidebarMenuItem>> {
     let item = |section: SettingsPanelSection| {
@@ -130,6 +159,9 @@ fn settings_sidebar_groups(
             .active(section == active_section)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.settings_panel_section = section;
+                if section == SettingsPanelSection::HttpEnvironments {
+                    this.http_network_load_inputs(window, cx);
+                }
                 if section == SettingsPanelSection::AiAgents
                     && this.ai_agent_editor.is_none()
                     && !this.controller.state().ai_agents.is_empty()
@@ -142,29 +174,44 @@ fn settings_sidebar_groups(
             }))
     };
 
-    vec![
+    let mut groups = vec![
+        SidebarGroup::new(tr("app.settings.group.overview"))
+            .children([item(SettingsPanelSection::Modules)]),
         SidebarGroup::new(tr("app.settings.group.general")).children([
-            item(SettingsPanelSection::Editor),
-            item(SettingsPanelSection::Shortcuts),
             item(SettingsPanelSection::Appearance),
-            item(SettingsPanelSection::Modules),
+            item(SettingsPanelSection::Shortcuts),
         ]),
-        SidebarGroup::new(tr("app.settings.group.data_connections")).children([
-            item(SettingsPanelSection::Data),
-            item(SettingsPanelSection::ConnectionSecurity),
-            item(SettingsPanelSection::DatabaseSupport),
-        ]),
+    ];
+    if settings.database_enabled {
+        groups.push(
+            SidebarGroup::new(tr("app.settings.group.database_client")).children([
+                item(SettingsPanelSection::Editor),
+                item(SettingsPanelSection::Data),
+                item(SettingsPanelSection::ConnectionSecurity),
+            ]),
+        );
+    }
+    if settings.http_enabled {
+        groups.push(
+            SidebarGroup::new(tr("app.settings.group.api_requests"))
+                .children([item(SettingsPanelSection::HttpEnvironments)]),
+        );
+    }
+    groups.push(
         SidebarGroup::new(tr("app.settings.group.ai_assistant")).children([
             item(SettingsPanelSection::AiModels),
             item(SettingsPanelSection::AiToolsMcp),
             item(SettingsPanelSection::AiAgents),
             item(SettingsPanelSection::AiSessions),
         ]),
+    );
+    groups.push(
         SidebarGroup::new(tr("app.settings.group.application")).children([
             item(SettingsPanelSection::System),
             item(SettingsPanelSection::About),
         ]),
-    ]
+    );
+    groups
 }
 
 fn settings_panel_header(
@@ -283,13 +330,12 @@ fn settings_panel_header(
             ))
         })
         .when(active_section == SettingsPanelSection::Modules, |this| {
-            this.child(settings_section_header_actions(
-                SettingsPanelSection::Modules,
-                &state.settings,
-                &editor_draft,
-                false,
-                cx,
-            ))
+            this.child(
+                div()
+                    .text_size(ui_text_size(11.))
+                    .text_color(colors.muted)
+                    .child(tr("app.settings.modules.instant_note")),
+            )
         })
         .when(
             active_section == SettingsPanelSection::HttpEnvironments,
@@ -349,16 +395,16 @@ fn settings_panel_body(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
-    http_env_selected: Option<String>,
-    http_env_rows: &[HttpEnvVarRow],
-    http_env_inputs: (Entity<InputState>, Entity<InputState>),
-    http_env_sidebar: HttpEnvSidebarSection,
-    http_global_param_tab: HttpGlobalParamKind,
-    http_global_param_rows: &[HttpGlobalParamRow],
+    _http_env_selected: Option<String>,
+    _http_env_rows: &[HttpEnvVarRow],
+    _http_env_inputs: (Entity<InputState>, Entity<InputState>),
+    _http_env_sidebar: HttpEnvSidebarSection,
+    _http_global_param_tab: HttpGlobalParamKind,
+    _http_global_param_rows: &[HttpGlobalParamRow],
     http_network_inputs: HttpNetworkInputs,
-    http_cookies: &[fluxdb_core::HttpCookie],
-    http_cookie_filter_input: &Entity<InputState>,
-    http_cookies_clear_armed: bool,
+    _http_cookies: &[fluxdb_core::HttpCookie],
+    _http_cookie_filter_input: &Entity<InputState>,
+    _http_cookies_clear_armed: bool,
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -383,23 +429,12 @@ fn settings_panel_body(
             cx,
         ),
         SettingsPanelSection::System => settings_system_panel(&editor_draft, colors, cx),
-        SettingsPanelSection::Modules => settings_modules_panel(&editor_draft, colors, cx),
-        SettingsPanelSection::HttpEnvironments => settings_http_environments_panel(
-            &editor_draft,
-            http_env_selected,
-            state.settings.http_active_environment_id.as_deref(),
-            http_env_rows,
-            http_env_inputs,
-            http_env_sidebar,
-            http_global_param_tab,
-            http_global_param_rows,
-            http_network_inputs,
-            http_cookies,
-            http_cookie_filter_input,
-            http_cookies_clear_armed,
-            colors,
-            cx,
-        ),
+        SettingsPanelSection::Modules => {
+            settings_modules_panel(state, &editor_draft, colors, cx)
+        }
+        SettingsPanelSection::HttpEnvironments => {
+            settings_http_network_panel(&editor_draft, http_network_inputs, colors, cx)
+        }
         SettingsPanelSection::Data => {
             settings_data_panel(&editor_draft, clients, data_groups, colors, window, cx)
         }

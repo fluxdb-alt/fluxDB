@@ -11,6 +11,10 @@ enum AiToolsTab {
 
 use fluxdb_app::{AI_AGENT_TOOL_CATALOG, AI_MCP_ONLY_TOOL_CATALOG};
 
+fn ai_tool_visible(id: &str, group: &str, database_enabled: bool) -> bool {
+    database_enabled || !fluxdb_app::ai_tool_requires_database(id, group)
+}
+
 fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedString) {
     let group = match group {
         "common" => tr("app.ai.tools.group.common"),
@@ -194,8 +198,15 @@ fn ai_tools_catalog_panel(
         .child(ai_table_head(tr("app.ai.tools.header.group"), 80., colors))
         .child(ai_table_head(tr("app.ai.tools.header.enabled"), 60., colors))
         .child(div().flex_1());
+    let database_enabled = state.settings.database_enabled;
+    let visible_tools: Vec<(&str, &str, &str, bool)> = AI_AGENT_TOOL_CATALOG
+        .iter()
+        .chain(AI_MCP_ONLY_TOOL_CATALOG)
+        .copied()
+        .filter(|(id, group, _, _)| ai_tool_visible(id, group, database_enabled))
+        .collect();
     let mut rows = div().flex().flex_col();
-    for (id, group, desc, write) in AI_AGENT_TOOL_CATALOG.iter().chain(AI_MCP_ONLY_TOOL_CATALOG) {
+    for (id, group, desc, write) in &visible_tools {
         let (group_label, desc) = ai_tool_text(id, group, desc);
         // 没有行 = 从未被显式关闭，按默认启用显示。
         let setting = panel.tool_settings.iter().find(|t| t.tool_id == *id);
@@ -237,13 +248,10 @@ fn ai_tools_catalog_panel(
                                 .text_size(ui_text_size(11.))
                                 .text_color(colors.muted)
                                 .child(
-                                    tr("app.ai.tools.catalog_count")
-                                        .replace(
-                                            "%{count}",
-                                            &(AI_AGENT_TOOL_CATALOG.len()
-                                                + AI_MCP_ONLY_TOOL_CATALOG.len())
-                                            .to_string(),
-                                        ),
+                                    tr("app.ai.tools.catalog_count").replace(
+                                        "%{count}",
+                                        &visible_tools.len().to_string(),
+                                    ),
                                 ),
                         ),
                 )
@@ -412,7 +420,10 @@ fn ai_plugins_panel(state: &AppState, colors: UiColors, cx: &mut Context<Navicat
                 let retired = p.retired;
                 // 「管理」入口由插件自己的配置声明决定：没有可配置项就不显示，
                 // 也不按插件 id 特判。
-                let has_config = !p.config_fields.is_empty();
+                let has_config = p.config_fields.iter().any(|field| {
+                    state.settings.database_enabled
+                        || !ai_plugin_field_requires_database(field)
+                });
                 let config_error = p.config_error.clone();
                 // Jev 有独立的装配/熔断状态，不复用通用启停标签。
                 let is_jev = p.package_key == "fluxdb.decision.jev";

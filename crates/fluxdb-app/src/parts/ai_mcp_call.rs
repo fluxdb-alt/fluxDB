@@ -17,6 +17,16 @@ impl McpExecutionService {
                 false,
             ));
         }
+        if !self.database_enabled
+            && mcp_permission_tool_id(mcp_tool_name)
+                .is_some_and(crate::ai_tool_requires_database_by_id)
+        {
+            return McpCallOutcome::failure(McpCallError::new(
+                "tool_not_allowed",
+                "数据库模块已关闭，数据库工具不可用",
+                false,
+            ));
+        }
         // 1) 服务内实现的工具优先处理（connections.list / operation.status）。
         match mcp_tool_name {
             "fluxdb_connections_list" => {

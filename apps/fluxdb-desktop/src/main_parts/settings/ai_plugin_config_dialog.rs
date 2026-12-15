@@ -9,6 +9,21 @@
 // 弹框撑成一条。
 
 
+/// 数据库模块关闭时隐藏插件声明里的数据库/Redis 规则字段。
+fn ai_plugin_field_requires_database(field: &fluxdb_app::AiPluginConfigFieldItem) -> bool {
+    matches!(
+        field.key.as_str(),
+        "denied_tables"
+            | "allowed_tables"
+            | "protected_tables"
+            | "denied_columns"
+            | "forbid_ddl"
+            | "write_requires_where"
+            | "denied_redis_commands"
+            | "denied_redis_key_prefixes"
+    )
+}
+
 /// 插件管理弹框的数据；`None` 表示未打开，不常驻内存。
 #[derive(Clone)]
 struct AiPluginConfigDialog {
@@ -35,18 +50,24 @@ struct AiPluginConfigDialog {
 impl AiPluginConfigDialog {
     fn new(
         item: &fluxdb_app::AiPluginItem,
+        database_enabled: bool,
         expected_revision: i64,
         window: &mut Window,
         cx: &mut Context<NavicatMain>,
     ) -> Self {
-        let drafts = item
+        let fields: Vec<fluxdb_app::AiPluginConfigFieldItem> = item
             .config_fields
+            .iter()
+            .filter(|field| database_enabled || !ai_plugin_field_requires_database(field))
+            .cloned()
+            .collect();
+        let drafts = fields
             .iter()
             .map(|field| (field.key.clone(), field.selection.clone()))
             .collect();
         let mut inputs = BTreeMap::new();
         let mut textareas = BTreeMap::new();
-        for field in &item.config_fields {
+        for field in &fields {
             let initial = field.selection.clone().unwrap_or_default();
             let placeholder =
                 localize_ai_plugin_text(field.placeholder.as_deref().unwrap_or_default());
@@ -79,7 +100,7 @@ impl AiPluginConfigDialog {
             instance_id: item.id.clone(),
             display_name: item.display_name.clone(),
             icon: ai_builtin_icon(&item.package_key),
-            fields: item.config_fields.clone(),
+            fields,
             drafts,
             inputs,
             textareas,
@@ -1045,11 +1066,20 @@ impl NavicatMain {
             .find(|plugin| plugin.id == instance_id)
             .cloned();
         let Some(item) = item else { return };
-        if item.config_fields.is_empty() || item.config_error.is_some() {
+        let database_enabled = self.controller.state().settings.database_enabled;
+        let has_visible_fields = item.config_fields.iter().any(|field| {
+            database_enabled || !ai_plugin_field_requires_database(field)
+        });
+        if !has_visible_fields || item.config_error.is_some() {
             return;
         }
-        self.ai_plugin_config_dialog =
-            Some(AiPluginConfigDialog::new(&item, expected_revision, window, cx));
+        self.ai_plugin_config_dialog = Some(AiPluginConfigDialog::new(
+            &item,
+            database_enabled,
+            expected_revision,
+            window,
+            cx,
+        ));
         cx.notify();
     }
 
@@ -1087,5 +1117,30 @@ impl NavicatMain {
             _ => {}
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod ai_plugin_config_dialog_tests {
+    use super::*;
+
+    #[test]
+    fn database_plugin_fields_are_identified_for_module_filtering() {
+        let mut field = fluxdb_app::AiPluginConfigFieldItem::default();
+        for key in [
+            "denied_tables",
+            "allowed_tables",
+            "protected_tables",
+            "denied_columns",
+            "forbid_ddl",
+            "write_requires_where",
+            "denied_redis_commands",
+            "denied_redis_key_prefixes",
+        ] {
+            field.key = key.into();
+            assert!(ai_plugin_field_requires_database(&field), "{key}");
+        }
+        field.key = "decision_model".into();
+        assert!(!ai_plugin_field_requires_database(&field));
     }
 }

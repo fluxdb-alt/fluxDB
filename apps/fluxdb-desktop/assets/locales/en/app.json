@@ -4450,8 +4450,10 @@
     "choose_path": "Choose path",
     "choose_path_failed": "Could not choose path",
     "group": {
+      "overview": "Overview",
       "general": "General",
-      "data_connections": "Data & connections",
+      "database_client": "Database client",
+      "api_requests": "API requests",
       "ai_assistant": "AI assistant",
       "application": "Application"
     },
@@ -4461,17 +4463,22 @@
       "database_detail": "Connections, object browser, query editor",
       "http": "API requests",
       "http_detail": "HTTP request workbench",
-      "hint": "Disabling a module hides its entry points; open tabs without unsaved changes are closed.",
+      "database_stats": "%{count} connections · %{kinds} database types",
+      "http_stats": "%{count} environments · HTTP / WebSocket requests",
+      "database_off_note": "Disabled. Entries and related settings are hidden; connections, backup folders, and other configuration are kept and restored when re-enabled.",
+      "http_off_note": "Disabled. Entries and related settings are hidden; request collections, environments, and other data are kept and restored when re-enabled.",
+      "instant_note": "Changes apply immediately",
+      "hint": "When a module is disabled: its entries and related setting groups are hidden; open tabs without unsaved changes are closed; tabs with unsaved changes are kept with a warning until handled.",
       "close_blocked": "Tabs with unsaved changes were kept; handle them before disabling the module."
     },
     "section": {
-      "editor": "Editor",
+      "editor": "Query editor",
       "shortcuts": "Shortcuts",
       "appearance": "Appearance",
       "system": "System",
       "modules": "Modules",
-      "http_env": "Environments",
-      "data": "Data",
+      "http_env": "Network & proxy",
+      "data": "Data & backup",
       "connection_security": "Connections & security",
       "database_support": "Database support",
       "ai_models": "Models",
@@ -4481,12 +4488,12 @@
       "about": "About"
     },
     "description": {
-      "editor": "Preferences for the SQL editor and query execution",
+      "editor": "SQL execution, result layout, and editor behavior",
       "shortcuts": "Review application and editor shortcuts",
       "appearance": "Theme, language, and application appearance",
       "system": "Startup, diagnostics, local data, and advanced options",
-      "modules": "Enable or disable the database client and API requests",
-      "http_env": "HTTP environments and the active one",
+      "modules": "Enable or disable modules; entries and related settings are hidden when disabled, and data is kept.",
+      "http_env": "Shared by HTTP requests that use the global network configuration",
       "data": "Tables, backup folders, and database client configuration",
       "connection_security": "Connection behavior and sensitive-data policy",
       "ai_models": "Generation and decision model profiles; credentials are encrypted",
@@ -4499,6 +4506,7 @@
     "status": {
       "pending": "Not available yet",
       "enabled": "Enabled",
+      "disabled": "Disabled",
       "developing": "In development",
       "supported": "Supported"
     },

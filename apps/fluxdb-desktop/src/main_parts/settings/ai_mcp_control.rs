@@ -30,19 +30,24 @@ fn ai_mcp_control_panel(
                 .on_click(cx.listener(|this, checked, _, cx| this.set_mcp_profile_enabled(*checked, cx))),
         )
         .into_any_element();
-    settings_panel_group(tr("app.ai.mcp.control_title"), colors)
-        .child(ai_policy_row(
+    let mut panel = settings_panel_group(tr("app.ai.mcp.control_title"), colors).child(
+        ai_policy_row(
             &tr("app.ai.mcp.enable_server"),
             &tr("app.ai.mcp.enable_server_detail"),
             enabled_control,
             colors,
-        ))
-        .child(ai_policy_row(
+        ),
+    );
+    // 默认写入策略只约束数据库数据源；数据库模块关闭时不展示。
+    if state.settings.database_enabled {
+        panel = panel.child(ai_policy_row(
             &tr("app.ai.mcp.default_policy"),
             &tr("app.ai.mcp.default_policy_detail"),
             ai_mcp_global_policy_button(state, colors, cx),
             colors,
-        ))
+        ));
+    }
+    panel
 }
 
 /// 当前默认 Profile；缺失表示还没初始化（进入页签时 `EnsureMcpControl` 会补建）。
@@ -264,6 +269,8 @@ fn ai_mcp_panel(
         .flex_col()
         .gap_3()
         .child(ai_mcp_control_panel(state, panel, colors, cx))
-        .child(ai_mcp_datasources_panel(state, colors, cx))
+        .when(state.settings.database_enabled, |this| {
+            this.child(ai_mcp_datasources_panel(state, colors, cx))
+        })
         .child(ai_mcp_clients_panel(panel, colors, cx))
 }

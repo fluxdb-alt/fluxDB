@@ -289,16 +289,15 @@ fn settings_shortcuts_panel(
         }
     });
     let mut panel = div().flex().flex_col().gap_3();
-    for (title, application) in [
-        (
-            tr("app.settings.shortcuts.group.application"),
-            true,
-        ),
-        (
-            tr("app.settings.shortcuts.group.query_data"),
-            false,
-        ),
-    ] {
+    let groups: &[(&str, bool)] = if settings.database_enabled {
+        &[
+            ("app.settings.shortcuts.group.application", true),
+            ("app.settings.shortcuts.group.query_data", false),
+        ]
+    } else {
+        &[("app.settings.shortcuts.group.application", true)]
+    };
+    for (title, application) in groups.iter().map(|(key, app)| (tr(key), *app)) {
         let mut group = settings_panel_group(title, colors);
         for definition in SHORTCUT_DEFINITIONS
             .iter()
@@ -324,10 +323,11 @@ fn settings_shortcuts_panel(
         }
         panel = panel.child(group);
     }
-    panel = panel.child(settings_table_shortcut_groups(settings, colors, window, cx));
-    panel.child(
-        settings_panel_group(tr("app.settings.shortcuts.group.sql_editor"), colors)
-            .child(settings_preference_row(
+    if settings.database_enabled {
+        panel = panel.child(settings_table_shortcut_groups(settings, colors, window, cx));
+        panel = panel.child(
+            settings_panel_group(tr("app.settings.shortcuts.group.sql_editor"), colors)
+                .child(settings_preference_row(
                 tr("app.settings.shortcuts.undo"),
                 tr("app.settings.shortcuts.undo_detail"),
                 AppIcon::Undo,
@@ -348,14 +348,16 @@ fn settings_shortcuts_panel(
                 "Ctrl+Space",
                 colors,
             ))
-            .child(settings_preference_row(
-                tr("app.settings.shortcuts.toggle_comment"),
-                tr("app.settings.shortcuts.toggle_comment_detail"),
-                AppIcon::Text,
-                "⌘/ / Ctrl+/",
-                colors,
-            )),
-    )
+                .child(settings_preference_row(
+                    tr("app.settings.shortcuts.toggle_comment"),
+                    tr("app.settings.shortcuts.toggle_comment_detail"),
+                    AppIcon::Text,
+                    "⌘/ / Ctrl+/",
+                    colors,
+                )),
+        );
+    }
+    panel
 }
 
 fn shortcut_is_application(action: ShortcutAction) -> bool {

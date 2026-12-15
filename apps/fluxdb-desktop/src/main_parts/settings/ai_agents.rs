@@ -303,15 +303,23 @@ fn ai_agent_editor_form(
             .into_any_element()
         }
         AiAgentTab::Tools => {
+            let database_enabled = state.settings.database_enabled;
+            let visible_tools: Vec<(&str, &str, &str, bool)> = AI_AGENT_TOOL_CATALOG
+                .iter()
+                .copied()
+                .filter(|(id, group, _, _)| ai_tool_visible(id, group, database_enabled))
+                .collect();
+            let visible_ids: std::collections::BTreeSet<&str> =
+                visible_tools.iter().map(|(id, ..)| *id).collect();
             // 全局关闭的工具在这里锁定：Agent 只能在全局允许的工具里再收窄。
             let globally_disabled: std::collections::BTreeSet<String> = state
                 .ai_tool_settings
                 .iter()
-                .filter(|t| !t.enabled)
+                .filter(|t| !t.enabled && visible_ids.contains(t.tool_id.as_str()))
                 .map(|t| t.tool_id.clone())
                 .collect();
             let mut list = div().flex().flex_col().gap_1();
-            for (id, group, desc, write) in AI_AGENT_TOOL_CATALOG {
+            for (id, group, desc, write) in &visible_tools {
                 let id_owned = id.to_string();
                 let globally_off = globally_disabled.contains(*id);
                 let checked = editor.selected_tools.contains(*id) && !globally_off;

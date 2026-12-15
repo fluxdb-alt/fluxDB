@@ -4450,8 +4450,10 @@
     "choose_path": "选择路径",
     "choose_path_failed": "选择路径失败",
     "group": {
+      "overview": "概览",
       "general": "通用",
-      "data_connections": "数据与连接",
+      "database_client": "数据库客户端",
+      "api_requests": "API 请求",
       "ai_assistant": "AI 助手",
       "application": "应用"
     },
@@ -4461,17 +4463,22 @@
       "database_detail": "连接、对象浏览、查询编辑器",
       "http": "API 请求",
       "http_detail": "HTTP 请求工作台",
-      "hint": "关闭模块会隐藏对应入口；已打开且未保存内容的标签页会自动关闭。",
+      "database_stats": "%{count} 个连接 · 支持 %{kinds} 种数据库",
+      "http_stats": "%{count} 个环境 · HTTP / WebSocket 请求",
+      "database_off_note": "已关闭。入口和相关设置已隐藏，连接、备份目录等配置仍保留，重新开启即可恢复。",
+      "http_off_note": "已关闭。入口和相关设置已隐藏，接口集合、环境变量等数据仍保留，重新开启即可恢复。",
+      "instant_note": "开关即时生效",
+      "hint": "关闭模块时：对应入口和相关设置分组会隐藏；已打开且无未保存内容的标签页自动关闭；有未保存内容的标签页会保留并提示，处理后再关闭。",
       "close_blocked": "有未保存内容的标签页已保留，请先处理后再关闭模块。"
     },
     "section": {
-      "editor": "编辑器",
+      "editor": "查询编辑器",
       "shortcuts": "快捷键",
       "appearance": "外观",
       "system": "系统",
       "modules": "功能模块",
-      "http_env": "环境变量",
-      "data": "数据",
+      "http_env": "网络与代理",
+      "data": "数据与备份",
       "connection_security": "连接与安全",
       "database_support": "数据库支持",
       "ai_models": "大模型",
@@ -4481,12 +4488,12 @@
       "about": "关于"
     },
     "description": {
-      "editor": "SQL 编辑器和执行相关偏好",
+      "editor": "SQL 执行、结果布局和编辑器行为偏好",
       "shortcuts": "查看应用和编辑器快捷键",
       "appearance": "主题、语言和应用外观偏好",
       "system": "启动、诊断、本地数据和高级选项",
-      "modules": "开启或关闭数据库客户端与 API 请求",
-      "http_env": "HTTP 环境变量与当前生效环境",
+      "modules": "开启或关闭模块；关闭后入口和相关设置会隐藏，数据保留。",
+      "http_env": "所有勾选「使用全局网络配置」的 HTTP 请求共用",
       "data": "数据表、备份目录和数据库客户端配置",
       "connection_security": "连接行为和敏感信息策略",
       "ai_models": "生成模型与决策模型档案，凭据加密保存",
@@ -4499,6 +4506,7 @@
     "status": {
       "pending": "待接入",
       "enabled": "已启用",
+      "disabled": "已关闭",
       "developing": "开发中",
       "supported": "已支持"
     },

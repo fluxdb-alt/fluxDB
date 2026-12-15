@@ -189,10 +189,9 @@ fn reset_settings_section(
             cx.notify();
         }
         SettingsPanelSection::HttpEnvironments => {
-            this.settings_editor_draft.http_environments.clear();
+            // 设置页只编辑全局网络；环境变量/参数/Cookie 由 API 请求的环境管理维护。
             this.settings_editor_draft.http_network =
                 fluxdb_core::HttpTransportSettings::default();
-            this.http_env_selected = None;
             cx.notify();
         }
         _ => {}

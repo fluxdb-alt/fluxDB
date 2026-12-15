@@ -335,6 +335,10 @@ impl ServeTarget {
             &session_id,
             None,
         )));
+        let database_enabled = storage
+            .load_settings()
+            .map(|settings| settings.database_enabled)
+            .unwrap_or(true);
         let service = McpExecutionService::new(
             connections,
             profile.clone(),
@@ -343,7 +347,8 @@ impl ServeTarget {
             disabled,
             results,
         )
-        .map_err(|e| e.message)?;
+        .map_err(|e| e.message)?
+        .with_database_enabled(database_enabled);
         let host = Arc::new(StorageRequestHost {
             storage: storage.clone(),
             profile_id: profile.id.clone(),
@@ -408,6 +413,11 @@ impl ServeTarget {
                 Ok((profile, datasources, settings.mcp_default, disabled))
             })
             .map_err(|e| e.message)?;
+        let database_enabled = self
+            .storage
+            .load_settings()
+            .map(|settings| settings.database_enabled)
+            .unwrap_or(true);
         McpExecutionService::new(
             self.storage.load_connections().map_err(|e| e.message)?,
             profile,
@@ -418,6 +428,7 @@ impl ServeTarget {
         )
         .map(|service| {
             service
+                .with_database_enabled(database_enabled)
                 .with_request_host(Arc::new(StorageRequestHost {
                     storage: self.storage.clone(),
                     profile_id: self.profile_id.clone(),
