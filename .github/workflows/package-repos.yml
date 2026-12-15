@@ -45,13 +45,21 @@ jobs:
               | tail -n 1)"
           fi
           test -n "$tag" || { echo "Cannot resolve release tag" >&2; exit 1; }
+          # 特殊分支版本（tag 带 - 后缀）不更新正式分发渠道。
+          if [[ "$tag" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Update manifests
+        if: steps.tag.outputs.prerelease != 'true'
         run: python3 scripts/update-package-manifests.py --tag "${{ steps.tag.outputs.tag }}"
 
       - name: Open pull request
+        if: steps.tag.outputs.prerelease != 'true'
         env:
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
@@ -94,13 +102,20 @@ jobs:
               | tail -n 1)"
           fi
           test -n "$tag" || { echo "Cannot resolve release tag" >&2; exit 1; }
+          if [[ "$tag" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Install apt-ftparchive
+        if: steps.tag.outputs.prerelease != 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils
 
       - name: Download .deb
+        if: steps.tag.outputs.prerelease != 'true'
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
@@ -110,6 +125,7 @@ jobs:
           ls -l "$RUNNER_TEMP/deb"
 
       - name: Publish apt repository
+        if: steps.tag.outputs.prerelease != 'true'
         env:
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
