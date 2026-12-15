@@ -1141,6 +1141,10 @@ pub struct ErViewScopeState {
     pub pinned: Vec<String>,
     /// 各表世界坐标（展示名, x, y）。仅存已定位表，缺失表重开按布局回退。
     pub positions: Vec<(String, f32, f32)>,
+    /// 按分组隔离的坐标快照（分组键 -> 各表坐标）；分组键为空串表示「全部」。
+    /// 旧视图文件缺失时兼容为空，切组时按紧凑布局重建。
+    #[serde(default)]
+    pub group_positions: std::collections::BTreeMap<String, Vec<(String, f32, f32)>>,
     /// 视口（pan_x, pan_y, scale）；None=未保存过，打开时走首次适配。
     /// 视图变换缩放下卡片固定屏幕尺寸，坐标乘 scale —— 保存原视口使重启后平移/缩放一致。
     pub view_port: Option<ErViewportState>,

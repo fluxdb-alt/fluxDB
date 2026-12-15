@@ -23,15 +23,29 @@ fn er_toolbar(
     let interacted = this.er_user_interacted.contains(&tab_id);
     let applied = this.er_layout_applied.contains(&tab_id);
 
+    let accent = er_accent_color(cx);
     let mut base = div()
-        .h(px(40.))
+        .h(px(48.))
         .flex()
         .items_center()
-        .px(px(12.))
-        .gap(px(12.))
+        .px(px(16.))
+        .gap(px(10.))
         .border_b_1()
         .border_color(colors.border_soft)
         .bg(colors.panel_bg);
+    base = base.child(
+        div()
+            .size(px(28.))
+            .flex_none()
+            .rounded(colors.radius_lg)
+            .border_1()
+            .border_color(accent.opacity(0.25))
+            .bg(accent.opacity(0.12))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(app_icon(AppIcon::Workflow, 16., accent)),
+    );
 
     let title = match &er.center_table {
         Some(table) => tr("app.er.title_centered")
@@ -42,11 +56,16 @@ fn er_toolbar(
     };
     base = base.child(
         div()
+            .min_w_0()
+            .flex_none()
+            .overflow_hidden()
+            .text_ellipsis()
             .text_size(ui_text_size(13.))
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(colors.text)
             .child(title),
     );
+    base = base.child(div().w(px(1.)).h(px(16.)).flex_none().bg(colors.border_soft));
     let total_tables = this.er_full_tables.get(&tab_id).map(Vec::len);
     let (loaded, failed, edge_count) = this.er_graphs.get(&tab_id)
         .map(|graph| (
@@ -62,11 +81,21 @@ fn er_toolbar(
         })
         .unwrap_or_else(|| tr("app.er.reading_tables").to_string());
     base = base.child(
-        div().text_size(ui_text_size(12.)).text_color(colors.muted).child(range),
+        div()
+            .h(px(22.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .flex_none()
+            .rounded_full()
+            .bg(colors.panel_alt)
+            .text_size(ui_text_size(11.))
+            .text_color(colors.muted)
+            .child(range),
     );
     if table_count > 0 {
         base = base.child(
-            div().text_size(ui_text_size(11.)).text_color(if failed > 0 { rgb(0xef4444) } else { colors.muted })
+            div().text_size(ui_text_size(11.)).text_color(if failed > 0 { colors.danger } else { colors.muted })
                 .child(
                     tr("app.er.field_relation")
                         .replace("%{loaded}", &loaded.to_string())
@@ -107,10 +136,22 @@ fn er_toolbar(
             ErLoadStatus::NotLoaded | ErLoadStatus::Loading => {
                 (tr("app.er.relations_loading"), colors.muted)
             }
-            ErLoadStatus::Failed => (tr("app.er.relations_incomplete"), rgb(0xef4444)),
+            ErLoadStatus::Failed => (tr("app.er.relations_incomplete"), colors.danger),
             _ => unreachable!(),
         };
-        base = base.child(div().text_size(ui_text_size(12.)).text_color(tone).child(label));
+        base = base.child(
+            div()
+                .h(px(22.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .flex_none()
+                .rounded_full()
+                .bg(tone.opacity(0.10))
+                .text_size(ui_text_size(11.))
+                .text_color(tone)
+                .child(label),
+        );
         if relation_status == ErLoadStatus::Failed {
             // 关系加载失败：提供显式重试入口（作废 Failed 缓存后由 sync_er_relations 重新读取）。
             let retry_conn = er.connection_id;
@@ -156,9 +197,19 @@ fn er_toolbar(
         );
     }
     base = base.child(div().flex_1());
+    let mut tools = div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .flex_none()
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(colors.border_soft)
+        .bg(colors.panel_alt);
 
     let rel_panel_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-relationships", tab_id.0))
             .ghost()
             .xsmall()
@@ -180,7 +231,7 @@ fn er_toolbar(
     // 缩放控件（视图变换缩放，§六.23-24）：- / % / + / 适配当前范围。
     let zoom = this.er_canvas.borrow().er_viewports.get(&tab_id).map(|v| v.safe_scale()).unwrap_or(1.0);
     let zoom_out_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-zoom-out", tab_id.0))
             .ghost()
             .xsmall()
@@ -192,16 +243,18 @@ fn er_toolbar(
                 cx.notify();
             })),
     );
-    base = base.child(
+    tools = tools.child(
         div()
             .w(px(44.))
+            .flex_none()
             .text_center()
             .text_size(ui_text_size(11.))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(colors.muted)
             .child(format!("{:.0}%", zoom * 100.0)),
     );
     let zoom_in_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-zoom-in", tab_id.0))
             .ghost()
             .xsmall()
@@ -214,7 +267,7 @@ fn er_toolbar(
             })),
     );
     let fit_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-fit", tab_id.0))
             .ghost()
             .xsmall()
@@ -229,7 +282,7 @@ fn er_toolbar(
 
     // 导出（§十）：打开对话框，选格式生成文本导出到本地文件；另含导入 JSON。
     let export_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-export", tab_id.0))
             .ghost()
             .xsmall()
@@ -263,7 +316,7 @@ fn er_toolbar(
 
     // 回到起点：回到布局初始视口，不清人工坐标/数据缓存（§6.3）。
     let back_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-back", tab_id.0))
             .ghost()
             .xsmall()
@@ -278,7 +331,7 @@ fn er_toolbar(
     );
     // 按关系排列：保留手动固定节点；不重读数据库、不清缓存（§6.3）。
     let arrange_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-arrange", tab_id.0))
             .ghost()
             .xsmall()
@@ -295,7 +348,7 @@ fn er_toolbar(
     );
     // 重置手动位置并排列：显式清除固定（§6.3）。
     let reset_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-reset-pins", tab_id.0))
             .ghost()
             .xsmall()
@@ -314,7 +367,7 @@ fn er_toolbar(
 
     if this.er_previous_layout.contains_key(&tab_id) {
         let undo_tab = tab_id;
-        base = base.child(
+        tools = tools.child(
             Button::new(("er-undo-layout", tab_id.0)).ghost().xsmall().h(px(28.))
                 .tooltip(tr("app.er.undo_layout"))
                 .child(app_icon(AppIcon::Undo, 15., colors.muted))
@@ -351,14 +404,14 @@ fn er_toolbar(
     }
     if this.er_view_save_failed.contains(&tab_id) {
         base = base.child(
-            div().text_size(ui_text_size(11.)).text_color(rgb(0xef4444))
+            div().text_size(ui_text_size(11.)).text_color(colors.danger)
                 .child(tr("app.er.layout_save_failed")),
         );
     }
     // 手动刷新：重读元数据（表目录+关系），保留当前可用图、视口与人工布局（§3.3）。
     let refresh_er = er.clone();
     let refresh_tab = tab_id;
-    base = base.child(
+    tools = tools.child(
         Button::new(("er-refresh", tab_id.0))
             .ghost()
             .xsmall()
@@ -406,7 +459,7 @@ fn er_toolbar(
             })),
     );
 
-    base
+    base.child(tools)
 }
 
 /// ER 表搜索条（§五.6）：仅输入框行（命中列表作为画布后置兄弟绝对定位浮层渲染，
@@ -432,26 +485,25 @@ fn er_search_bar(
     };
     let bar_tab = tab_id;
     div()
-        .px(px(12.))
-        .py(px(6.))
-        .border_b_1()
-        .border_color(colors.border_soft)
-        .bg(colors.panel_bg)
         .flex()
+        .flex_none()
         .items_center()
-        .gap_2()
-        .child(app_icon(AppIcon::Search, 15., colors.muted))
+        .gap(px(8.))
         .child(
             div()
-                .flex_1()
-                .h(px(28.))
-                .rounded(colors.radius)
+                .w(px(300.))
+                .max_w(px(300.))
+                .flex_none()
+                .h(px(30.))
+                .rounded(colors.radius_lg)
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.input_bg)
                 .flex()
                 .items_center()
+                .gap(px(6.))
                 .px_2()
+                .child(app_icon(AppIcon::Search, 14., colors.muted))
                 // 键盘导航：上/下移动选择，Enter 定位选中表，Esc 清空查询并关闭悬浮层。
                 .on_key_down(
                     cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -490,12 +542,45 @@ fn er_search_bar(
                     Input::new(&search_input)
                         .appearance(false)
                         .focus_bordered(false)
-                        .w_full()
+                        .flex_1()
+                        .min_w_0()
                         .h_full()
                         .text_size(ui_text_size(13.)),
                 ),
         )
-        .child(div().text_size(ui_text_size(11.)).text_color(colors.muted).child(count_text))
+        .child(
+            div()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(count_text),
+        )
+}
+
+/// 二级栏：搜索与分组过滤合并同一行，减少顶部堆叠高度。
+fn er_secondary_bar(
+    tab_id: TabId,
+    this: &mut NavicatMain,
+    window: &mut Window,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let has_search =
+        this.er_scenes.contains_key(&tab_id) && this.er_search_input.contains_key(&tab_id);
+    let has_groups = !this.er_schema_groups(tab_id).is_empty();
+    if !has_search && !has_groups {
+        return div();
+    }
+    div()
+        .px(px(16.))
+        .py(px(7.))
+        .border_b_1()
+        .border_color(colors.border_soft)
+        .bg(colors.panel_bg)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(er_search_bar(tab_id, this, colors, cx))
+        .child(er_group_bar(tab_id, this, window, colors, cx))
 }
 
 /// 分组过滤的纯逻辑（§五.10-11）：None=返回全部；Some(schema)=仅保留该 schema 的表，
@@ -1111,12 +1196,12 @@ impl NavicatMain {
     }
 }
 
-/// ER 业务分组选择条（§五.9-12）：按 schema 分组的进入/返回全部；折叠进组仅过滤展示
-/// 内容，不丢坐标/固定，可随时回全部。无场景或仅一个 schema 时返回空（不占行、不隐藏表）。
+/// ER 业务分组选择条（§五.9-12）：按 schema / 自定义业务组过滤展示；
+/// 自定义组的新建、加表、移表、删除统一放入「分组管理」弹框，避免顶栏拥挤。
 fn er_group_bar(
     tab_id: TabId,
     this: &mut NavicatMain,
-    window: &mut Window,
+    _window: &mut Window,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -1124,42 +1209,19 @@ fn er_group_bar(
     if groups.is_empty() {
         return div();
     }
-    if !this.er_group_inputs.contains_key(&tab_id) {
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr("app.er.group_placeholder"))
-        });
-        this.er_group_inputs.insert(tab_id, input);
-    }
     let active = this.er_group.get(&tab_id).cloned().unwrap_or(None);
-    let mut row = div()
-        .px(px(12.))
-        .py(px(4.))
-        .border_b_1()
-        .border_color(colors.border_soft)
-        .bg(colors.panel_bg)
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .text_size(ui_text_size(11.))
-                .text_color(colors.muted)
-                .child(tr("app.er.group_label")),
-        );
-    // 「全部」chip。
+    let mut chips = div().flex().items_center().gap(px(6.));
     let all_tab = tab_id;
-    row = row.child(
-        er_group_chip(
-            tr("app.er.all_groups")
-                .replace("%{count}", &groups.iter().map(|(_, c)| c).sum::<usize>().to_string()),
-            active.is_none(),
-            all_tab,
-            None,
-            colors,
-            cx,
-        ),
-    );
-    // 各 schema chip。
+    chips = chips.child(er_group_chip(
+        tr("app.er.all_groups")
+            .replace("%{count}", &groups.iter().map(|(_, c)| c).sum::<usize>().to_string()),
+        active.is_none(),
+        all_tab,
+        None,
+        None,
+        colors,
+        cx,
+    ));
     for (schema, count) in groups.iter() {
         if schema.is_none() {
             continue;
@@ -1169,49 +1231,82 @@ fn er_group_bar(
             .replace("%{count}", &count.to_string());
         let chip_schema = schema.clone();
         let chip_tab = tab_id;
-        row = row.child(er_group_chip(&label, active.as_deref() == schema.as_deref(), chip_tab, chip_schema, colors, cx));
+        chips = chips.child(er_group_chip(
+            &label,
+            active.as_deref() == schema.as_deref(),
+            chip_tab,
+            chip_schema,
+            Some(AppIcon::Schema),
+            colors,
+            cx,
+        ));
     }
-    if let Some(custom) = this.er_custom_groups.get(&tab_id) {
-        for (name, members) in custom {
-            let key = format!("\0custom:{name}");
-            row = row.child(er_group_chip(
-                tr("app.er.group_chip")
-                    .replace("%{name}", name)
-                    .replace("%{count}", &members.len().to_string()),
-                active.as_deref() == Some(&key),
-                tab_id, Some(key), colors, cx,
-            ));
-        }
+    if let Some(custom) = this.er_custom_groups.get(&tab_id)
+        && !custom.is_empty()
+    {
+            chips = chips.child(
+                div()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .flex_none()
+                    .mx(px(2.))
+                    .bg(colors.border_soft),
+            );
+            for (name, members) in custom {
+                let key = format!("\0custom:{name}");
+                chips = chips.child(er_group_chip(
+                    tr("app.er.group_chip")
+                        .replace("%{name}", name)
+                        .replace("%{count}", &members.len().to_string()),
+                    active.as_deref() == Some(&key),
+                    tab_id,
+                    Some(key),
+                    Some(AppIcon::Folder),
+                    colors,
+                    cx,
+                ));
+            }
     }
-    let input = this.er_group_inputs.get(&tab_id).cloned().unwrap();
-    let add_tab = tab_id;
-    row = row.child(
-        div().w(px(118.)).h(px(24.)).flex_shrink_0()
-            .child(Input::new(&input).small().w_full().h_full()),
-    ).child(
-        Button::new(("er-add-custom-group", tab_id.0)).ghost().xsmall()
-            .label(tr("app.er.add_selected_to_group"))
-            .on_click(cx.listener(move |this, _, _, cx| this.er_add_selected_to_custom_group(add_tab, cx))),
-    );
-    if let Some(name) = active.as_deref().and_then(|group| group.strip_prefix("\0custom:")) {
-        let name = name.to_string();
-        let can_delete = this.er_custom_groups.get(&tab_id).and_then(|g| g.get(&name))
-            .is_some_and(BTreeSet::is_empty);
-        let delete_name = name.clone();
-        let delete_tab = tab_id;
-        row = row.child(
-            Button::new(("er-delete-empty-group", tab_id.0)).ghost().xsmall()
-                .label(tr("app.er.delete_empty_group")).disabled(!can_delete)
-                .on_click(cx.listener(move |this, _, _, cx| this.er_delete_empty_custom_group(delete_tab, &delete_name, cx))),
-        );
-        let remove_tab = tab_id;
-        row = row.child(
-            Button::new(("er-remove-custom-member", tab_id.0)).ghost().xsmall()
-                .label(tr("app.er.remove_selected"))
-                .on_click(cx.listener(move |this, _, _, cx| this.er_remove_selected_from_custom_group(remove_tab, &name, cx))),
-        );
-    }
-    div().w_full().child(row.overflow_x_scrollbar())
+    let manage_tab = tab_id;
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_none()
+                .text_size(ui_text_size(11.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(colors.muted)
+                .child(tr("app.er.group_label")),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(chips.overflow_x_scrollbar()),
+        )
+        .child(
+            Button::new(("er-group-manage", tab_id.0))
+                .ghost()
+                .xsmall()
+                .h(px(26.))
+                .flex_none()
+                .child(app_icon(AppIcon::Settings, 13., colors.muted))
+                .label(tr("app.er.group_manage"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.er_group_dialog_open.insert(manage_tab);
+                    let focus = this
+                        .er_group_dialog_focus
+                        .entry(manage_tab)
+                        .or_insert_with(|| cx.focus_handle())
+                        .clone();
+                    focus.focus(window, cx);
+                    cx.notify();
+                })),
+        )
 }
 
 /// 单个分组 chip：active 高亮，点击进入该组（None=全部）。
@@ -1220,24 +1315,32 @@ fn er_group_chip(
     active: bool,
     tab_id: TabId,
     group: Option<String>,
+    icon: Option<AppIcon>,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let label = label.into();
     let group_tab = tab_id;
+    let accent = er_accent_color(cx);
     div()
-        .h(px(22.))
+        .h(px(24.))
         .px(px(10.))
         .flex()
         .items_center()
-        .rounded(colors.radius)
+        .gap(px(4.))
+        .flex_none()
+        .rounded_full()
         .border_1()
-        .border_color(if active { colors.text } else { colors.border })
-        .bg(if active { colors.panel_alt } else { colors.panel_bg })
+        .border_color(if active { accent.opacity(0.45) } else { colors.border_soft })
+        .bg(if active { accent.opacity(0.12) } else { colors.panel_bg })
         .text_size(ui_text_size(11.))
-        .text_color(if active { colors.text } else { colors.muted })
+        .font_weight(if active { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
+        .text_color(if active { accent } else { colors.muted })
         .cursor_pointer()
         .hover(|s| s.bg(colors.hover))
+        .when_some(icon, |chip, ic| {
+            chip.child(app_icon(ic, 11., if active { accent } else { colors.muted }))
+        })
         .child(label)
         .on_mouse_down(
             MouseButton::Left,
@@ -1249,6 +1352,785 @@ fn er_group_chip(
                 }
             }),
         )
+}
+
+/// 分组管理弹框内的小节标题。
+fn er_group_section_label(text: impl Into<SharedString>, colors: UiColors) -> Div {
+    let text: SharedString = text.into();
+    div()
+        .text_size(ui_text_size(11.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(colors.muted)
+        .child(text)
+}
+
+/// 分组管理弹框：左侧新建/切换/删除自定义分组，右侧搜索并增删组内表。
+/// 固定弹框高度 + 虚拟列表，避免矮窗口裁切与大量表卡顿；增删表不重排列表行。
+fn er_group_dialog(
+    tab_id: TabId,
+    this: &mut NavicatMain,
+    window: &mut Window,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    if !this.er_group_dialog_open.contains(&tab_id) {
+        return div();
+    }
+    if let std::collections::btree_map::Entry::Vacant(entry) =
+        this.er_group_inputs.entry(tab_id)
+    {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("app.er.group_placeholder"))
+        });
+        entry.insert(input);
+    }
+    if let std::collections::btree_map::Entry::Vacant(entry) =
+        this.er_group_table_inputs.entry(tab_id)
+    {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("app.er.group_table_search_placeholder"))
+        });
+        let sub_tab = tab_id;
+        let sub = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.er_group_table_query
+                    .insert(sub_tab, input.read(cx).value().to_string());
+                cx.notify();
+            }
+        });
+        entry.insert(input);
+        this.er_group_table_subs.insert(tab_id, sub);
+    }
+    let focus = this
+        .er_group_dialog_focus
+        .entry(tab_id)
+        .or_insert_with(|| cx.focus_handle())
+        .clone();
+    let name_input = this.er_group_inputs.get(&tab_id).cloned().unwrap();
+    let table_input = this.er_group_table_inputs.get(&tab_id).cloned().unwrap();
+    let groups: Vec<(String, BTreeSet<String>)> = this
+        .er_custom_groups
+        .get(&tab_id)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let active_custom = this
+        .er_group
+        .get(&tab_id)
+        .cloned()
+        .flatten()
+        .and_then(|g| g.strip_prefix("\0custom:").map(str::to_string));
+    let selected_in_graph = this
+        .er_canvas
+        .borrow()
+        .er_selected_table
+        .get(&tab_id)
+        .cloned()
+        .flatten()
+        .filter(|table| {
+            this.er_graphs
+                .get(&tab_id)
+                .is_some_and(|g| g.tables.iter().any(|t| &t.name == table))
+        });
+    let table_entries: Vec<(String, Option<String>)> = this
+        .er_graphs
+        .get(&tab_id)
+        .map(|g| {
+            g.tables
+                .iter()
+                .map(|t| (t.name.clone(), t.reference.schema.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let query = this
+        .er_group_table_query
+        .get(&tab_id)
+        .cloned()
+        .unwrap_or_default();
+    let members_only = this.er_group_members_only.contains(&tab_id);
+    let accent = er_accent_color(cx);
+    let selected_hint = match &selected_in_graph {
+        Some(name) => tr("app.er.group_create_hint_selected")
+            .replace("%{table}", name)
+            .to_string(),
+        None => tr("app.er.group_create_hint_empty").to_string(),
+    };
+    let viewport = window.viewport_size();
+    let panel_w = (f32::from(viewport.width) - 48.0).clamp(480.0, 720.0);
+    let panel_h = (f32::from(viewport.height) * 0.84).clamp(360.0, 580.0);
+
+    let mut panel = div()
+        .relative()
+        .w(px(panel_w))
+        .h(px(panel_h))
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.panel_bg)
+        .shadow(vec![box_shadow(
+            px(0.),
+            px(16.),
+            px(34.),
+            px(0.),
+            hsla(0., 0., 0., if colors.is_dark { 0.44 } else { 0.18 }),
+        )])
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .key_context("ErGroupDialog")
+        .on_action(cx.listener(move |this, _: &CancelDialog, window, cx| {
+            this.er_close_group_dialog(tab_id, window, cx);
+            cx.stop_propagation();
+        }))
+        .on_key_down(
+            cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key.as_str() == "escape" {
+                    this.er_close_group_dialog(tab_id, window, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .track_focus(&focus)
+        .child(
+            div()
+                .h(px(60.))
+                .flex_none()
+                .px(px(16.))
+                .border_b_1()
+                .border_color(colors.border_soft)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .size(px(32.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(colors.radius_lg)
+                        .bg(accent.opacity(0.12))
+                        .border_1()
+                        .border_color(accent.opacity(0.25))
+                        .child(app_icon(AppIcon::Folder, 16., accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(ui_text_size(15.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(colors.text)
+                                .child(tr("app.er.group_dialog_title")),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_text_size(11.))
+                                .text_color(colors.muted)
+                                .overflow_hidden()
+                                .truncate()
+                                .child(tr("app.er.group_dialog_desc")),
+                        ),
+                )
+                .child(
+                    div()
+                        .size(px(28.))
+                        .rounded(colors.radius)
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(move |style| style.bg(colors.hover))
+                        .child(app_icon(AppIcon::Close, 15., colors.muted))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.er_close_group_dialog(tab_id, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                ),
+        );
+
+    // 左侧：新建分组 + 自定义分组列表。
+    let mut group_list = div()
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scrollbar()
+        .px(px(8.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(2.));
+    if groups.is_empty() {
+        group_list = group_list.child(
+            div()
+                .py(px(18.))
+                .flex()
+                .justify_center()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(tr("app.er.group_empty")),
+        );
+    }
+    for (idx, (name, members)) in groups.iter().enumerate() {
+        let key = format!("\0custom:{name}");
+        let is_active = active_custom.as_deref() == Some(name.as_str());
+        let view_key = key.clone();
+        let view_tab = tab_id;
+        let del_name = name.clone();
+        let del_tab = tab_id;
+        group_list = group_list.child(
+            div()
+                .h(px(46.))
+                .flex_none()
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(colors.radius)
+                .bg(if is_active { accent.opacity(0.12) } else { colors.panel_bg })
+                .cursor_pointer()
+                .hover(|s| s.bg(colors.hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if this.er_group.get(&view_tab).and_then(|g| g.as_deref())
+                            != Some(view_key.as_str())
+                        {
+                            this.er_set_group(view_tab, Some(view_key.clone()));
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .size(px(26.))
+                        .flex_none()
+                        .rounded(colors.radius)
+                        .bg(if is_active { accent.opacity(0.16) } else { colors.panel_alt })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(app_icon(
+                            AppIcon::Folder,
+                            13.,
+                            if is_active { accent } else { colors.muted },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_size(ui_text_size(12.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(colors.text)
+                                        .child(name.clone()),
+                                )
+                                .when(is_active, |row| {
+                                    row.child(
+                                        div()
+                                            .h(px(16.))
+                                            .px(px(5.))
+                                            .flex_none()
+                                            .rounded_full()
+                                            .bg(accent.opacity(0.16))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(ui_text_size(9.5))
+                                            .text_color(accent)
+                                            .child(tr("app.er.group_active")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_text_size(10.5))
+                                .text_color(colors.muted)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(
+                                    tr("app.er.group_tables_count")
+                                        .replace("%{count}", &members.len().to_string()),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new(format!("er-group-delete-{}-{}", tab_id.0, idx))
+                                .ghost()
+                                .xsmall()
+                                .size(px(24.))
+                                .flex_none()
+                                .tooltip(tr("app.er.group_delete_tooltip"))
+                                .child(app_icon(AppIcon::Trash, 12., colors.muted))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.er_delete_custom_group(del_tab, &del_name, cx);
+                                })),
+                        ),
+                ),
+        );
+    }
+    let sidebar = div()
+        .w(px(220.))
+        .flex_none()
+        .h_full()
+        .flex()
+        .flex_col()
+        .border_r_1()
+        .border_color(colors.border_soft)
+        .bg(colors.sidebar_bg)
+        .child(
+            div()
+                .flex_none()
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(er_group_section_label(tr("app.er.group_new_section"), colors))
+                .child(
+                    div()
+                        .h(px(32.))
+                        .rounded(colors.radius)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.input_bg)
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .child(
+                            Input::new(&name_input)
+                                .appearance(false)
+                                .focus_bordered(false)
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .text_size(ui_text_size(12.5)),
+                        ),
+                )
+                .child(
+                    Button::new(("er-group-create", tab_id.0))
+                        .primary()
+                        .small()
+                        .w_full()
+                        .h(px(30.))
+                        .child(app_icon(AppIcon::Plus, 12., colors.panel_bg))
+                        .label(tr("app.er.group_create"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.er_create_custom_group(tab_id, window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text_size(10.))
+                        .text_color(colors.muted)
+                        .overflow_hidden()
+                        .truncate()
+                        .child(selected_hint),
+                ),
+        )
+        .child(div().h(px(1.)).flex_none().bg(colors.border_soft))
+        .child(
+            div()
+                .flex_none()
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(4.))
+                .child(er_group_section_label(tr("app.er.group_custom_section"), colors)),
+        )
+        .child(group_list);
+
+    // 右侧：当前分组表管理。
+    let mut right = div()
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .flex()
+        .flex_col();
+    if let Some(group_name) = active_custom {
+        let members = groups
+            .iter()
+            .find(|(name, _)| name == &group_name)
+            .map(|(_, members)| members.clone())
+            .unwrap_or_default();
+        let normalized = query.trim().to_ascii_lowercase();
+        let all_count = table_entries.len();
+        let member_count = members.len();
+        let mut rows: Vec<(String, Option<String>)> = table_entries
+            .iter()
+            .filter(|(name, schema)| {
+                let in_group = members.contains(name);
+                (!members_only || in_group)
+                    && (normalized.is_empty()
+                        || name.to_ascii_lowercase().contains(&normalized)
+                        || schema
+                            .as_deref()
+                            .is_some_and(|s| s.to_ascii_lowercase().contains(&normalized)))
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let all_tab_click = tab_id;
+        let members_tab_click = tab_id;
+        let all_tab = div()
+            .h_full()
+            .px(px(10.))
+            .rounded(colors.radius)
+            .flex()
+            .items_center()
+            .text_size(ui_text_size(11.5))
+            .font_weight(if !members_only {
+                gpui::FontWeight::MEDIUM
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(if !members_only { accent } else { colors.muted })
+            .when(!members_only, |tab| {
+                tab.bg(colors.panel_bg)
+                    .border_1()
+                    .border_color(colors.border_soft)
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(colors.hover))
+            .child(
+                tr("app.er.group_tab_all").replace("%{count}", &all_count.to_string()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.er_group_members_only.remove(&all_tab_click);
+                    cx.notify();
+                }),
+            );
+        let members_tab = div()
+            .h_full()
+            .px(px(10.))
+            .rounded(colors.radius)
+            .flex()
+            .items_center()
+            .text_size(ui_text_size(11.5))
+            .font_weight(if members_only {
+                gpui::FontWeight::MEDIUM
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(if members_only { accent } else { colors.muted })
+            .when(members_only, |tab| {
+                tab.bg(colors.panel_bg)
+                    .border_1()
+                    .border_color(colors.border_soft)
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(colors.hover))
+            .child(
+                tr("app.er.group_tab_members").replace("%{count}", &member_count.to_string()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.er_group_members_only.insert(members_tab_click);
+                    cx.notify();
+                }),
+            );
+
+        right = right
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(16.))
+                    .pt(px(12.))
+                    .pb(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(app_icon(AppIcon::Folder, 15., accent))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(ui_text_size(14.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(colors.text)
+                                    .child(group_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(ui_text_size(10.5))
+                                    .text_color(colors.muted)
+                                    .child(
+                                        tr("app.er.group_tables_count")
+                                            .replace("%{count}", &rows.len().to_string()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .h(px(30.))
+                                    .flex_none()
+                                    .p(px(2.))
+                                    .rounded(colors.radius)
+                                    .bg(colors.panel_alt)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .child(all_tab)
+                                    .child(members_tab),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h(px(30.))
+                                    .rounded(colors.radius)
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.input_bg)
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(app_icon(AppIcon::Search, 13., colors.muted))
+                                    .child(
+                                        Input::new(&table_input)
+                                            .appearance(false)
+                                            .focus_bordered(false)
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .h_full()
+                                            .text_size(ui_text_size(12.5)),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(div().h(px(1.)).flex_none().bg(colors.border_soft));
+
+        if rows.is_empty() {
+            let empty_text = if normalized.is_empty() && members_only {
+                tr("app.er.group_members_empty")
+            } else if normalized.is_empty() {
+                tr("app.er.group_search_hint")
+            } else {
+                tr("app.er.group_tables_no_match")
+            };
+            right = right.child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(app_icon(AppIcon::Table, 22., colors.muted))
+                    .child(
+                        div()
+                            .text_size(ui_text_size(11.5))
+                            .text_color(colors.muted)
+                            .child(empty_text),
+                    ),
+            );
+        } else {
+            let row_count = rows.len();
+            let list_rows = rows;
+            let list_members = members;
+            let list_selected = selected_in_graph.clone();
+            let list_tab = tab_id;
+            let list_group = group_name;
+            right = right.child(
+                uniform_list(
+                    ("er-group-tables", tab_id.0),
+                    row_count,
+                    cx.processor(move |_this, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|idx| {
+                                let (table, schema) = &list_rows[idx];
+                                let is_member = list_members.contains(table);
+                                let is_selected =
+                                    list_selected.as_deref() == Some(table.as_str());
+                                let toggle_tab = list_tab;
+                                let toggle_group = list_group.clone();
+                                let toggle_table = table.clone();
+                                div()
+                                    .h(px(36.))
+                                    .w_full()
+                                    .px(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .when(idx > 0, |row| {
+                                        row.border_t_1().border_color(colors.border_soft)
+                                    })
+                                    .hover(|s| s.bg(colors.hover))
+                                    .child(app_icon(
+                                        AppIcon::Table,
+                                        14.,
+                                        if is_member { accent } else { colors.muted },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_size(ui_text_size(12.5))
+                                            .text_color(colors.text)
+                                            .child(table.clone()),
+                                    )
+                                    .when_some(schema.clone(), |row, schema| {
+                                        row.child(
+                                            div()
+                                                .h(px(16.))
+                                                .px(px(6.))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(colors.panel_alt)
+                                                .flex()
+                                                .items_center()
+                                                .text_size(ui_text_size(9.5))
+                                                .text_color(colors.muted)
+                                                .child(schema),
+                                        )
+                                    })
+                                    .when(is_selected, |row| {
+                                        row.child(
+                                            div()
+                                                .h(px(16.))
+                                                .px(px(6.))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(accent.opacity(0.12))
+                                                .flex()
+                                                .items_center()
+                                                .text_size(ui_text_size(9.5))
+                                                .text_color(accent)
+                                                .child(tr("app.er.group_selected_badge")),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new(format!(
+                                            "er-group-toggle-{}-{}",
+                                            list_tab.0, idx
+                                        ))
+                                        .ghost()
+                                        .xsmall()
+                                        .h(px(26.))
+                                        .w(px(64.))
+                                        .flex_none()
+                                        .child(app_icon(
+                                            if is_member {
+                                                AppIcon::Minus
+                                            } else {
+                                                AppIcon::Plus
+                                            },
+                                            12.,
+                                            if is_member { colors.muted } else { accent },
+                                        ))
+                                        .label(if is_member {
+                                            tr("app.er.group_remove_table")
+                                        } else {
+                                            tr("app.er.group_add_table")
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.er_toggle_custom_group_table(
+                                                toggle_tab,
+                                                &toggle_group,
+                                                &toggle_table,
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .into_any_element()
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .w_full()
+                .flex_1()
+                .min_h(px(0.)),
+            );
+        }
+    } else {
+        right = right.child(
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .px(px(24.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(app_icon(AppIcon::Folder, 24., colors.muted))
+                .child(
+                    div()
+                        .text_size(ui_text_size(12.))
+                        .text_color(colors.muted)
+                        .child(tr("app.er.group_pick_target")),
+                ),
+        );
+    }
+
+    panel = panel.child(div().flex().flex_1().min_h(px(0.)).child(sidebar).child(right));
+
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(if colors.is_dark {
+            opaque_grey(0.02, 0.46)
+        } else {
+            opaque_grey(0.75, 0.22)
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.er_close_group_dialog(tab_id, window, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .child(panel)
 }
 
 /// 表搜索命中判定（§五.6）：表名或注释包含查询（均已小写化，忽略大小写）。

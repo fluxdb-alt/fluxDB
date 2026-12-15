@@ -21,7 +21,7 @@ fn er_canvas_view(
     scene: Option<Rc<ErScene>>,
     frame: Option<ErFrame>,
     viewport: ErViewport,
-_canvas_size: Option<(f32, f32)>,
+    canvas_size: Option<(f32, f32)>,
     expandable: bool,
     field_highlight: Option<(String, String)>,
     overlay: ErCanvasOverlay,
@@ -29,39 +29,36 @@ _canvas_size: Option<(f32, f32)>,
     cx: &mut Context<NavicatMain>,
 ) -> impl IntoElement {
     let current_tab = tab_id;
-    let selected_idx = frame.as_ref().and_then(|f| f.node_views.iter().find(|v| v.selected).map(|v| v.idx));
+    let selected_idx = frame
+        .as_ref()
+        .and_then(|f| f.node_views.iter().find(|v| v.selected).map(|v| v.idx));
     let er_scale = viewport.safe_scale();
-    let er_inv = 1.0 / er_scale;
-    // 可见节点的汇总徽标数据：(世界位置, 表名, 方向, 计数)。
-    // 卡片固定屏幕尺寸：内部像素偏移须 *inv 转世界单位（与连线锚点同一换算），否则缩放下徽标漂移。
-    let collapsed = er_scale < ER_COLLAPSE_SCALE;
+    let lod = ErLod::from_scale(er_scale);
+    // 可见节点的汇总徽标数据：(世界位置, 表名, 方向, 计数)。低缩放/无字段时隐藏。
     let badges: Vec<(f32, f32, String, bool, usize)> = frame
         .as_ref()
         .map(|f| {
             let mut out = Vec::new();
+            if !lod.shows_fields() {
+                return out;
+            }
             for &i in &f.visible_nodes {
                 let v = &f.node_views[i];
                 let meta = {
-                    // scene 与 frame 同源，按 idx 取回 meta。
                     let s = scene.as_ref().unwrap();
                     &s.nodes[v.idx]
                 };
-                let bx = v.x + v.width * er_inv;
-                if collapsed {
-                    // 折叠态：关联字段计数内嵌于紧凑节点内（node_view），不再悬空徽标，
-                    // 避免遮挡连线/破坏概览；折叠端点在底边，由连线锚点层表示。
-                    continue;
-                }
+                let bx = v.x + v.width;
                 let (top, bottom) = summary_counts(meta, v.scroll_px);
                 if top > 0 {
-                    out.push((bx, v.y + field_viewport_offset() * er_inv, v.name.clone(), true, top));
+                    out.push((bx, v.y + field_viewport_offset(), v.name.to_string(), true, top));
                 }
                 if bottom > 0 {
                     let rows = meta.columns.len().min(MAX_FIELD_ROWS) as f32;
                     out.push((
                         bx,
-                        v.y + (field_viewport_offset() + rows * NODE_FIELD_ROW) * er_inv,
-                        v.name.clone(),
+                        v.y + field_viewport_offset() + rows * NODE_FIELD_ROW,
+                        v.name.to_string(),
                         false,
                         bottom,
                     ));
@@ -70,6 +67,28 @@ _canvas_size: Option<(f32, f32)>,
             out
         })
         .unwrap_or_default();
+
+    // 焦点 = 悬停表（优先）或选中表；用于边高亮与无关节点/边淡化。
+    let focus_idx: Option<usize> = {
+        let hover_idx = overlay.hover_table.as_deref().and_then(|name| {
+            scene
+                .as_ref()
+                .and_then(|s| s.nodes.iter().find(|m| m.name == name).map(|m| m.idx))
+        });
+        hover_idx.or(selected_idx)
+    };
+    let mut related_nodes: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    if let (Some(focus), Some(s)) = (focus_idx, scene.as_ref()) {
+        related_nodes.insert(focus);
+        for e in &s.edges {
+            if e.from_idx == focus {
+                related_nodes.insert(e.to_idx);
+            }
+            if e.to_idx == focus {
+                related_nodes.insert(e.from_idx);
+            }
+        }
+    }
 
     div()
         .flex_1()
@@ -83,6 +102,19 @@ _canvas_size: Option<(f32, f32)>,
                 .relative()
                 .overflow_hidden()
                 .bg(colors.canvas_bg)
+                .id(format!("er-canvas-root-{}", tab_id.0))
+                // 指针离开画布时清除边的悬停高亮与说明浮层，避免残留。
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        return;
+                    }
+                    let mut canvas = this.er_canvas.borrow_mut();
+                    if canvas.er_hover_edge.get(&current_tab).and_then(|h| h.as_ref()).is_some() {
+                        canvas.er_hover_edge.insert(current_tab, None);
+                        drop(canvas);
+                        cx.notify();
+                    }
+                }))
                 // 尺寸探针：回报画布真实可见区域并触发建场景。
                 .child(
                     div()
@@ -99,6 +131,10 @@ _canvas_size: Option<(f32, f32)>,
                         let vp = this.er_canvas.borrow().er_viewports.get(&current_tab).copied().unwrap_or_default();
                         let wx = vp.to_world_x(f32::from(event.position.x) - ox);
                         let wy = vp.to_world_y(f32::from(event.position.y) - oy);
+                        this.er_canvas
+                            .borrow_mut()
+                            .er_hover_edge
+                            .insert(current_tab, None);
                         // 关系线命中：只扫本帧可见折线（有界）。命中返回说明文本 + 逻辑关系 id
                         // （物理外键 id 为 None）。克隆避免持有对 this 的不可变借用。
                         let hit_edge = this.er_canvas.borrow_mut().er_frame_edges
@@ -116,9 +152,9 @@ _canvas_size: Option<(f32, f32)>,
                         if let Some(edge) = hit_edge {
                             // 本地逻辑关系：点击直接展开抽屉并选中该关系（供编辑/确认）；物理外键仅提示。
                             if let Some(rel_id) = edge.logical_rel_id {
-                                this.er_select_relationship(current_tab, rel_id, cx);
+                                this.er_select_relationship(current_tab, rel_id.to_string(), cx);
                             } else {
-                                this.show_message(edge.desc, AppMessageKind::Info, cx);
+                                this.show_message(edge.desc.to_string(), AppMessageKind::Info, cx);
                             }
                             cx.stop_propagation();
                             cx.notify();
@@ -173,7 +209,7 @@ _canvas_size: Option<(f32, f32)>,
                             let wy = vp.to_world_y(sy);
                             let target = nodes_scene.as_ref().and_then(|s| {
                                 field_row_at(&nodes, &s.nodes, wx, wy, vp.safe_scale()).map(|(t, c)| {
-                                    let side = nearest_port_side(&nodes, &t, vp.safe_scale(), wx);
+                                    let side = nearest_port_side(&nodes, &t, wx);
                                     (t, c, side)
                                 })
                             });
@@ -183,7 +219,7 @@ _canvas_size: Option<(f32, f32)>,
                             // 未命中字段行：若落在另一张表卡片上（表头/页脚/字段未加载），
                             // 记录目标表 + 空列名 → 释放后只预填左右表，字段留给表单选。
                             let target = target.or_else(|| {
-                                node_at(&nodes, wx, wy, vp.safe_scale())
+                                node_at(&nodes, wx, wy)
                                     .filter(|t| from_table.as_deref() != Some(t.as_str()))
                                     .map(|t| (t, String::new(), ErPortSide::Left))
                             });
@@ -244,6 +280,57 @@ _canvas_size: Option<(f32, f32)>,
                                 this.er_canvas.borrow_mut().er_scroll_drag = None;
                                 cx.notify();
                             }
+                        }
+                        // 无拖拽时检测悬停关系线（有界：仅本帧可见折线），用于高亮与说明浮层。
+                        let dragging = {
+                            let c = this.er_canvas.borrow();
+                            event.pressed_button.is_some()
+                                || c.er_viewport_drag.is_some()
+                                || c.er_node_drag.is_some()
+                                || c.er_scroll_drag.is_some()
+                                || c.er_link_drag.is_some()
+                        };
+                        let (ox, oy) = this.er_canvas.borrow().er_canvas_origins.get(&current_tab).copied().unwrap_or((0.0, 0.0));
+                        let vp = this.er_canvas.borrow().er_viewports.get(&current_tab).copied().unwrap_or_default();
+                        let screen_x = f32::from(event.position.x) - ox;
+                        let screen_y = f32::from(event.position.y) - oy;
+                        let new_hover = if dragging {
+                            None
+                        } else {
+                            let wx = vp.to_world_x(screen_x);
+                            let wy = vp.to_world_y(screen_y);
+                            let threshold = 6.0 / vp.safe_scale().max(ER_MIN_SCALE);
+                            this.er_canvas
+                                .borrow()
+                                .er_frame_edges
+                                .get(&current_tab)
+                                .and_then(|edges| er_edge_hit(edges, wx, wy, threshold))
+                                .map(|(idx, desc)| ErHoverEdge {
+                                    idx,
+                                    desc,
+                                    screen_x,
+                                    screen_y,
+                                })
+                        };
+                        let changed = {
+                            let mut canvas = this.er_canvas.borrow_mut();
+                            let before = canvas.er_hover_edge.get(&current_tab).cloned().flatten();
+                            let same = match (&before, &new_hover) {
+                                (Some(a), Some(b)) => {
+                                    a.idx == b.idx && a.screen_x == b.screen_x && a.screen_y == b.screen_y
+                                }
+                                (None, None) => true,
+                                _ => false,
+                            };
+                            if !same {
+                                canvas.er_hover_edge.insert(current_tab, new_hover.clone());
+                            } else if let Some(b) = &new_hover {
+                                canvas.er_hover_edge.insert(current_tab, Some(b.clone()));
+                            }
+                            !same
+                        };
+                        if changed {
+                            cx.notify();
                         }
                     }),
                 )
@@ -340,34 +427,37 @@ _canvas_size: Option<(f32, f32)>,
                         }
                     }),
                 )
-                // Ctrl/Cmd + 滚轮：围绕光标缩放（视图变换缩放，§六.23-24）。
-                // 普通滚轮留给字段区滚动，避免劫持表内字段滚动；工具栏另有 +/- 按钮与百分比。
+                // 滚轮：Cmd/Ctrl 围绕光标缩放；普通滚轮平移画布（字段区自身先消费滚动）。
+                // 1833 表的画布必须能直接滚动浏览；字段滚动留在字段元素上。
                 .on_scroll_wheel(
                     cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
-                        // Cmd(mac)/Ctrl(win/linux) 为secondary修饰；此处用它作为缩放快捷键，三平台一致。
-                        if !event.modifiers.secondary() {
-                            return;
-                        }
-                        let delta_y = match event.delta {
-                            gpui::ScrollDelta::Lines(p) => p.y,
-                            gpui::ScrollDelta::Pixels(p) => p.y.as_f32() / NODE_FIELD_ROW,
+                        // 与系统滚动方向一致：delta 即内容位移（向下滚 delta.y 为负 → 内容上移）。
+                        let (dx, dy) = match event.delta {
+                            gpui::ScrollDelta::Lines(p) => (p.x * NODE_FIELD_ROW, p.y * NODE_FIELD_ROW),
+                            gpui::ScrollDelta::Pixels(p) => (p.x.as_f32(), p.y.as_f32()),
                         };
-                        if delta_y == 0.0 {
+                        if dx == 0.0 && dy == 0.0 {
                             return;
                         }
-                        let (ox, oy) = this.er_canvas.borrow_mut().er_canvas_origins
-                            .get(&current_tab)
-                            .copied()
-                            .unwrap_or((0.0, 0.0));
-                        let anchor = (
-                            f32::from(event.position.x) - ox,
-                            f32::from(event.position.y) - oy,
-                        );
-                        let factor = if delta_y > 0.0 { 1.15 } else { 1.0 / 1.15 };
-                        let mut canvas = this.er_canvas.borrow_mut();
-                        let vp = canvas.er_viewports.entry(current_tab).or_default();
-                        vp.zoom_around(anchor, factor);
-                        drop(canvas);
+                        if event.modifiers.secondary() {
+                            let (ox, oy) = this.er_canvas.borrow().er_canvas_origins
+                                .get(&current_tab)
+                                .copied()
+                                .unwrap_or((0.0, 0.0));
+                            let anchor = (
+                                f32::from(event.position.x) - ox,
+                                f32::from(event.position.y) - oy,
+                            );
+                            let factor = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                            let mut canvas = this.er_canvas.borrow_mut();
+                            let vp = canvas.er_viewports.entry(current_tab).or_default();
+                            vp.zoom_around(anchor, factor);
+                        } else {
+                            let mut canvas = this.er_canvas.borrow_mut();
+                            let vp = canvas.er_viewports.entry(current_tab).or_default();
+                            vp.pan_x += dx;
+                            vp.pan_y += dy;
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }),
@@ -400,6 +490,8 @@ _canvas_size: Option<(f32, f32)>,
                     div().absolute().inset_0().child(ErCanvas {
                         edges: frame.as_ref().map(|f| f.edge_views.clone()).unwrap_or_default(),
                         selected_idx,
+                        hovered_edge: overlay.hover_edge.as_ref().map(|h| h.idx),
+                        focus_idx,
                         edge_color: colors.muted,
                         muted: colors.muted,
                         accent: er_accent_color(cx),
@@ -420,7 +512,21 @@ _canvas_size: Option<(f32, f32)>,
                             .as_ref()
                             .filter(|(t, _)| t == &meta.name)
                             .map(|(_, fld)| fld.as_str());
-                        node_view(tab_id, meta, nv, expandable, viewport, hi, card_color, colors, cx)
+                        let focused = focus_idx == Some(meta.idx);
+                        let dimmed = focus_idx.is_some() && !related_nodes.contains(&meta.idx);
+                        node_view(
+                            tab_id,
+                            meta,
+                            nv,
+                            expandable,
+                            viewport,
+                            hi,
+                            card_color,
+                            colors,
+                            focused,
+                            dimmed,
+                            cx,
+                        )
                     })
                 }).into_iter().flatten())
                 // 字段端口层：悬停字段行浮现端口圆点；按住拖出临时连线（§手动连线）。
@@ -475,6 +581,30 @@ _canvas_size: Option<(f32, f32)>,
                         .child(app_icon(if is_top { AppIcon::ArrowUp } else { AppIcon::ArrowDown }, 11., colors.muted))
                         .child(format!("{count}"))
                 })))
+                // 关系线悬停说明浮层：跟随光标，限制在画布内。
+                .children(overlay.hover_edge.as_ref().map(|hover| {
+                    let (cw, ch) = canvas_size.unwrap_or((960.0, 640.0));
+                    let max_x = (cw - 280.0).max(8.0);
+                    let max_y = (ch - 48.0).max(8.0);
+                    let tx = (hover.screen_x + 14.0).min(max_x).max(8.0);
+                    let ty = (hover.screen_y + 16.0).min(max_y).max(8.0);
+                    div()
+                        .absolute()
+                        .left(px(tx))
+                        .top(px(ty))
+                        .max_w(px(360.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(colors.radius)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.panel_bg)
+                        .text_size(ui_text_size(11.))
+                        .text_color(colors.text)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(hover.desc.clone())
+                }))
 }
 
 /// 字段端口浮层：圆点（悬停浮现）+ 连线拖拽临时折线。
@@ -490,13 +620,12 @@ fn er_port_overlay(
     cx: &mut Context<NavicatMain>,
 ) -> Vec<AnyElement> {
     let scale = viewport.safe_scale();
-    if scale < ER_COLLAPSE_SCALE {
-        return Vec::new(); // 折叠态无字段行端口
+    if !ErLod::from_scale(scale).shows_fields() {
+        return Vec::new(); // Minimal LOD 无字段行端口
     }
     let (Some(f), Some(s)) = (frame, scene) else {
         return Vec::new();
     };
-    let inv = 1.0 / scale;
     let to_screen = |x: f32, y: f32| (x * scale + viewport.pan_x, y * scale + viewport.pan_y);
 
     // 需要浮现圆点的行：悬停行 / 悬停端口 / 拖拽源行。
@@ -616,7 +745,6 @@ fn er_port_overlay(
             let out = 18.0;
             let ax = if d.from_side == ErPortSide::Right { a_sx + out } else { a_sx - out };
             let pts = [(a_sx, a_sy), (ax, a_sy), (ax, b_sy), (b_sx, b_sy)];
-            let _ = inv;
             dots.push(
         ErLinkPreview {
             points: pts,
@@ -626,7 +754,6 @@ fn er_port_overlay(
     );
         }
     }
-    let _ = inv;
     dots
 }
 
@@ -731,8 +858,10 @@ impl Element for ErCanvasProbe {
 /// 连线绘制层：圆角折线 + 端点标记。字段锚点画柔和小圆点；
 /// 汇总/待加载/缺失锚点画小方块（与真实字段端口明显区别，§4.2）。
 struct ErCanvas {
-    edges: Vec<ErEdgeView>,
+    edges: Rc<Vec<ErEdgeView>>,
     selected_idx: Option<usize>,
+    hovered_edge: Option<usize>,
+    focus_idx: Option<usize>,
     edge_color: gpui::Rgba,
     muted: gpui::Rgba,
     accent: gpui::Rgba,
@@ -788,41 +917,84 @@ impl Element for ErCanvas {
         window: &mut Window,
         _cx: &mut App,
     ) {
-        let ox = bounds.origin.x;
-        let oy = bounds.origin.y;
+        let ox = f32::from(bounds.origin.x);
+        let oy = f32::from(bounds.origin.y);
         let scale = self.scale.clamp(ER_MIN_SCALE, ER_MAX_SCALE);
+        let lod = ErLod::from_scale(scale);
+        // 点阵背景：每帧至多 400 个 quad，避免大画布铺满时拖慢滚动。
+        const DOT_STEP: f32 = 32.0;
+        let dot_spacing = DOT_STEP * scale;
+        if dot_spacing >= 12.0 {
+            let dot_color = self.muted.opacity(0.14);
+            let dot = px(1.5);
+            let bw = f32::from(bounds.size.width);
+            let bh = f32::from(bounds.size.height);
+            let start_x = (-self.pan_x / dot_spacing).floor() * dot_spacing + self.pan_x;
+            let start_y = (-self.pan_y / dot_spacing).floor() * dot_spacing + self.pan_y;
+            let cols = (bw / dot_spacing).ceil() as usize;
+            let rows = (bh / dot_spacing).ceil() as usize;
+            for row in 0..rows.min(20) {
+                let sy = oy + start_y + row as f32 * dot_spacing;
+                for col in 0..cols.min(20) {
+                    let sx = ox + start_x + col as f32 * dot_spacing;
+                    window.paint_quad(gpui::fill(
+                        gpui::bounds(gpui::point(px(sx), px(sy)), gpui::size(dot, dot)),
+                        dot_color,
+                    ));
+                }
+            }
+        }
         let to_screen = |(x, y): (f32, f32)| {
             point(
-                px(x * scale + self.pan_x + f32::from(ox)),
-                px(y * scale + self.pan_y + f32::from(oy)),
+                px(x * scale + self.pan_x + ox),
+                px(y * scale + self.pan_y + oy),
             )
         };
-        for e in &self.edges {
-            let highlighted = self
+        let mark_size = (10.0 * scale).clamp(7.0, 18.0);
+        for e in self.edges.iter() {
+            let hovered = self.hovered_edge == Some(e.idx);
+            let incident = self
                 .selected_idx
                 .map(|s| e.from_idx == s || e.to_idx == s)
+                .or_else(|| {
+                    self.focus_idx
+                        .map(|f| e.from_idx == f || e.to_idx == f)
+                })
                 .unwrap_or(false);
-            // 普通线：展开 1.25px、折叠概览 1.5px（略粗、更可辨但压不过表名）；高亮 2px。
-            let collapsed = self.scale < ER_COLLAPSE_SCALE;
-            let (width, color) = if highlighted {
-                (2.0, self.accent)
-            } else if collapsed {
-                (1.5, self.edge_color)
+            let highlighted = hovered || incident;
+            // 悬停某条边时其余边淡化；聚焦某表时非关联边淡化。
+            let dimmed = if hovered {
+                false
+            } else if self.hovered_edge.is_some() {
+                true
             } else {
-                (1.25, self.edge_color)
+                self.focus_idx.is_some() && !incident
             };
+            let base = if dimmed {
+                self.edge_color.opacity(0.28)
+            } else if highlighted {
+                self.accent
+            } else {
+                self.edge_color
+            };
+            let width = if highlighted { 2.0 } else if lod == ErLod::Minimal { 1.5 } else { 1.25 };
             if e.points.len() < 2 {
                 continue;
             }
             let mut builder = gpui::PathBuilder::stroke(px(width));
-            let pts: Vec<gpui::Point<gpui::Pixels>> = e.points.iter().map(|p| to_screen(*p)).collect();
+            if e.is_logical {
+                builder = builder.dash_array(&[px(6.), px(4.)]);
+            }
+            let pts: Vec<gpui::Point<gpui::Pixels>> =
+                e.points.iter().map(|p| to_screen(*p)).collect();
             builder.move_to(pts[0]);
-            // 正交折线拐角 7px 圆角：拐点前后各截 r，二次曲线过拐点控制点（§5.1）。
             let r = EDGE_CORNER_R;
             for i in 1..pts.len() {
                 let prev = pts[i - 1];
                 let cur = pts[i];
-                let seg_len = (((cur.x - prev.x).as_f32()).powi(2) + ((cur.y - prev.y).as_f32()).powi(2)).sqrt();
+                let seg_len = (((cur.x - prev.x).as_f32()).powi(2)
+                    + ((cur.y - prev.y).as_f32()).powi(2))
+                .sqrt();
                 if i >= pts.len() - 1 || seg_len <= f32::EPSILON {
                     builder.line_to(cur);
                     continue;
@@ -830,15 +1002,15 @@ impl Element for ErCanvas {
                 let next = pts[i + 1];
                 let ux = (cur.x - prev.x).as_f32() / seg_len;
                 let uy = (cur.y - prev.y).as_f32() / seg_len;
-                let seg2 = (((next.x - cur.x).as_f32()).powi(2) + ((next.y - cur.y).as_f32()).powi(2)).sqrt();
+                let seg2 = (((next.x - cur.x).as_f32()).powi(2)
+                    + ((next.y - cur.y).as_f32()).powi(2))
+                .sqrt();
                 if seg2 <= f32::EPSILON {
                     builder.line_to(cur);
                     continue;
                 }
                 let ux2 = (next.x - cur.x).as_f32() / seg2;
                 let uy2 = (next.y - cur.y).as_f32() / seg2;
-                // 路由可能包含同向的出走段与车道段；只有真正的直角才画圆角。
-                // 相邻短段共用半径时也须各限制一半，避免控制点越过下一拐点形成尖刺。
                 if (ux * uy2 - uy * ux2).abs() < 0.01 {
                     builder.line_to(cur);
                     continue;
@@ -850,35 +1022,166 @@ impl Element for ErCanvas {
                 builder.curve_to(enter, cur);
             }
             if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
+                window.paint_path(path, base);
             }
-            // 端点标记：两端锚点。
-            for anchor in [e.from_anchor, e.to_anchor] {
+
+            // 端点标记：物理外键画方向箭头/普通端点；逻辑关系按可靠基数画 crow's foot。
+            let from_dir = edge_endpoint_dir(&e.points, true);
+            let to_dir = edge_endpoint_dir(&e.points, false);
+            let endpoints = [
+                (e.from_anchor, e.from_card, true, from_dir),
+                (e.to_anchor, e.to_card, false, to_dir),
+            ];
+            for (anchor, mark, is_from, dir) in endpoints {
                 let c = to_screen((anchor.x, anchor.y));
-                // 折叠态（紧凑节点）：全部端点退到卡片底边，统一用柔和圆点（无字段端口可比，
-                // 取消深灰方块造成的接缝处突兀）；非折叠态保留方块区分汇总/待加载端口。
-                let collapsed = self.scale < ER_COLLAPSE_SCALE;
+                let color = if highlighted {
+                    self.accent
+                } else if dimmed {
+                    self.muted.opacity(0.3)
+                } else {
+                    self.muted
+                };
+                if lod == ErLod::Minimal {
+                    draw_circle(window, c, PORT_R, color);
+                    continue;
+                }
                 match anchor.kind {
                     ErAnchorKind::Field => {
-                        // 小圆点：默认柔和（muted），选中表相关用强调色。
-                        draw_circle(window, c, PORT_R, if highlighted { self.accent } else { self.muted });
-                    }
-                    ErAnchorKind::SummaryTop | ErAnchorKind::SummaryBottom | ErAnchorKind::Pending | ErAnchorKind::Missing => {
-                        if collapsed {
-                            draw_circle(
-                                window,
-                                c,
-                                PORT_R,
-                                if highlighted { self.accent } else { self.edge_color },
-                            );
+                        if e.is_logical && mark != ErCardinalityMark::None {
+                            draw_cardinality_mark(window, c, dir, mark, color, mark_size);
+                        } else if !is_from && !e.is_logical {
+                            // 物理外键/未知基数：只在被引用端画方向箭头，不猜 crow's foot。
+                            draw_arrow(window, c, dir, color, mark_size);
                         } else {
-                            // 小方块标记：与真实字段端口区别。
-                            draw_square(window, c, PORT_R + 1.0, self.muted);
+                            draw_circle(window, c, PORT_R, color);
                         }
+                    }
+                    ErAnchorKind::SummaryTop
+                    | ErAnchorKind::SummaryBottom
+                    | ErAnchorKind::Pending
+                    | ErAnchorKind::Missing => {
+                        draw_square(window, c, PORT_R + 1.0, color);
                     }
                 }
             }
         }
+    }
+}
+
+/// 命中本帧可见折线（世界距离阈值内最近的一条），返回 (边下标, 说明)。
+fn er_edge_hit(
+    edges: &[ErEdgeView],
+    wx: f32,
+    wy: f32,
+    threshold: f32,
+) -> Option<(usize, String)> {
+    let mut best: Option<(usize, String, f32)> = None;
+    for e in edges {
+        if e.points.len() < 2 {
+            continue;
+        }
+        let mut min_d = f32::INFINITY;
+        for w in e.points.windows(2) {
+            let d = dist_point_seg(wx, wy, w[0], w[1]);
+            if d < min_d {
+                min_d = d;
+            }
+        }
+        if min_d <= threshold && best.as_ref().map(|b| min_d < b.2).unwrap_or(true) {
+            best = Some((e.idx, e.desc.to_string(), min_d));
+        }
+    }
+    best.map(|(idx, desc, _)| (idx, desc))
+}
+
+/// 端点沿路径向内的单位方向（世界坐标，返回 (dx, dy)）。
+fn edge_endpoint_dir(points: &[(f32, f32)], from: bool) -> (f32, f32) {
+    if points.len() < 2 {
+        return (1.0, 0.0);
+    }
+    let (p, q) = if from {
+        (points[0], points[1])
+    } else {
+        (points[points.len() - 1], points[points.len() - 2])
+    };
+    let dx = q.0 - p.0;
+    let dy = q.1 - p.1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= f32::EPSILON {
+        (1.0, 0.0)
+    } else {
+        (dx / len, dy / len)
+    }
+}
+
+/// Crow's foot / 单竖线 / 圆圈+竖线端点标记。
+/// `dir` 为从卡片边界沿路径向内的单位方向（屏幕坐标轴与单仿射缩放一致）。
+fn draw_cardinality_mark(
+    window: &mut Window,
+    c: gpui::Point<gpui::Pixels>,
+    dir: (f32, f32),
+    mark: ErCardinalityMark,
+    color: gpui::Rgba,
+    size: f32,
+) {
+    let x = c.x.as_f32();
+    let y = c.y.as_f32();
+    let (dx, dy) = dir;
+    let (pxv, pyv) = (-dy, dx);
+    let l = size;
+    let w = size * 0.58;
+    let at = |along: f32, side: f32| point(px(x + dx * along + pxv * side), px(y + dy * along + pyv * side));
+    let mut pb = gpui::PathBuilder::stroke(px(1.4));
+    match mark {
+        ErCardinalityMark::None => return,
+        ErCardinalityMark::Many => {
+            // 三叉：尖端在离卡片稍远处，叉脚落在卡片边界。
+            let apex = at(l * 1.15, 0.0);
+            pb.move_to(apex);
+            pb.line_to(at(0.0, w));
+            pb.move_to(apex);
+            pb.line_to(at(0.0, 0.0));
+            pb.move_to(apex);
+            pb.line_to(at(0.0, -w));
+        }
+        ErCardinalityMark::One => {
+            pb.move_to(at(l, w));
+            pb.line_to(at(l, -w));
+        }
+        ErCardinalityMark::ZeroOrOne => {
+            // 小圆 + 竖线：圆靠近卡片，竖线在外侧。
+            draw_circle(window, at(l * 0.35, 0.0), (size * 0.22).max(2.0), color);
+            pb.move_to(at(l, w));
+            pb.line_to(at(l, -w));
+        }
+    }
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// 物理外键方向箭头：三角形尖端贴卡片边界，指向卡片。
+fn draw_arrow(
+    window: &mut Window,
+    c: gpui::Point<gpui::Pixels>,
+    dir: (f32, f32),
+    color: gpui::Rgba,
+    size: f32,
+) {
+    let x = c.x.as_f32();
+    let y = c.y.as_f32();
+    let (dx, dy) = dir;
+    let (pxv, pyv) = (-dy, dx);
+    let l = size * 0.9;
+    let w = size * 0.5;
+    let mut pb = gpui::PathBuilder::fill();
+    let tip = point(px(x), px(y));
+    pb.move_to(tip);
+    pb.line_to(point(px(x + dx * l + pxv * w), px(y + dy * l + pyv * w)));
+    pb.line_to(point(px(x + dx * l - pxv * w), px(y + dy * l - pyv * w)));
+    pb.line_to(tip);
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
     }
 }
 
@@ -982,32 +1285,78 @@ fn draw_square(window: &mut Window, c: gpui::Point<gpui::Pixels>, half: f32, col
 /// 右下角小地图（§六.25）：显示世界节点分布 + 当前视口矩形，点击/拖动把世界点居中导航。
 /// 叠加为画布后置兄弟（GPUI 无 z-index，后置者在上）；world bbox 由 paint 经
 /// `er_world_bbox` 计算，绘制与导航共用同一归一化映射，开销有界（节点多时采样）。
+const ER_MINIMAP_W: f32 = 180.0;
+const ER_MINIMAP_H: f32 = 120.0;
+const ER_MINIMAP_PAD: f32 = 10.0;
+
+/// 世界包围盒 → 小地图本地像素的等比映射（居中留白）：返回 (scale, offset_x, offset_y)。
+fn er_minimap_transform(
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    ow: f32,
+    oh: f32,
+) -> (f32, f32, f32) {
+    let world_w = (max_x - min_x).max(1.0);
+    let world_h = (max_y - min_y).max(1.0);
+    let avail_w = (ow - 2.0 * ER_MINIMAP_PAD).max(1.0);
+    let avail_h = (oh - 2.0 * ER_MINIMAP_PAD).max(1.0);
+    let scale = (avail_w / world_w).min(avail_h / world_h);
+    let off_x = ER_MINIMAP_PAD + (avail_w - world_w * scale) / 2.0;
+    let off_y = ER_MINIMAP_PAD + (avail_h - world_h * scale) / 2.0;
+    (scale, off_x, off_y)
+}
+
+/// 把小地图本地像素矩形标记进占用栅格（合并重叠节点，避免半透明叠加变黑）。
+fn er_minimap_mark(
+    occ: &mut [bool],
+    gw: usize,
+    gh: usize,
+    cell: f32,
+    rect: (f32, f32, f32, f32),
+) {
+    if gw == 0 || gh == 0 {
+        return;
+    }
+    let (x0, y0, x1, y1) = rect;
+    let c0 = (x0 / cell).floor().clamp(0.0, (gw - 1) as f32) as usize;
+    let r0 = (y0 / cell).floor().clamp(0.0, (gh - 1) as f32) as usize;
+    let c1 = ((x1 - 0.001) / cell).floor().clamp(c0 as f32, (gw - 1) as f32) as usize;
+    let r1 = ((y1 - 0.001) / cell).floor().clamp(r0 as f32, (gh - 1) as f32) as usize;
+    for row in r0..=r1 {
+        let base = row * gw;
+        for col in c0..=c1 {
+            occ[base + col] = true;
+        }
+    }
+}
+
 fn er_minimap_view(
     tab_id: TabId,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    const MM_W: f32 = 180.0;
-    const MM_H: f32 = 120.0;
     let mtab = tab_id;
     let vp_color = er_accent_color(cx);
     let mm = div()
         .absolute()
         .bottom(px(12.))
         .right(px(12.))
-        .w(px(MM_W))
-        .h(px(MM_H))
-        .rounded(colors.radius)
+        .w(px(ER_MINIMAP_W))
+        .h(px(ER_MINIMAP_H))
+        .rounded(colors.radius_lg)
         .border_1()
-        .border_color(colors.border)
+        .border_color(colors.border_soft)
         .bg(colors.panel_bg)
+        .shadow_sm()
         .overflow_hidden()
         .cursor_pointer()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                let (ox, oy, w, h) = this.er_canvas.borrow().er_minimap_rect.get(&mtab).copied().unwrap_or((0.0, 0.0, MM_W, MM_H));
+                let (ox, oy, w, h) = this.er_canvas.borrow().er_minimap_rect.get(&mtab).copied().unwrap_or((0.0, 0.0, ER_MINIMAP_W, ER_MINIMAP_H));
                 let nx = (f32::from(event.position.x) - ox) / w.max(1.0);
                 let ny = (f32::from(event.position.y) - oy) / h.max(1.0);
                 if this.er_minimap_center_world(mtab, nx, ny) {
@@ -1020,7 +1369,7 @@ fn er_minimap_view(
                 if event.pressed_button != Some(MouseButton::Left) {
                     return;
                 }
-                let (ox, oy, w, h) = this.er_canvas.borrow().er_minimap_rect.get(&mtab).copied().unwrap_or((0.0, 0.0, MM_W, MM_H));
+                let (ox, oy, w, h) = this.er_canvas.borrow().er_minimap_rect.get(&mtab).copied().unwrap_or((0.0, 0.0, ER_MINIMAP_W, ER_MINIMAP_H));
                 let nx = (f32::from(event.position.x) - ox) / w.max(1.0);
                 let ny = (f32::from(event.position.y) - oy) / h.max(1.0);
                 if this.er_minimap_center_world(mtab, nx, ny) {
@@ -1039,11 +1388,7 @@ fn er_minimap_view(
 
 /// 小地图节点填充色（明暗自适应，弱于正文）。
 fn er_muted_fill(colors: UiColors) -> gpui::Rgba {
-    if colors.is_dark {
-        hsla(0., 0., 0.5, 0.35).into()
-    } else {
-        hsla(0., 0., 0.35, 0.35).into()
-    }
+    colors.muted.opacity(if colors.is_dark { 0.55 } else { 0.5 })
 }
 
 /// 小地图绘制元素：世界节点分布（聚合）+ 当前视口矩形。paint 回报自身窗口边界供导航归一化。
@@ -1117,51 +1462,103 @@ impl Element for ErMinimap {
             let Some((min_x, min_y, max_x, max_y)) = this.er_world_bbox(tab_id) else {
                 return;
             };
-            let world_w = (max_x - min_x).max(1.0);
-            let world_h = (max_y - min_y).max(1.0);
-            let sx = |wx: f32| ox + (wx - min_x) / world_w * ow;
-            let sy = |wy: f32| oy + (wy - min_y) / world_h * oh;
-            // 节点分布：位置取卡左上；数量多时采样到 ≤2000 个，避免每帧画全部（开销有界）。
-            let positions = this.er_canvas.borrow().er_scene_positions.get(&tab_id).cloned().unwrap_or_default();
-            let mut pts: Vec<(f32, f32)> = positions.values().map(|&(x, y)| (x, y)).collect();
-            if pts.len() > 2000 {
-                let step = (pts.len() as f64 / 2000.0).ceil() as usize;
-                pts = pts.iter().step_by(step).cloned().collect();
-            }
-            for (wx, wy) in pts {
-                let mmx = sx(wx);
-                let mmy = sy(wy);
-                if mmx < ox || mmx > ox + ow || mmy < oy || mmy > oy + oh {
-                    continue;
+            let (scale, off_x, off_y) =
+                er_minimap_transform(min_x, min_y, max_x, max_y, ow, oh);
+            let m2x = |wx: f32| (wx - min_x) * scale + off_x;
+            let m2y = |wy: f32| (wy - min_y) * scale + off_y;
+            // 节点分布：把卡片矩形写进占用栅格后合并绘制，重叠不叠色、每帧开销有界。
+            let positions = this
+                .er_canvas
+                .borrow()
+                .er_scene_positions
+                .get(&tab_id)
+                .cloned()
+                .unwrap_or_default();
+            let cell = 2.0_f32;
+            let gw = (ow / cell).ceil() as usize;
+            let gh = (oh / cell).ceil() as usize;
+            let mut occ = vec![false; gw * gh];
+            let scene = this.er_scenes.get(&tab_id);
+            let mut marked = false;
+            if let Some(scene) = scene {
+                for m in &scene.nodes {
+                    if let Some(&(wx, wy)) = positions.get(m.name.as_str()) {
+                        let h = card_height(m.status, m.columns.len());
+                        let x0 = m2x(wx);
+                        let y0 = m2y(wy);
+                        let x1 = m2x(wx + NODE_WIDTH).max(x0 + 0.5);
+                        let y1 = m2y(wy + h).max(y0 + 0.5);
+                        er_minimap_mark(&mut occ, gw, gh, cell, (x0, y0, x1, y1));
+                        marked = true;
+                    }
                 }
-                window.paint_quad(gpui::fill(
-                    gpui::bounds(
-                        gpui::point(px(mmx), px(mmy)),
-                        gpui::size(px(3.0), px(3.0)),
-                    ),
-                    self.node,
-                ));
+            }
+            if !marked {
+                for &(wx, wy) in positions.values() {
+                    let x0 = m2x(wx);
+                    let y0 = m2y(wy);
+                    er_minimap_mark(&mut occ, gw, gh, cell, (x0, y0, x0 + 0.5, y0 + 0.5));
+                }
+            }
+            for row in 0..gh {
+                let base = row * gw;
+                let mut col = 0;
+                while col < gw {
+                    if !occ[base + col] {
+                        col += 1;
+                        continue;
+                    }
+                    let start = col;
+                    while col < gw && occ[base + col] {
+                        col += 1;
+                    }
+                    window.paint_quad(gpui::fill(
+                        gpui::bounds(
+                            gpui::point(px(ox + start as f32 * cell), px(oy + row as f32 * cell)),
+                            gpui::size(px((col - start) as f32 * cell), px(cell)),
+                        ),
+                        self.node,
+                    ));
+                }
             }
             // 当前视口矩形（世界可视范围映射到小地图；视口大于 bbox 时裁到小地图边界）。
             if let Some(vp) = this.er_canvas.borrow().er_viewports.get(&tab_id).copied() {
-                let (cw, ch) = this.er_canvas.borrow().er_canvas_sizes.get(&tab_id).copied().unwrap_or((ow, oh));
-                let vwx0 = vp.to_world_x(0.0);
-                let vwy0 = vp.to_world_y(0.0);
-                let vwx1 = vp.to_world_x(cw);
-                let vwy1 = vp.to_world_y(ch);
-                let px0 = sx(vwx0).clamp(ox, ox + ow);
-                let py0 = sy(vwy0).clamp(oy, oy + oh);
-                let px1 = sx(vwx1).clamp(ox, ox + ow);
-                let py1 = sy(vwy1).clamp(oy, oy + oh);
+                let (cw, ch) = this
+                    .er_canvas
+                    .borrow()
+                    .er_canvas_sizes
+                    .get(&tab_id)
+                    .copied()
+                    .unwrap_or((ow, oh));
+                let px0 = m2x(vp.to_world_x(0.0)).clamp(0.0, ow);
+                let py0 = m2y(vp.to_world_y(0.0)).clamp(0.0, oh);
+                let px1 = m2x(vp.to_world_x(cw)).clamp(0.0, ow);
+                let py1 = m2y(vp.to_world_y(ch)).clamp(0.0, oh);
                 let w_w = (px1 - px0).max(1.0);
                 let h_h = (py1 - py0).max(1.0);
                 window.paint_quad(gpui::fill(
                     gpui::bounds(
-                        gpui::point(px(px0), px(py0)),
+                        gpui::point(px(ox + px0), px(oy + py0)),
                         gpui::size(px(w_w), px(h_h)),
                     ),
-                    self.vp.opacity(0.25),
+                    self.vp.opacity(0.12),
                 ));
+                let edge = self.vp.opacity(0.75);
+                let t = 1.0_f32;
+                for (bx, by, bw, bh) in [
+                    (px0, py0, w_w, t),
+                    (px0, py0 + h_h - t, w_w, t),
+                    (px0, py0, t, h_h),
+                    (px0 + w_w - t, py0, t, h_h),
+                ] {
+                    window.paint_quad(gpui::fill(
+                        gpui::bounds(
+                            gpui::point(px(ox + bx), px(oy + by)),
+                            gpui::size(px(bw), px(bh)),
+                        ),
+                        edge,
+                    ));
+                }
             }
         });
     }

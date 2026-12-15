@@ -97,61 +97,113 @@ fn er_relationship_panel(
             |_, _, cx| cx.stop_propagation(),
         );
 
-    panel = panel.child(
-        div()
-            .h(px(42.))
-            .flex()
-            .items_center()
-            .px(px(12.))
-            .border_b_1()
-            .border_color(colors.border_soft)
-            .child(
-                // 表单打开时统一标题为「新建本地逻辑关系」，避免内层重复标题。
-                div()
-                    .flex_1()
-                    .text_size(ui_text_size(13.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(colors.text)
-                    .child(if this.er_relationship_form_open.contains(&tab_id) {
-                        tr("app.er_relationship.new_title")
-                    } else {
-                        tr("app.er_relationship.title")
-                    }),
-            )
-            .child(
-                Button::new(("er-rel-new", tab_id.0))
-                    .secondary()
-                    .xsmall()
-                    .label(if this.er_relationship_form_open.contains(&tab_id) {
-                        tr("app.er_relationship.close_new")
-                    } else {
-                        tr("app.er_relationship.new")
-                    })
-                    .disabled(loading || this.er_full_tables.get(&tab_id).is_none_or(Vec::is_empty))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.er_relationship_form_open.contains(&tab_id) {
-                            this.er_relationship_form_open.remove(&tab_id);
-                        } else {
-                            this.er_relationship_form_open.insert(tab_id);
-                            this.er_prepare_new_relationship_form(tab_id, window, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new(("er-rel-close", tab_id.0))
-                    .ghost()
-                    .xsmall()
-                    .tooltip(tr("app.er_relationship.close_panel"))
-                    .child(app_icon(AppIcon::Close, 15., colors.muted))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        // 关闭面板：清理拖拽起点，避免下次打开残留旧状态。
-                        this.er_relationship_panel_resize_start = None;
-                        this.er_relationship_panel_open.remove(&close_tab);
-                        cx.notify();
-                    })),
-            ),
+    let form_open = this.er_relationship_form_open.contains(&tab_id);
+    let editing = this
+        .er_relationship_form_editing
+        .get(&tab_id)
+        .and_then(|id| id.as_ref())
+        .is_some();
+    let accent = er_accent_color(cx);
+    let header_title = if form_open {
+        if editing {
+            tr("app.er_relationship.edit_title")
+        } else {
+            tr("app.er_relationship.new_title")
+        }
+    } else {
+        tr("app.er_relationship.title")
+    };
+    let mut header = div()
+        .h(px(52.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(14.))
+        .border_b_1()
+        .border_color(colors.border_soft)
+        .bg(colors.panel_bg)
+        .child(
+            div()
+                .size(px(28.))
+                .flex_none()
+                .rounded(colors.radius)
+                .bg(accent.opacity(0.12))
+                .border_1()
+                .border_color(accent.opacity(0.22))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(AppIcon::Link, 14., accent)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(ui_text_size(13.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(colors.text)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(header_title),
+                )
+                .when(!form_open, |col| {
+                    col.child(
+                        div()
+                            .text_size(ui_text_size(10.5))
+                            .text_color(colors.muted)
+                            .child(
+                                tr("app.er_relationship.count")
+                                    .replace("%{count}", &relationships.len().to_string()),
+                            ),
+                    )
+                }),
+        );
+    if form_open {
+        header = header.child(
+            Button::new(("er-rel-new", tab_id.0))
+                .secondary()
+                .small()
+                .child(app_icon(AppIcon::ChevronLeft, 13., colors.muted))
+                .label(tr("app.er_relationship.back_to_list"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.er_relationship_form_open.remove(&tab_id);
+                    cx.notify();
+                })),
+        );
+    } else {
+        header = header.child(
+            Button::new(("er-rel-new", tab_id.0))
+                .primary()
+                .small()
+                .child(app_icon(AppIcon::Plus, 13., colors.panel_bg))
+                .label(tr("app.er_relationship.new"))
+                .disabled(loading || !this.er_group_has_tables(tab_id))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.er_relationship_form_open.insert(tab_id);
+                    this.er_prepare_new_relationship_form(tab_id, window, cx);
+                    cx.notify();
+                })),
+        );
+    }
+    header = header.child(
+        Button::new(("er-rel-close", tab_id.0))
+            .ghost()
+            .small()
+            .tooltip(tr("app.er_relationship.close_panel"))
+            .child(app_icon(AppIcon::Close, 15., colors.muted))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // 关闭面板：清理拖拽起点，避免下次打开残留旧状态。
+                this.er_relationship_panel_resize_start = None;
+                this.er_relationship_panel_open.remove(&close_tab);
+                cx.notify();
+            })),
     );
+    panel = panel.child(header);
 
     // 结构刷新重绑待处理项横幅（§5.2/D9）：unresolved/同名重建/缺列，人工重绑（编辑关系）。
     let pending = this.er_rebind_pending.get(&tab_id).cloned().unwrap_or_default();
@@ -161,7 +213,7 @@ fn er_relationship_panel(
             .py(px(8.))
             .border_b_1()
             .border_color(colors.border_soft)
-            .bg(if colors.is_dark { rgb(0x3a2f18) } else { rgb(0xfdf3e3) })
+            .bg(colors.warning.opacity(0.14))
             .flex()
             .flex_col()
             .gap(px(4.));
@@ -169,7 +221,7 @@ fn er_relationship_panel(
             div()
                 .text_size(ui_text_size(11.))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(if colors.is_dark { rgb(0xe6c27a) } else { rgb(0x8a5a00) })
+                .text_color(if colors.is_dark { colors.warning } else { colors.warning })
                 .child(
                     tr("app.er_relationship.pending_count")
                         .replace("%{count}", &pending.len().to_string()),
@@ -204,18 +256,45 @@ fn er_relationship_panel(
         panel = panel.child(pending_box);
     }
 
-    if this.er_relationship_form_open.contains(&tab_id) {
-        // 表单内容可滚动：默认打开时把提交区推出视口外也能滚到，底部操作始终可达。
+    if form_open {
+        if let Some(error) = this.er_relationship_errors.get(&tab_id).cloned() {
+            panel = panel.child(
+                div()
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(colors.border_soft)
+                    .bg(colors.danger.opacity(if colors.is_dark { 0.18 } else { 0.08 }))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(app_icon(AppIcon::TriangleAlert, 13., colors.danger))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(ui_text_size(11.))
+                            .text_color(colors.danger)
+                            .child(error),
+                    ),
+            );
+        }
+        // 表单内容可滚动，底部操作区固定，长表单也能随时提交/取消。
         panel = panel.child(
             div()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
+                .bg(colors.canvas_bg)
                 .child(er_relationship_form(tab_id, this, colors, cx)),
         );
+        panel = panel.child(er_relationship_form_footer(tab_id, this, colors, cx));
     }
 
-    if let Some(original) = this.er_relationship_delete_undo.get(&tab_id).cloned() {
+    if !form_open
+        && let Some(original) = this.er_relationship_delete_undo.get(&tab_id).cloned()
+    {
         let undo_tab = tab_id;
         let mut restore = original.clone();
         restore.review.state = fluxdb_core::ErReviewState::Proposed;
@@ -234,7 +313,9 @@ fn er_relationship_panel(
         );
     }
 
-    if loading {
+    if form_open {
+        // 表单打开时只显示表单，列表不叠加在下方。
+    } else if loading {
         panel = panel.child(inline_loading_row(tr("app.er_relationship.loading"), colors));
     } else if let Some(error) = error {
         let retry_tab = tab_id;
@@ -245,7 +326,7 @@ fn er_relationship_panel(
                 .gap(px(10.))
                 .px(px(14.))
                 .py(px(16.))
-                .child(div().text_size(ui_text_size(12.)).text_color(rgb(0xef4444)).child(error))
+                .child(div().text_size(ui_text_size(12.)).text_color(colors.danger).child(error))
                 .child(
                     Button::new(("er-rel-retry-list", tab_id.0))
                         .secondary()
@@ -259,17 +340,44 @@ fn er_relationship_panel(
     } else if relationships.is_empty() {
         panel = panel.child(
             div()
-                .px(px(14.))
-                .py(px(16.))
-                .text_size(ui_text_size(12.))
-                .text_color(colors.muted)
-                .child(tr("app.er_relationship.empty")),
+                .flex_1()
+                .min_h(px(0.))
+                .px(px(20.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .child(app_icon(AppIcon::Link, 26., colors.muted))
+                .child(
+                    div()
+                        .text_size(ui_text_size(12.))
+                        .text_color(colors.muted)
+                        .text_center()
+                        .child(tr("app.er_relationship.empty")),
+                )
+                .child(
+                    Button::new(("er-rel-empty-new", tab_id.0))
+                        .primary()
+                        .small()
+                        .child(app_icon(AppIcon::Plus, 13., colors.panel_bg))
+                        .label(tr("app.er_relationship.new"))
+                        .disabled(
+                            loading || !this.er_group_has_tables(tab_id),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.er_relationship_form_open.insert(tab_id);
+                            this.er_prepare_new_relationship_form(tab_id, window, cx);
+                            cx.notify();
+                        })),
+                ),
         );
     } else {
         let mut list = div()
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
+            .bg(colors.canvas_bg)
             .p(px(10.))
             .flex()
             .flex_col()
@@ -290,7 +398,76 @@ fn er_relationship_panel(
                 .is_some_and(|(id, revision)| {
                     id == &relationship_id && *revision == relationship_revision
                 });
-            let delete_action = if delete_pending {
+            let needs_rebuild_review = er_relationship_needs_rebuild_review(this, tab_id, &relationship_id);
+            let unresolved = relationship.validity.state == fluxdb_core::ErValidityState::Unresolved
+                || this.er_rebind_pending.get(&tab_id).is_some_and(|items| items.iter().any(|item| {
+                    item.rel_id == relationship_id && (item.endpoint.contains("缺列") || item.endpoint.contains("实体未找到"))
+                }));
+            let state = if unresolved {
+                (tr("app.er_relationship.state_unresolved"), colors.danger)
+            } else if needs_rebuild_review {
+                (tr("app.er_relationship.state_rebuild"), colors.warning)
+            } else { match relationship.review.state {
+                fluxdb_core::ErReviewState::Proposed => {
+                    (tr("app.er_relationship.state_proposed"), colors.muted)
+                }
+                fluxdb_core::ErReviewState::Confirmed => {
+                    (tr("app.er_relationship.state_confirmed"), colors.success)
+                }
+                fluxdb_core::ErReviewState::Rejected => {
+                    (tr("app.er_relationship.state_rejected"), colors.danger)
+                }
+            }};
+            let pair_labels: Vec<String> = relationship
+                .column_pairs
+                .iter()
+                .map(|pair| er_relationship_pair_label(this, tab_id, &relationship, pair))
+                .collect();
+            let left_name = this
+                .er_form_table_by_id(tab_id, Some(&relationship.left_entity))
+                .map(|table| table.reference.display())
+                .unwrap_or_else(|| relationship.left_entity.clone());
+            let right_name = this
+                .er_form_table_by_id(tab_id, Some(&relationship.right_entity))
+                .map(|table| table.reference.display())
+                .unwrap_or_else(|| relationship.right_entity.clone());
+            // 高亮：点击画布逻辑边后定位到该关系。
+            let rel_selected = this
+                .er_relationship_panel_selected
+                .get(&tab_id)
+                .and_then(|sel| sel.as_ref())
+                == Some(&relationship_id);
+            let rel_click_tab = tab_id;
+            let rel_click_id = relationship_id.clone();
+            let mut pair_box = div()
+                .rounded(colors.radius)
+                .bg(colors.canvas_bg)
+                .px(px(8.))
+                .py(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(3.));
+            for label in pair_labels.iter().take(3) {
+                pair_box = pair_box.child(
+                    div()
+                        .text_size(ui_text_size(11.))
+                        .text_color(colors.text)
+                        .child(label.clone()),
+                );
+            }
+            let extra_pairs = pair_labels.len().saturating_sub(3);
+            if extra_pairs > 0 {
+                pair_box = pair_box.child(
+                    div()
+                        .text_size(ui_text_size(10.))
+                        .text_color(colors.muted)
+                        .child(
+                            tr("app.er_relationship.pairs_more")
+                                .replace("%{count}", &extra_pairs.to_string()),
+                        ),
+                );
+            }
+            let actions = if delete_pending {
                 let cancel_tab = tab_id;
                 let cancel_id = relationship_id.clone();
                 let confirm_scope = scope_key.clone();
@@ -298,11 +475,16 @@ fn er_relationship_panel(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(6.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(colors.border_soft)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
                             .text_size(ui_text_size(10.))
-                            .text_color(rgb(0xef4444))
+                            .text_color(colors.danger)
                             .child(tr("app.er_relationship.delete_hint")),
                     )
                     .child(
@@ -333,194 +515,207 @@ fn er_relationship_panel(
                                 );
                             })),
                     )
-                    .into_any_element()
             } else {
                 let pending_tab = tab_id;
                 let pending_id = relationship_id.clone();
-                Button::new(format!("er-rel-delete-{}-{}", tab_id.0, pending_id))
-                    .ghost()
-                    .xsmall()
-                    .label(tr("app.common.delete"))
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.er_relationship_delete_pending.insert(
-                            pending_tab,
-                            (pending_id.clone(), relationship_revision),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(colors.border_soft)
+                    .child(
+                        Button::new(format!("er-rel-edit-{}-{}", tab_id.0, relationship_id))
+                            .ghost()
+                            .xsmall()
+                            .child(app_icon(AppIcon::Edit, 12., colors.muted))
+                            .label(tr("app.cell_detail.edit"))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.er_begin_edit_relationship(
+                                    tab_id,
+                                    &edit_relationship,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(format!("er-rel-confirm-{}-{}", tab_id.0, relationship_id))
+                            .ghost()
+                            .xsmall()
+                            .child(app_icon(AppIcon::Check, 12., colors.success))
+                            .label(tr("app.er_relationship.confirm"))
+                            .disabled(
+                                busy
+                                    || unresolved
+                                    || relationship.review.state
+                                        == fluxdb_core::ErReviewState::Confirmed,
+                            )
+                            .on_click(cx.listener({
+                                let scope_key = scope_key.clone();
+                                let relationship_id = relationship_id.clone();
+                                move |this, _, _, cx| {
+                                    this.run_er_relationship_command(
+                                        tab_id,
+                                        AppCommand::ConfirmErRelationship {
+                                            scope_key: scope_key.clone(),
+                                            id: relationship_id.clone(),
+                                            expected_revision: relationship_revision,
+                                            by: "user".into(),
+                                        },
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(format!("er-rel-reject-{}-{}", tab_id.0, relationship_id))
+                            .ghost()
+                            .xsmall()
+                            .child(app_icon(AppIcon::CircleSlash, 12., colors.muted))
+                            .label(tr("app.er_relationship.reject"))
+                            .disabled(
+                                busy
+                                    || relationship.review.state
+                                        == fluxdb_core::ErReviewState::Rejected,
+                            )
+                            .on_click(cx.listener({
+                                let scope_key = scope_key.clone();
+                                let relationship_id = relationship_id.clone();
+                                move |this, _, _, cx| {
+                                    this.run_er_relationship_command(
+                                        tab_id,
+                                        AppCommand::RejectErRelationship {
+                                            scope_key: scope_key.clone(),
+                                            id: relationship_id.clone(),
+                                            expected_revision: relationship_revision,
+                                        },
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(format!("er-rel-delete-{}-{}", tab_id.0, pending_id))
+                            .ghost()
+                            .xsmall()
+                            .child(app_icon(AppIcon::Trash, 12., colors.danger))
+                            .label(tr("app.common.delete"))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.er_relationship_delete_pending.insert(
+                                    pending_tab,
+                                    (pending_id.clone(), relationship_revision),
+                                );
+                                cx.notify();
+                            })),
+                    )
+            };
+            let card = div()
+                .rounded(colors.radius_lg)
+                .border_1()
+                .border_color(if rel_selected {
+                    accent.opacity(0.55)
+                } else {
+                    colors.border_soft
+                })
+                .bg(if rel_selected {
+                    accent.opacity(0.06)
+                } else {
+                    colors.panel_bg
+                })
+                .cursor_pointer()
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .hover(|s| s.border_color(colors.border))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        // 点卡片：切换选中。
+                        let currently = this
+                            .er_relationship_panel_selected
+                            .get(&rel_click_tab)
+                            .and_then(|sel| sel.as_ref())
+                            == Some(&rel_click_id);
+                        this.er_relationship_panel_selected.insert(
+                            rel_click_tab,
+                            if currently { None } else { Some(rel_click_id.clone()) },
                         );
                         cx.notify();
-                    }))
-                    .into_any_element()
-            };
-            let needs_rebuild_review = er_relationship_needs_rebuild_review(this, tab_id, &relationship_id);
-            let unresolved = relationship.validity.state == fluxdb_core::ErValidityState::Unresolved
-                || this.er_rebind_pending.get(&tab_id).is_some_and(|items| items.iter().any(|item| {
-                    item.rel_id == relationship_id && (item.endpoint.contains("缺列") || item.endpoint.contains("实体未找到"))
-                }));
-            let state = if unresolved {
-                (tr("app.er_relationship.state_unresolved"), rgb(0xef4444))
-            } else if needs_rebuild_review {
-                (tr("app.er_relationship.state_rebuild"), rgb(0x8a5a00))
-            } else { match relationship.review.state {
-                fluxdb_core::ErReviewState::Proposed => {
-                    (tr("app.er_relationship.state_proposed"), colors.muted)
-                }
-                fluxdb_core::ErReviewState::Confirmed => {
-                    (tr("app.er_relationship.state_confirmed"), rgb(0x16a34a))
-                }
-                fluxdb_core::ErReviewState::Rejected => {
-                    (tr("app.er_relationship.state_rejected"), rgb(0xef4444))
-                }
-            }};
-            let pairs = relationship
-                .column_pairs
-                .iter()
-                .map(|pair| er_relationship_pair_label(this, tab_id, &relationship, pair))
-                .collect::<Vec<_>>()
-                .join("\n");
-            // 高亮：点击画布逻辑边后定位到该关系。
-            let rel_selected = this
-                .er_relationship_panel_selected
-                .get(&tab_id)
-                .and_then(|sel| sel.as_ref())
-                == Some(&relationship_id);
-            let rel_click_tab = tab_id;
-            let rel_click_id = relationship_id.clone();
-            list = list.child(
-                div()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(colors.border_soft)
-                    .when(rel_selected, |s| s.bg(colors.tree_selected))
-                    .cursor_pointer()
-                    .p(px(10.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            // 点卡片：切换选中。
-                            let currently = this
-                                .er_relationship_panel_selected
-                                .get(&rel_click_tab)
-                                .and_then(|sel| sel.as_ref())
-                                == Some(&rel_click_id);
-                            this.er_relationship_panel_selected.insert(
-                                rel_click_tab,
-                                if currently { None } else { Some(rel_click_id.clone()) },
-                            );
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().text_size(ui_text_size(12.)).text_color(colors.text).child(relationship.role))
-                            .child(div().text_size(ui_text_size(11.)).text_color(state.1).child(state.0)),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_size(11.))
-                            .text_color(colors.muted)
-                            .child(
-                                tr("app.er_relationship.revision_origin")
-                                    .replace("%{revision}", &relationship.revision.to_string())
-                                    .replace("%{id}", &relationship.id)
-                                    .replace(
-                                        "%{origin}",
-                                        &er_relationship_origin_display(relationship.origin),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_size(11.))
-                            .text_color(colors.muted)
-                            .child(format!(
-                                "{} → {}",
-                                this.er_form_table_by_id(tab_id, Some(&relationship.left_entity))
-                                    .map(|table| table.reference.display())
-                                    .unwrap_or_else(|| relationship.left_entity.clone()),
-                                this.er_form_table_by_id(tab_id, Some(&relationship.right_entity))
-                                    .map(|table| table.reference.display())
-                                    .unwrap_or_else(|| relationship.right_entity.clone())
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_text_size(11.))
-                            .text_color(colors.text)
-                            .child(pairs),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .pt(px(3.))
-                            .child(
-                                Button::new(format!("er-rel-edit-{}-{}", tab_id.0, relationship_id))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(tr("app.cell_detail.edit"))
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.er_begin_edit_relationship(
-                                            tab_id,
-                                            &edit_relationship,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new(format!("er-rel-confirm-{}-{}", tab_id.0, relationship_id))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(tr("app.er_relationship.confirm"))
-                                    .disabled(busy || unresolved || relationship.review.state == fluxdb_core::ErReviewState::Confirmed)
-                                    .on_click(cx.listener({
-                                        let scope_key = scope_key.clone();
-                                        let relationship_id = relationship_id.clone();
-                                        move |this, _, _, cx| {
-                                            this.run_er_relationship_command(
-                                                tab_id,
-                                                AppCommand::ConfirmErRelationship {
-                                                    scope_key: scope_key.clone(),
-                                                    id: relationship_id.clone(),
-                                                    expected_revision: relationship_revision,
-                                                    by: "user".into(),
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new(format!("er-rel-reject-{}-{}", tab_id.0, relationship_id))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(tr("app.er_relationship.reject"))
-                                    .disabled(busy || relationship.review.state == fluxdb_core::ErReviewState::Rejected)
-                                    .on_click(cx.listener({
-                                        let scope_key = scope_key.clone();
-                                        let relationship_id = relationship_id.clone();
-                                        move |this, _, _, cx| {
-                                            this.run_er_relationship_command(
-                                                tab_id,
-                                                AppCommand::RejectErRelationship {
-                                                    scope_key: scope_key.clone(),
-                                                    id: relationship_id.clone(),
-                                                    expected_revision: relationship_revision,
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            )
-                            .child(delete_action),
-                    ),
-            );
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(ui_text_size(13.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(colors.text)
+                                .child(relationship.role.clone()),
+                        )
+                        .child(
+                            div()
+                                .h(px(20.))
+                                .px(px(8.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(state.1.opacity(0.12))
+                                .flex()
+                                .items_center()
+                                .text_size(ui_text_size(10.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(state.1)
+                                .child(state.0),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(app_icon(AppIcon::Table, 12., colors.muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(ui_text_size(11.5))
+                                .text_color(colors.muted)
+                                .child(format!("{left_name} → {right_name}")),
+                        ),
+                )
+                .when(!pair_labels.is_empty(), |card| card.child(pair_box))
+                .child(
+                    div()
+                        .text_size(ui_text_size(10.))
+                        .text_color(colors.muted)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(
+                            tr("app.er_relationship.revision_origin")
+                                .replace("%{revision}", &relationship.revision.to_string())
+                                .replace("%{id}", &relationship.id)
+                                .replace(
+                                    "%{origin}",
+                                    &er_relationship_origin_display(relationship.origin),
+                                ),
+                        ),
+                )
+                .child(actions);
+            list = list.child(card);
         }
         panel = panel.child(list);
     }
@@ -529,7 +724,7 @@ fn er_relationship_panel(
     panel
 }
 
-/// 表单分节：标题（右侧可放操作）+ 内容，用细分隔线（border-top）与间距组织。
+/// 表单分节：卡片容器 + 标题（右侧可放操作）+ 内容。
 fn er_form_section(
     title: impl Into<SharedString>,
     head_rear: Div,
@@ -540,9 +735,11 @@ fn er_form_section(
     div()
         .flex()
         .flex_col()
-        .border_t_1()
+        .rounded(colors.radius_lg)
+        .border_1()
         .border_color(colors.border_soft)
-        .py(px(14.))
+        .bg(colors.panel_bg)
+        .p(px(14.))
         .child(
             div()
                 .flex()
@@ -552,7 +749,7 @@ fn er_form_section(
                 .mb(px(12.))
                 .child(
                     div()
-                        .text_size(ui_text_size(12.))
+                        .text_size(ui_text_size(12.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors.text)
                         .child(title),
@@ -824,22 +1021,31 @@ fn er_relationship_form(
         .get(&tab_id)
         .and_then(|s| s.read(cx).selected_value().cloned())
         .unwrap_or_else(|| "unknown".into());
-    // 左右表是否都选定：未选时字段选择器禁用并提示，不用硬编码默认表/字段掩盖空状态。
     let has_both_tables = left_name.is_some() && right_name.is_some();
-    // 表单直接铺在面板内（面板 header 已承担标题与关闭，不重复卡片）；外层滚动由面板内
-    // 的包裹层承担（见 er_relationship_panel），保证底部操作区始终可达。
-    let mut form = div()
-        .p(px(16.))
-        .flex()
-        .flex_col();
+    let accent = er_accent_color(cx);
+    let mut form = div().p(px(14.)).flex().flex_col().gap(px(12.));
 
     // 弱化说明（标题在面板 header）。
     form = form.child(
         div()
-            .mb(px(12.))
-            .text_size(ui_text_size(11.))
-            .text_color(colors.muted)
-            .child(tr("app.er_form.intro")),
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(colors.radius)
+            .border_1()
+            .border_color(colors.border_soft)
+            .bg(colors.panel_bg)
+            .child(app_icon(AppIcon::Info, 13., accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(ui_text_size(11.))
+                    .text_color(colors.muted)
+                    .child(tr("app.er_form.intro")),
+            ),
     );
 
     // 基础信息分节：左表/右表并排，角色/说明独占一行。
@@ -897,30 +1103,18 @@ fn er_relationship_form(
         colors,
     ));
 
-    // 关联字段分节：标题 + 基数下拉 + 添加配对；方向文案 + 表头 + 每对（序号/左/等号/右/删除）。
-    let mut assoc_head = div().flex().items_center().gap(px(8.));
-    assoc_head = assoc_head.child(
-        div().w(px(130.)).child(
-            Select::new(&cardinality)
-                .small()
-                .placeholder(tr("app.er_form.choose_cardinality")),
-        ),
-    );
+    // 关联字段分节：基数 + 方向说明 + 字段配对卡片。
     let add_pair_tab = tab_id;
-    assoc_head = assoc_head.child(
-        Button::new(("er-rel-add-pair", tab_id.0))
-            .ghost()
-            .xsmall()
-            .child(app_icon(AppIcon::Plus, 14., colors.text))
-            .label(tr("app.er_form.add_pair"))
-            .disabled(submitting)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.er_add_relationship_pair(add_pair_tab, window, cx);
-                cx.notify();
-            })),
-    );
-    let mut assoc_body = div().flex().flex_col().gap(px(8.));
-    // 方向与基数说明。
+    let assoc_head = Button::new(("er-rel-add-pair", tab_id.0))
+        .secondary()
+        .xsmall()
+        .child(app_icon(AppIcon::Plus, 13., accent))
+        .label(tr("app.er_form.add_pair"))
+        .disabled(submitting)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.er_add_relationship_pair(add_pair_tab, window, cx);
+            cx.notify();
+        }));
     let direction = match (&left_name, &right_name) {
         (Some(l), Some(r)) => tr("app.er_form.direction")
             .replace("%{left}", l)
@@ -928,111 +1122,155 @@ fn er_relationship_form(
             .replace("%{cardinality}", er_cardinality_label(&card_id).as_str()),
         _ => tr("app.er_form.choose_tables_hint").to_string(),
     };
-    assoc_body = assoc_body.child(
-        div()
-            .text_size(ui_text_size(11.))
-            .text_color(colors.muted)
-            .child(direction),
-    );
-    // 表头。
+    let mut assoc_body = div().flex().flex_col().gap(px(10.));
     assoc_body = assoc_body.child(
         div()
             .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(2.))
-            .child(div().w(px(18.)).flex_shrink_0().child(div()))
+            .items_end()
+            .gap(px(12.))
+            .flex_wrap()
             .child(
-                div()
-                    .flex_1()
-                    .text_size(ui_text_size(10.))
-                    .text_color(colors.muted)
-                    .child(tr("app.er_form.left_columns")),
+                div().w(px(180.)).flex_none().child(er_form_field(
+                    tr("app.er_form.cardinality_field"),
+                    false,
+                    Select::new(&cardinality)
+                        .small()
+                        .placeholder(tr("app.er_form.choose_cardinality")),
+                    colors,
+                )),
             )
-            .child(div().w(px(14.)).flex_shrink_0().child(div()))
             .child(
                 div()
                     .flex_1()
-                    .text_size(ui_text_size(10.))
+                    .min_w(px(160.))
+                    .pb(px(7.))
+                    .text_size(ui_text_size(11.))
                     .text_color(colors.muted)
-                    .child(tr("app.er_form.right_columns")),
+                    .child(direction),
             ),
     );
-    // 每对字段行。
     let pair_count = pairs.len();
     for (index, (left, right)) in pairs.into_iter().enumerate() {
         let remove_index = index;
         let remove_tab = tab_id;
         assoc_body = assoc_body.child(
             div()
+                .rounded(colors.radius)
+                .border_1()
+                .border_color(colors.border_soft)
+                .bg(colors.canvas_bg)
+                .p(px(10.))
                 .flex()
-                .items_center()
+                .flex_col()
                 .gap(px(8.))
                 .child(
                     div()
-                        .w(px(18.))
-                        .flex_shrink_0()
-                        .text_size(ui_text_size(11.))
-                        .text_color(colors.muted)
-                        .child(format!("{}", index + 1)),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(ui_text_size(10.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(colors.muted)
+                                .child(
+                                    tr("app.er_form.pair_label")
+                                        .replace("%{index}", &(index + 1).to_string()),
+                                ),
+                        )
+                        .child(
+                            Button::new(format!("er-rel-del-pair-{}-{}", tab_id.0, index))
+                                .ghost()
+                                .xsmall()
+                                .h(px(24.))
+                                .child(app_icon(AppIcon::Trash, 13., colors.muted))
+                                .tooltip(tr("app.er_form.remove_pair"))
+                                .disabled(submitting || pair_count <= 1)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.er_remove_relationship_pair(remove_tab, remove_index, cx);
+                                })),
+                        ),
                 )
-                .child(div().flex_1().min_w_0().child(
-                    Select::new(&left)
-                        .small()
-                        .placeholder(if has_both_tables {
-                            tr("app.er_form.choose_column")
-                        } else {
-                            tr("app.er_form.choose_left_first")
-                        })
-                        .search_placeholder(tr("app.placeholder.search_field"))
-                        .disabled(!has_both_tables),
-                ))
-                .child(er_equal_icon(colors))
-                .child(div().flex_1().min_w_0().child(
-                    Select::new(&right)
-                        .small()
-                        .placeholder(if has_both_tables {
-                            tr("app.er_form.choose_column")
-                        } else {
-                            tr("app.er_form.choose_right_first")
-                        })
-                        .search_placeholder(tr("app.placeholder.search_field"))
-                        .disabled(!has_both_tables),
-                ))
                 .child(
-                    Button::new(format!("er-rel-del-pair-{}-{}", tab_id.0, index))
-                        .ghost()
-                        .child(app_icon(AppIcon::Trash, 14., colors.muted))
-                        .tooltip(tr("app.er_form.remove_pair"))
-                        .disabled(submitting || pair_count <= 1)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.er_remove_relationship_pair(remove_tab, remove_index, cx);
-                        })),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(ui_text_size(10.))
+                                        .text_color(colors.muted)
+                                        .child(tr("app.er_form.left_columns")),
+                                )
+                                .child(
+                                    Select::new(&left)
+                                        .small()
+                                        .placeholder(if has_both_tables {
+                                            tr("app.er_form.choose_column")
+                                        } else {
+                                            tr("app.er_form.choose_left_first")
+                                        })
+                                        .search_placeholder(tr("app.placeholder.search_field"))
+                                        .disabled(!has_both_tables),
+                                ),
+                        )
+                        .child(er_equal_icon(colors))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(ui_text_size(10.))
+                                        .text_color(colors.muted)
+                                        .child(tr("app.er_form.right_columns")),
+                                )
+                                .child(
+                                    Select::new(&right)
+                                        .small()
+                                        .placeholder(if has_both_tables {
+                                            tr("app.er_form.choose_column")
+                                        } else {
+                                            tr("app.er_form.choose_right_first")
+                                        })
+                                        .search_placeholder(tr("app.placeholder.search_field"))
+                                        .disabled(!has_both_tables),
+                                ),
+                        ),
                 ),
         );
     }
     form = form.child(er_form_section(
         tr("app.er_form.columns_section"),
-        assoc_head,
+        div().child(assoc_head),
         assoc_body,
         colors,
     ));
 
     // 附加关联条件分节：标题 + 添加条件 + 辅助文案 + 条件行 + 空态。
     let add_filter_tab = tab_id;
-    let cond_head = div().child(
-        Button::new(("er-rel-add-filter", tab_id.0))
-            .ghost()
-            .xsmall()
-            .child(app_icon(AppIcon::Plus, 14., colors.text))
-            .label(tr("app.er_form.add_condition"))
-            .disabled(submitting)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.er_add_relationship_filter(add_filter_tab, window, cx);
-                cx.notify();
-            })),
-    );
-    let mut cond_body = div().flex().flex_col().gap(px(8.));
+    let cond_head = Button::new(("er-rel-add-filter", tab_id.0))
+        .secondary()
+        .xsmall()
+        .child(app_icon(AppIcon::Plus, 13., accent))
+        .label(tr("app.er_form.add_condition"))
+        .disabled(submitting)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.er_add_relationship_filter(add_filter_tab, window, cx);
+            cx.notify();
+        }));
+    let mut cond_body = div().flex().flex_col().gap(px(10.));
     cond_body = cond_body.child(
         div()
             .text_size(ui_text_size(11.))
@@ -1043,105 +1281,181 @@ fn er_relationship_form(
         cond_body = cond_body.child(
             div()
                 .px(px(10.))
-                .py(px(8.))
-                .rounded_md()
+                .py(px(12.))
+                .rounded(colors.radius)
+                .border_1()
+                .border_color(colors.border_soft)
                 .bg(colors.canvas_bg)
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_size(ui_text_size(11.))
                 .text_color(colors.muted)
                 .child(tr("app.er_form.no_conditions")),
         );
     }
-    for (_index, (side, column, op, literal)) in filters.into_iter().enumerate() {
+    for (index, (side, column, op, literal)) in filters.into_iter().enumerate() {
+        let remove_index = index;
+        let remove_tab = tab_id;
         cond_body = cond_body.child(
             div()
+                .rounded(colors.radius)
+                .border_1()
+                .border_color(colors.border_soft)
+                .bg(colors.canvas_bg)
+                .p(px(10.))
                 .flex()
-                .items_center()
-                .gap(px(6.))
+                .flex_col()
+                .gap(px(8.))
                 .child(
-                    div().w(px(58.)).flex_shrink_0().child(
-                        Select::new(&side)
-                            .small()
-                            .placeholder(tr("app.er_form.endpoint")),
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(ui_text_size(10.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(colors.muted)
+                                .child(
+                                    tr("app.er_form.condition_label")
+                                        .replace("%{index}", &(index + 1).to_string()),
+                                ),
+                        )
+                        .child(
+                            Button::new(format!("er-rel-del-filter-{}-{}", tab_id.0, index))
+                                .ghost()
+                                .xsmall()
+                                .h(px(24.))
+                                .child(app_icon(AppIcon::Trash, 13., colors.muted))
+                                .tooltip(tr("app.er_form.remove_condition"))
+                                .disabled(submitting)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.er_remove_relationship_filter(remove_tab, remove_index, cx);
+                                })),
+                        ),
                 )
-                .child(div().flex_1().min_w_0().child(
-                    Select::new(&column)
-                        .small()
-                        .placeholder(if has_both_tables {
-                            tr("app.er_form.choose_column")
-                        } else {
-                            tr("app.er_form.choose_table_first")
-                        })
-                        .search_placeholder(tr("app.placeholder.search_field"))
-                        .disabled(!has_both_tables),
-                ))
                 .child(
-                    div().w(px(80.)).flex_shrink_0().child(
-                        Select::new(&op)
-                            .small()
-                            .placeholder(tr("app.er_form.operator")),
-                    ),
-                )
-                .child(div().flex_1().min_w_0().child(Input::new(&literal).small())),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div().w(px(72.)).flex_none().child(
+                                Select::new(&side)
+                                    .small()
+                                    .placeholder(tr("app.er_form.endpoint")),
+                            ),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).child(
+                            Select::new(&column)
+                                .small()
+                                .placeholder(if has_both_tables {
+                                    tr("app.er_form.choose_column")
+                                } else {
+                                    tr("app.er_form.choose_table_first")
+                                })
+                                .search_placeholder(tr("app.placeholder.search_field"))
+                                .disabled(!has_both_tables),
+                        ))
+                        .child(
+                            div().w(px(88.)).flex_none().child(
+                                Select::new(&op)
+                                    .small()
+                                    .placeholder(tr("app.er_form.operator")),
+                            ),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).child(Input::new(&literal).small())),
+                ),
         );
     }
     form = form.child(er_form_section(
         tr("app.er_form.conditions_section"),
-        cond_head,
+        div().child(cond_head),
         cond_body,
         colors,
     ));
+    form
+}
 
-    // 底部操作区：左弱化说明 + 右取消/创建。
+/// 表单固定底部操作区：不随表单内容滚走，始终可见。
+fn er_relationship_form_footer(
+    tab_id: TabId,
+    this: &NavicatMain,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let submitting = this.er_relationship_tasks.contains_key(&tab_id);
+    let editing = this
+        .er_relationship_form_editing
+        .get(&tab_id)
+        .and_then(|id| id.as_ref())
+        .is_some();
     let submit_tab = tab_id;
     let cancel_tab = tab_id;
-    form = form.child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .border_t_1()
-            .border_color(colors.border_soft)
-            .pt(px(12.))
-            .mt(px(14.))
-            .child(
-                div()
-                    .text_size(ui_text_size(11.))
-                    .text_color(colors.muted)
-                    .child(tr("app.er_form.local_only")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        Button::new(("er-rel-form-cancel", tab_id.0))
-                            .ghost()
-                            .xsmall()
-                            .label(tr("app.common.cancel"))
-                            .disabled(submitting)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.er_relationship_form_open.remove(&cancel_tab);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(("er-rel-submit", tab_id.0))
-                            .primary()
-                            .xsmall()
-                            .label(if submitting {
-                                tr("app.confirm.submitting")
-                            } else {
-                                tr("app.er_form.create")
-                            })
-                            .disabled(submitting)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.submit_er_relationship_form(submit_tab, cx);
-                                cx.notify();
-                            })),
-                    ),
-            ),
-    );
-    form
+    div()
+        .flex_none()
+        .px(px(14.))
+        .py(px(12.))
+        .border_t_1()
+        .border_color(colors.border_soft)
+        .bg(colors.panel_bg)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(app_icon(AppIcon::Info, 12., colors.muted))
+                .child(
+                    div()
+                        .text_size(ui_text_size(10.5))
+                        .text_color(colors.muted)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(tr("app.er_form.local_only")),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    Button::new(("er-rel-form-cancel", tab_id.0))
+                        .secondary()
+                        .small()
+                        .label(tr("app.common.cancel"))
+                        .disabled(submitting)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.er_relationship_form_open.remove(&cancel_tab);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new(("er-rel-submit", tab_id.0))
+                        .primary()
+                        .small()
+                        .child(app_icon(AppIcon::Check, 13., colors.panel_bg))
+                        .label(if submitting {
+                            tr("app.confirm.submitting")
+                        } else if editing {
+                            tr("app.er_form.save")
+                        } else {
+                            tr("app.er_form.create")
+                        })
+                        .disabled(submitting)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.submit_er_relationship_form(submit_tab, cx);
+                            cx.notify();
+                        })),
+                ),
+        )
 }

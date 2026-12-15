@@ -641,7 +641,6 @@
     "title": "第 %{row} 行详情"
   },
   "er": {
-    "add_selected_to_group": "将选中表加入组",
     "all_groups": "全部（%{count}）",
     "apply_matched_layout": "应用匹配表布局（不修改数据库）",
     "arrange_by_relations": "按关系排列（保留手动位置）",
@@ -651,7 +650,6 @@
     "clipboard_empty": "剪贴板没有可导入的 ER JSON",
     "connection": "连接",
     "connection_mismatch_preview_only": "连接不匹配：仅可预览",
-    "delete_empty_group": "删除空组",
     "depth_label": "展开深度",
     "empty_database": "该数据库暂无表",
     "export_dbml_desc": "Table + Ref（交换格式）",
@@ -668,7 +666,26 @@
     "fit_scope": "适配当前范围",
     "group_chip": "%{name}（%{count}）",
     "group_label": "分组",
-    "group_placeholder": "业务组名",
+    "group_active": "当前",
+    "group_add_table": "加入",
+    "group_create": "创建",
+    "group_create_hint_empty": "创建后可在右侧添加表",
+    "group_create_hint_selected": "将同时加入当前选中表：%{table}",
+    "group_custom_section": "自定义分组",
+    "group_delete_tooltip": "删除分组",
+    "group_deleted": "已删除分组「%{name}」",
+    "group_dialog_desc": "把常一起查看的表归为一组；只改变当前 ER 图的显示范围",
+    "group_dialog_title": "分组管理",
+    "group_empty": "还没有自定义分组",
+    "group_manage": "分组管理",
+    "group_new_section": "新建分组",
+    "group_pick_target": "在左侧选择或新建分组，再管理其中的表",
+    "group_placeholder": "新分组名称",
+    "group_remove_table": "移出",
+    "group_search_hint": "输入表名搜索并加入分组",
+    "group_selected_badge": "画布选中",
+    "group_table_search_placeholder": "搜索表名或 schema 添加或移出…",
+    "group_tables_no_match": "没有匹配的表",
     "hops": "%{count} 跳",
     "import_added_tables": "新增 %{count} 表",
     "import_database_mismatch": "导入的 database「%{imported}」与当前库「%{current}」不匹配，未导入",
@@ -691,7 +708,6 @@
     "relations_loading": "关系加载中…",
     "relations_ready": "关系已就绪，可按关系排列",
     "relationships_tooltip": "本地逻辑关系",
-    "remove_selected": "移出所选",
     "reset_pins": "重置手动位置并排列",
     "retry_relations": "重试关系",
     "search_matches": "%{count} 个匹配",
@@ -702,7 +718,11 @@
     "undo_layout": "恢复上次排列前的布局",
     "updated_at": "更新于 %{time}",
     "zoom_in": "放大（+）",
-    "zoom_out": "缩小（-）"
+    "zoom_out": "缩小（-）",
+    "group_tables_count": "共 %{count} 张表",
+    "group_tab_all": "全部表 (%{count})",
+    "group_tab_members": "组内表 (%{count})",
+    "group_members_empty": "组内还没有表，切到「全部表」添加"
   },
   "er_export": {
     "coordinate_out_of_range": "表 %{name} 坐标超出可用范围",
@@ -746,15 +766,13 @@
   },
   "er_view": {
     "group_name_invalid": "请输入 1–64 字符的业务组名",
+    "group_exists": "分组「%{name}」已存在",
     "import_applied": "已应用 %{count} 张同名表的布局；未修改数据库结构或关系",
     "import_no_matching_tables": "导入文件没有可应用的同名表布局",
     "import_save_failed": "导入布局保存失败，画布已恢复原状",
-    "import_scope_mismatch": "导入文件连接或数据库不匹配（旧版无连接身份仅支持预览）",
-    "select_group_table_first": "请先选中组内表",
-    "select_table_first": "请先在画布中选中一张表"
+    "import_scope_mismatch": "导入文件连接或数据库不匹配（旧版无连接身份仅支持预览）"
   },
   "er_relationship": {
-    "close_new": "关闭新建",
     "close_panel": "关闭关系面板",
     "confirm": "确认",
     "confirm_delete": "确认删除",
@@ -782,7 +800,11 @@
     "origin_database_constraint": "数据库约束",
     "origin_user": "用户",
     "origin_sql_observation": "JOIN 观察",
-    "origin_agent": "AI 建议"
+    "origin_agent": "AI 建议",
+    "edit_title": "编辑本地逻辑关系",
+    "back_to_list": "返回列表",
+    "count": "共 %{count} 条",
+    "pairs_more": "还有 %{count} 组配对"
   },
   "er_form": {
     "add_condition": "添加条件",
@@ -841,7 +863,12 @@
     "error_unknown_operator": "未知的过滤条件操作",
     "error_filter_literal": "过滤条件字面量不能为空",
     "error_missing_column": "关系字段已不存在，请选择当前表中的字段",
-    "error_missing_relationship": "关系已不存在，请刷新列表"
+    "error_missing_relationship": "关系已不存在，请刷新列表",
+    "cardinality_field": "匹配基数",
+    "pair_label": "字段配对 %{index}",
+    "condition_label": "条件 %{index}",
+    "remove_condition": "删除该条件",
+    "save": "保存修改"
   },
   "pg_role": {
     "delete_role": "删除角色",

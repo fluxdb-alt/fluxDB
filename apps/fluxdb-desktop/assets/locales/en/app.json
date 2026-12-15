@@ -641,7 +641,6 @@
     "title": "Row %{row} details"
   },
   "er": {
-    "add_selected_to_group": "Add selected tables to group",
     "all_groups": "All (%{count})",
     "apply_matched_layout": "Apply matched table layout (does not modify the database)",
     "arrange_by_relations": "Arrange by relationships (keep manual positions)",
@@ -651,7 +650,6 @@
     "clipboard_empty": "Clipboard has no ER JSON to import",
     "connection": "Connection",
     "connection_mismatch_preview_only": "Connection mismatch: preview only",
-    "delete_empty_group": "Delete empty group",
     "depth_label": "Expand depth",
     "empty_database": "This database has no tables",
     "export_dbml_desc": "Table + Ref (interchange format)",
@@ -668,7 +666,26 @@
     "fit_scope": "Fit current scope",
     "group_chip": "%{name} (%{count})",
     "group_label": "Group",
-    "group_placeholder": "Business group name",
+    "group_active": "Active",
+    "group_add_table": "Add",
+    "group_create": "Create",
+    "group_create_hint_empty": "After creating, add tables on the right",
+    "group_create_hint_selected": "Also adds the selected table: %{table}",
+    "group_custom_section": "Custom groups",
+    "group_delete_tooltip": "Delete group",
+    "group_deleted": "Deleted group \"%{name}\"",
+    "group_dialog_desc": "Group tables you view together; only changes what this ER view shows",
+    "group_dialog_title": "Manage groups",
+    "group_empty": "No custom groups yet",
+    "group_manage": "Manage groups",
+    "group_new_section": "New group",
+    "group_pick_target": "Select or create a group on the left, then manage its tables",
+    "group_placeholder": "New group name",
+    "group_remove_table": "Remove",
+    "group_search_hint": "Search by table name to add it to the group",
+    "group_selected_badge": "Selected on canvas",
+    "group_table_search_placeholder": "Search table name or schema to add or remove...",
+    "group_tables_no_match": "No matching tables",
     "hops": "%{count} hops",
     "import_added_tables": "%{count} tables added",
     "import_database_mismatch": "Imported database \"%{imported}\" does not match current database \"%{current}\"; nothing was imported",
@@ -691,7 +708,6 @@
     "relations_loading": "Loading relationships...",
     "relations_ready": "Relationships are ready; arrange by relationships",
     "relationships_tooltip": "Local logical relationships",
-    "remove_selected": "Remove selected",
     "reset_pins": "Reset manual positions and arrange",
     "retry_relations": "Retry relationships",
     "search_matches": "%{count} matches",
@@ -702,7 +718,11 @@
     "undo_layout": "Restore layout before the last arrangement",
     "updated_at": "Updated %{time}",
     "zoom_in": "Zoom in (+)",
-    "zoom_out": "Zoom out (-)"
+    "zoom_out": "Zoom out (-)",
+    "group_tables_count": "%{count} tables",
+    "group_tab_all": "All tables (%{count})",
+    "group_tab_members": "In group (%{count})",
+    "group_members_empty": "No tables in this group yet — add from All tables"
   },
   "er_export": {
     "coordinate_out_of_range": "Table %{name} coordinates are out of range",
@@ -746,15 +766,13 @@
   },
   "er_view": {
     "group_name_invalid": "Enter a business group name of 1-64 characters",
+    "group_exists": "Group \"%{name}\" already exists",
     "import_applied": "Applied layout for %{count} same-name tables; database structure and relationships were not modified",
     "import_no_matching_tables": "The imported file has no same-name table layout to apply",
     "import_save_failed": "Failed to save the imported layout; the canvas has been restored",
-    "import_scope_mismatch": "Imported file connection or database does not match (legacy files without connection identity are preview-only)",
-    "select_group_table_first": "Select a table in the group first",
-    "select_table_first": "Select a table on the canvas first"
+    "import_scope_mismatch": "Imported file connection or database does not match (legacy files without connection identity are preview-only)"
   },
   "er_relationship": {
-    "close_new": "Close new relationship",
     "close_panel": "Close relationship panel",
     "confirm": "Confirm",
     "confirm_delete": "Confirm delete",
@@ -782,7 +800,11 @@
     "origin_database_constraint": "Database constraint",
     "origin_user": "User",
     "origin_sql_observation": "JOIN observation",
-    "origin_agent": "AI suggestion"
+    "origin_agent": "AI suggestion",
+    "edit_title": "Edit local logical relationship",
+    "back_to_list": "Back to list",
+    "count": "%{count} relationships",
+    "pairs_more": "%{count} more pairs"
   },
   "er_form": {
     "add_condition": "Add condition",
@@ -841,7 +863,12 @@
     "error_unknown_operator": "Unknown filter operator",
     "error_filter_literal": "Filter value cannot be empty",
     "error_missing_column": "The relationship column no longer exists; choose a column from the current table",
-    "error_missing_relationship": "The relationship no longer exists; refresh the list"
+    "error_missing_relationship": "The relationship no longer exists; refresh the list",
+    "cardinality_field": "Cardinality",
+    "pair_label": "Column pair %{index}",
+    "condition_label": "Condition %{index}",
+    "remove_condition": "Remove this condition",
+    "save": "Save changes"
   },
   "pg_role": {
     "delete_role": "Delete role",

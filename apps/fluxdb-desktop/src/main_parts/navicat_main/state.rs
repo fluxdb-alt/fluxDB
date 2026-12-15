@@ -332,7 +332,18 @@ struct NavicatMain {
     // ER 业务分组（§五.9-12）：按 schema 分组进入/返回全部；None=全部。
     er_group: BTreeMap<TabId, Option<String>>,
     er_custom_groups: BTreeMap<TabId, BTreeMap<String, BTreeSet<String>>>,
+    // 按分组隔离的坐标缓存：避免切组沿用全图坐标导致组内表分散在屏外。
+    er_group_positions:
+        BTreeMap<TabId, BTreeMap<Option<String>, BTreeMap<String, (f32, f32)>>>,
     er_group_inputs: BTreeMap<TabId, Entity<InputState>>,
+    // 分组管理弹框：开关 / 焦点 / 搜索表输入与查询（添加或移除自定义组成员）。
+    er_group_dialog_open: BTreeSet<TabId>,
+    er_group_dialog_focus: BTreeMap<TabId, FocusHandle>,
+    er_group_table_inputs: BTreeMap<TabId, Entity<InputState>>,
+    er_group_table_subs: BTreeMap<TabId, Subscription>,
+    er_group_table_query: BTreeMap<TabId, String>,
+    // 分组管理弹框右侧表列表是否仅看组内成员（false/缺省=全部表）。
+    er_group_members_only: BTreeSet<TabId>,
     // 最近一次据以构建场景的分组（用于分组切换时触发重建，不因普通 pan/滚动重建）。
     er_group_built: BTreeMap<TabId, Option<String>>,
     // ER 小地图（§六.25）：小地图在窗口中的 (x,y,w,h)，供点击导航归一化换算（paint 回报）。

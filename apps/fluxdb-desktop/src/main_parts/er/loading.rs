@@ -7,7 +7,7 @@ fn er_relation_status_banner(status: ErLoadStatus, colors: UiColors) -> Div {
         ErLoadStatus::NotLoaded | ErLoadStatus::Loading => {
             (tr("app.er_loading.relations_loading"), colors.muted)
         }
-        ErLoadStatus::Failed => (tr("app.er_loading.relations_failed"), rgb(0xef4444)),
+        ErLoadStatus::Failed => (tr("app.er_loading.relations_failed"), colors.danger),
         ErLoadStatus::Loaded => unreachable!("Loaded 状态不显示 banner"),
     };
     div()
