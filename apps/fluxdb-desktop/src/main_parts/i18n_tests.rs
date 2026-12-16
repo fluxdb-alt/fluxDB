@@ -41,6 +41,8 @@ mod i18n_e2e_tests {
     include!("i18n_tests/connection_layout.rs");
     // 编辑已有连接时档案必须完整回填（MySQL TLS、Oracle 下拉光标）。
     include!("i18n_tests/connection_edit_roundtrip.rs");
+    // 设置页访问级别 CRUD 与连接运行时只读刷新。
+    include!("i18n_tests/settings_access_levels.rs");
     include!("i18n_tests/sqlserver_connection.rs");
     // 生产视图里的 MongoDB SSH 隧道端到端（Podman 容器 + 环境变量门控）。
     include!("i18n_tests/ssh_tunnel_connection.rs");
@@ -219,7 +221,6 @@ mod i18n_e2e_tests {
                 kind: fluxdb_core::DatabaseKind::Sqlite,
                 endpoint: fluxdb_core::Endpoint::SqliteFile {
                     path: temp.path().join("db.sqlite"),
-                    read_only: true,
                 },
                 options: Default::default(),
                 redis_profile: None,

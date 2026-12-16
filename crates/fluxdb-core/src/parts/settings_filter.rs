@@ -297,6 +297,9 @@ pub struct Settings {
     /// 应用内 MCP HTTP 端点监听端口；默认 47821。修改后需重启端点生效（保存设置时自动重启）。
     #[serde(default = "default_mcp_http_port")]
     pub mcp_http_port: u16,
+    /// 连接访问级别定义（名称、颜色与写权限）。
+    #[serde(default = "default_access_levels")]
+    pub access_levels: Vec<AccessLevel>,
 }
 
 /// 表级快捷组。
@@ -387,6 +390,7 @@ impl Default for Settings {
             pg_client_dir: String::new(),
             pg_client_download_source: String::new(),
             mcp_http_port: default_mcp_http_port(),
+            access_levels: default_access_levels(),
         }
     }
 }

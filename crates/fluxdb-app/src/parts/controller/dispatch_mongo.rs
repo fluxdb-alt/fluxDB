@@ -1,6 +1,11 @@
-/// Mongo 写操作统一走连接只读检查（文档/集合/索引/导入）。
+/// Mongo 文档数据写入走访问级别检查；集合/索引等管理操作另走管理员检查。
 fn ensure_mongo_write_allowed(config: &ConnectionConfig) -> fluxdb_core::Result<()> {
     ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)
+}
+
+/// Mongo 集合/索引结构与重命名属于管理写入，需要完全访问级别。
+fn ensure_mongo_admin_allowed(config: &ConnectionConfig) -> fluxdb_core::Result<()> {
+    ensure_read_only_allows(config, fluxdb_core::WriteIntent::AdminMutation)
 }
 
 impl AppController {
@@ -613,7 +618,7 @@ impl AppController {
             return self.fail(Error::new(ErrorKind::Connection, "连接不存在"));
         };
         let config = connection.config.clone();
-        if let Err(error) = ensure_mongo_write_allowed(&config) {
+        if let Err(error) = ensure_mongo_admin_allowed(&config) {
             return self.fail(error);
         }
         if let Err(error) = connector_for(&config).and_then(|connector| {
@@ -647,7 +652,7 @@ impl AppController {
         let Some(config) = self.connection_config(connection_id).cloned() else {
             return self.fail(Error::new(ErrorKind::Connection, "连接不存在"));
         };
-        if let Err(error) = ensure_mongo_write_allowed(&config) {
+        if let Err(error) = ensure_mongo_admin_allowed(&config) {
             return self.fail(error);
         }
         if let Err(error) = connector_for(&config).and_then(|connector| {
@@ -694,7 +699,7 @@ impl AppController {
         let Some(config) = self.connection_config(connection_id).cloned() else {
             return self.fail(Error::new(ErrorKind::Connection, "连接不存在"));
         };
-        if let Err(error) = ensure_mongo_write_allowed(&config) {
+        if let Err(error) = ensure_mongo_admin_allowed(&config) {
             return self.fail(error);
         }
         if let Err(error) = connector_for(&config).and_then(|connector| {
@@ -721,7 +726,7 @@ impl AppController {
         let Some(config) = self.connection_config(connection_id).cloned() else {
             return self.fail(Error::new(ErrorKind::Connection, "连接不存在"));
         };
-        if let Err(error) = ensure_mongo_write_allowed(&config) {
+        if let Err(error) = ensure_mongo_admin_allowed(&config) {
             return self.fail(error);
         }
         if let Err(error) = connector_for(&config).and_then(|connector| {

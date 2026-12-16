@@ -49,11 +49,11 @@ use fluxdb_app::{
     truncate_table_sql_preview,
 };
 use fluxdb_core::{
-    CellUpdate, CellValue, Column as GdbColumn, CommandBulk, CommandExecutionItem,
-    CommandExecutionStatus, CommandReply, CommandWorkbenchExecution, ConnectionConfig,
-    ConnectionDraft, ConnectionGroupId, ConnectionId, CreateDatabaseRequest, CreatePrincipalInput,
-    DATA_TABLE_PAGE_SIZE_CHOICES, DataChangeSet, DataExportPreview, DataPage, DatabaseKind,
-    DatabaseUserIdentity, Endpoint, ErGraphData, ErLoadStatus, FilterOp, FilterSpec,
+    AccessLevel, AccessWriteAccess, CellUpdate, CellValue, Column as GdbColumn, CommandBulk,
+    CommandExecutionItem, CommandExecutionStatus, CommandReply, CommandWorkbenchExecution,
+    ConnectionConfig, ConnectionDraft, ConnectionGroupId, ConnectionId, CreateDatabaseRequest,
+    CreatePrincipalInput, DATA_TABLE_PAGE_SIZE_CHOICES, DataChangeSet, DataExportPreview, DataPage,
+    DatabaseKind, DatabaseUserIdentity, Endpoint, ErGraphData, ErLoadStatus, FilterOp, FilterSpec,
     ForeignKeyInfo, IndexInfo, InsertConflictMode, LogLevel, MongoOperation, MongoServerActivity,
     MongoTopology, ObjectKind, ObjectPath, ObjectSummary, PgGrantTargetLists, PgObjectGrantScope,
     PgPasswordOp, PgRelationKind, PgRole, PgRoleChange, PgRoleDraft, PgRoleMembership,

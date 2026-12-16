@@ -29,7 +29,6 @@ fn query_summary_columns_align_and_stay_readable_when_narrow(cx: &mut TestAppCon
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("summary.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,
@@ -156,7 +155,6 @@ fn query_summary_rows_scroll_when_they_overflow_the_output_panel(cx: &mut TestAp
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("summary.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

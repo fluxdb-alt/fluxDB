@@ -35,7 +35,6 @@ fn saved_query_context_menu_renames_and_persists(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("db.sqlite"),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,
@@ -171,7 +170,6 @@ fn saved_query_delete_requires_confirmation(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("db.sqlite"),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,

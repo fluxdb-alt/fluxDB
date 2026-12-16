@@ -13,12 +13,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use fluxdb_core::{Error, ErrorKind, Result};
+use fluxdb_core::{ACCESS_LEVEL_OPTION, DEFAULT_PROD_ACCESS_LEVEL_ID, Error, ErrorKind, Result};
 
 use crate::sqlite::sqlite_error;
 
 /// 当前代码认识的最新结构版本。新增结构变化时 +1，并在 [`STEPS`] 末尾追加一步。
-pub const LATEST_VERSION: i64 = 5;
+pub const LATEST_VERSION: i64 = 6;
 
 /// 迁移前备份保留份数。
 const BACKUP_KEEP: usize = 3;
@@ -57,6 +57,11 @@ const STEPS: &[Migration] = &[
         name: "数据同步断点续传字段",
         apply: add_sync_resume_columns,
     },
+    Migration {
+        version: 6,
+        name: "连接只读迁移为访问级别",
+        apply: migrate_connections_to_access_levels,
+    },
 ];
 
 /// v3/v4：数据同步执行账本（`sync_runs` / `sync_run_tables` / `sync_run_chunks` /
@@ -72,6 +77,109 @@ fn add_sync_resume_columns(tx: &Transaction<'_>) -> Result<()> {
     add_column_if_missing(tx, "sync_runs", "signature", "TEXT NOT NULL DEFAULT ''")?;
     add_column_if_missing(tx, "sync_run_chunks", "key_to_value", "TEXT")?;
     Ok(())
+}
+
+/// v6：清理历史 `connections.read_only` 与 `options["read_only"]`。
+///
+/// 历史只读连接绑定到「生产」；其余连接不自动绑定访问级别，保持默认完全访问。
+/// 同时剥离旧 `read_only` 选项并移除旧列，避免运行时继续读取遗留口径。
+/// SQLite 通过重建表移除列，兼容旧版 SQLite。
+fn migrate_connections_to_access_levels(tx: &Transaction<'_>) -> Result<()> {
+    let has_read_only = table_has_column(tx, "connections", "read_only")?;
+    let mut stmt = if has_read_only {
+        tx.prepare("SELECT id, read_only, extra_json FROM connections ORDER BY id")
+            .map_err(sqlite_error)?
+    } else {
+        tx.prepare("SELECT id, 0, extra_json FROM connections ORDER BY id")
+            .map_err(sqlite_error)?
+    };
+    let rows: Vec<(i64, bool, String)> = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)? != 0,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(sqlite_error)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(sqlite_error)?;
+    drop(stmt);
+
+    for (id, legacy_read_only, extra_json) in rows {
+        let mut extra: serde_json::Value = serde_json::from_str(&extra_json).map_err(|error| {
+            Error::new(
+                ErrorKind::Internal,
+                format!("连接 {id} 的类型专属参数无法解析，迁移中止: {error}"),
+            )
+        })?;
+        let object = extra.as_object_mut().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Internal,
+                format!("连接 {id} 的 extra_json 不是对象，迁移中止"),
+            )
+        })?;
+        let options = object
+            .entry("options".to_string())
+            .or_insert_with(|| serde_json::Value::Object(Default::default()));
+        let options_map = options.as_object_mut().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Internal,
+                format!("连接 {id} 的 options 不是对象，迁移中止"),
+            )
+        })?;
+        let option_read_only = options_map
+            .get("read_only")
+            .and_then(serde_json::Value::as_str)
+            == Some("true");
+        options_map.remove("read_only");
+        if !options_map.contains_key(ACCESS_LEVEL_OPTION) && (legacy_read_only || option_read_only)
+        {
+            options_map.insert(
+                ACCESS_LEVEL_OPTION.to_string(),
+                serde_json::Value::String(DEFAULT_PROD_ACCESS_LEVEL_ID.to_string()),
+            );
+        }
+        let updated = serde_json::to_string(&extra)
+            .map_err(|error| Error::new(ErrorKind::Internal, error.to_string()))?;
+        tx.execute(
+            "UPDATE connections SET extra_json = ?1 WHERE id = ?2",
+            params![updated, id],
+        )
+        .map_err(sqlite_error)?;
+    }
+
+    if has_read_only {
+        tx.execute_batch("ALTER TABLE connections RENAME TO connections_v5")
+            .map_err(sqlite_error)?;
+        tx.execute_batch(crate::connection_store::CREATE_SQL)
+            .map_err(sqlite_error)?;
+        tx.execute_batch(
+            "INSERT INTO connections
+                 (id, name, kind, endpoint_kind, host, port, file_path, uri,
+                  default_database, extra_json)
+             SELECT id, name, kind, endpoint_kind, host, port, file_path, uri,
+                    default_database, extra_json
+               FROM connections_v5;
+             DROP TABLE connections_v5;",
+        )
+        .map_err(sqlite_error)?;
+    }
+    Ok(())
+}
+
+fn table_has_column(tx: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = tx
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(sqlite_error)?;
+    let mut rows = stmt.query([]).map_err(sqlite_error)?;
+    while let Some(row) = rows.next().map_err(sqlite_error)? {
+        let name: String = row.get(1).map_err(sqlite_error)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 幂等加列：列已存在时保持原样。
@@ -481,6 +589,78 @@ mod tests {
             })
             .collect();
         assert_eq!(backups.len(), 1, "migration must leave exactly one backup");
+    }
+
+    #[test]
+    fn legacy_connection_read_only_migrates_to_access_level_binding() {
+        let root = temp_root("connections-v6");
+        let conn = crate::sqlite::open(&root).expect("open legacy db");
+        conn.execute_batch(
+            r##"CREATE TABLE connections (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                endpoint_kind TEXT NOT NULL,
+                host TEXT,
+                port INTEGER,
+                file_path TEXT,
+                uri TEXT,
+                default_database TEXT,
+                read_only INTEGER NOT NULL DEFAULT 0,
+                extra_json TEXT NOT NULL DEFAULT '{}'
+            );
+            INSERT INTO connections
+                (id, name, kind, endpoint_kind, host, port, default_database, read_only, extra_json)
+            VALUES
+                (1, '生产库', 'mysql', 'tcp', '127.0.0.1', 3306, 'app', 1,
+                 '{"options":{"read_only":"true","ssl_mode":"require"}}'),
+                (2, '开发库', 'mysql', 'tcp', '127.0.0.1', 3306, 'app', 0,
+                 '{"options":{"read_only":"false","ssl_mode":"disable"}}'),
+                (3, '选项只读', 'postgres', 'tcp', '127.0.0.1', 5432, 'app', 0,
+                 '{"options":{"read_only":"true"}}');"##,
+        )
+        .expect("seed legacy connections");
+        conn.pragma_update(None, "user_version", 5)
+            .expect("legacy version");
+        drop(conn);
+
+        let conn = crate::sqlite::open(&root).expect("reopen");
+        let version = crate::sqlite::create_schema(&conn).expect("upgrade");
+        assert_eq!(version, LATEST_VERSION);
+        assert!(
+            !table_has_column(&conn, "connections", "read_only").expect("columns"),
+            "旧 read_only 列必须移除"
+        );
+        let rows: Vec<(i64, String)> = conn
+            .prepare("SELECT id, extra_json FROM connections ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .expect("rows");
+        assert_eq!(rows.len(), 3);
+        for (id, expected) in [
+            (1, Some(DEFAULT_PROD_ACCESS_LEVEL_ID)),
+            (2, None),
+            (3, Some(DEFAULT_PROD_ACCESS_LEVEL_ID)),
+        ] {
+            let extra: serde_json::Value =
+                serde_json::from_str(&rows.iter().find(|(row_id, _)| *row_id == id).unwrap().1)
+                    .expect("extra json");
+            let options = extra
+                .get("options")
+                .and_then(|v| v.as_object())
+                .expect("options");
+            assert_eq!(
+                options.get(ACCESS_LEVEL_OPTION).and_then(|v| v.as_str()),
+                expected,
+                "连接 {id} 的访问级别绑定不符合预期"
+            );
+            assert!(
+                !options.contains_key("read_only"),
+                "连接 {id} 旧选项必须删除"
+            );
+        }
     }
 
     #[test]

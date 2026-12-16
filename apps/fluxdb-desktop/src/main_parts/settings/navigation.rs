@@ -2,6 +2,7 @@ fn settings_content(
     state: &AppState,
     update: &UpdateUiState,
     ai_settings_panel: AiSettingsPanelState,
+    access_levels_panel: SettingsAccessLevelPanelState,
     theme_mode: ThemeMode,
     active_section: SettingsPanelSection,
     colors: UiColors,
@@ -60,6 +61,7 @@ fn settings_content(
                                     state,
                                     update,
                                     ai_settings_panel,
+                                    access_levels_panel,
                                     theme_mode,
                                     active_section,
                                     colors,
@@ -290,10 +292,18 @@ fn settings_panel_header(
             ))
         })
         .when(
-            matches!(
-                active_section,
-                SettingsPanelSection::ConnectionSecurity | SettingsPanelSection::DatabaseSupport
-            ),
+            active_section == SettingsPanelSection::ConnectionSecurity,
+            |this| {
+                this.child(settings_section_header_actions(
+                    SettingsPanelSection::ConnectionSecurity,
+                    &state.settings,
+                    &editor_draft,
+                    cx,
+                ))
+            },
+        )
+        .when(
+            active_section == SettingsPanelSection::DatabaseSupport,
             |this| this.child(settings_section_header_actions_disabled(colors)),
         )
 }
@@ -302,6 +312,7 @@ fn settings_panel_body(
     state: &AppState,
     update: &UpdateUiState,
     ai_settings_panel: AiSettingsPanelState,
+    access_levels_panel: SettingsAccessLevelPanelState,
     theme_mode: ThemeMode,
     active_section: SettingsPanelSection,
     colors: UiColors,
@@ -348,7 +359,13 @@ fn settings_panel_body(
         SettingsPanelSection::Data => {
             settings_data_panel(&editor_draft, clients, data_groups, colors, window, cx)
         }
-        SettingsPanelSection::ConnectionSecurity => settings_connection_security_panel(colors),
+        SettingsPanelSection::ConnectionSecurity => settings_connection_security_panel(
+            &editor_draft,
+            access_levels_panel,
+            colors,
+            window,
+            cx,
+        ),
         SettingsPanelSection::DatabaseSupport => {
             div().child(settings_database_support_panel(colors))
         }

@@ -1002,6 +1002,7 @@ fn group_tree(
 
 fn connection_tree(
     connection: &ConnectionState,
+    settings: &Settings,
     connecting: bool,
     indent: u8,
     group_id: Option<ConnectionGroupId>,
@@ -1013,6 +1014,11 @@ fn connection_tree(
     let row_bg = connection_color_row_bg(color_hex, colors);
     let connection_id = connection.config.id;
     let connected = connection.connected;
+    let level = connection
+        .config
+        .access_level_id()
+        .and_then(|id| settings.access_level(id));
+    let read_only = fluxdb_app::connection_is_read_only(&connection.config);
     let dragged_connection = DraggedConnection {
         connection_id,
         name: connection.config.name.clone(),
@@ -1108,7 +1114,30 @@ fn connection_tree(
                 .text_color(colors.text)
                 .child(connection.config.name.clone()),
         )
-        .when(fluxdb_app::connection_is_read_only(&connection.config), |this| {
+        .when_some(level, move |this, level| {
+            let level_color = connection_color_rgba(&level.color);
+            this.child(
+                div()
+                    .debug_selector(move || format!("connection-level:{}", connection_id.0))
+                    .flex_none()
+                    .h(px(18.))
+                    .px(px(5.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgba_with_alpha(level_color, 0.45))
+                    .bg(rgba_with_alpha(level_color, 0.14))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(ui_text_size(10.))
+                    .text_color(colors.text)
+                    .child(div().size(px(6.)).rounded_full().bg(level_color))
+                    .child(level.name.clone()),
+            )
+        })
+        .when(level.is_none() && read_only, |this| {
             this.child(
                 div()
                     .px(px(5.))
@@ -1141,7 +1170,34 @@ fn connection_color_rgba(hex: &str) -> gpui::Rgba {
         .iter()
         .find(|(candidate, _)| *candidate == hex)
         .map(|(_, value)| rgb(*value))
+        .or_else(|| {
+            let raw = hex.trim().trim_start_matches('#');
+            (raw.len() == 6)
+                .then(|| u32::from_str_radix(raw, 16).ok())
+                .flatten()
+                .map(rgb)
+        })
         .unwrap_or_else(|| rgb(0x202124))
+}
+
+/// 连接绑定的访问级别颜色；未绑定或级别已删除时返回 `None`。
+fn connection_level_color_hex<'a>(
+    settings: &'a Settings,
+    config: &ConnectionConfig,
+) -> Option<&'a str> {
+    let level_id = config.access_level_id()?;
+    settings
+        .access_level(level_id)
+        .map(|level| level.color.as_str())
+}
+
+/// 页签/编辑器头部优先使用访问级别颜色，回退到连接自身颜色。
+fn connection_title_color_hex<'a>(
+    settings: &'a Settings,
+    config: &'a ConnectionConfig,
+) -> &'a str {
+    connection_level_color_hex(settings, config)
+        .unwrap_or_else(|| connection_config_color_hex(&config.options))
 }
 
 fn connection_color_row_bg(hex: &str, colors: UiColors) -> gpui::Rgba {

@@ -712,7 +712,15 @@ fn build_sidebar_row(
         SidebarRowKind::Connection => {
             let connection = connection.expect("connection row always has a connection");
             let connecting = this.connecting_connections.contains(&connection.config.id);
-            connection_tree(connection, connecting, row.indent, row.group_id, colors, cx)
+            connection_tree(
+                connection,
+                &state.settings,
+                connecting,
+                row.indent,
+                row.group_id,
+                colors,
+                cx,
+            )
                 .into_any_element()
         }
         SidebarRowKind::Group => {

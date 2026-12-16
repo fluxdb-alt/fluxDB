@@ -29,7 +29,6 @@ fn drag_selection_and_batch_fill_apply_to_selected_rows(cx: &mut TestAppContext)
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("drag.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

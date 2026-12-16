@@ -62,8 +62,8 @@ fn settings_section_changed(
         || saved.pg_client_dir != draft.pg_client_dir
         || saved.pg_client_download_source != draft.pg_client_download_source
         }
-        SettingsPanelSection::ConnectionSecurity
-        | SettingsPanelSection::DatabaseSupport => false,
+        SettingsPanelSection::ConnectionSecurity => saved.access_levels != draft.access_levels,
+        SettingsPanelSection::DatabaseSupport => false,
         SettingsPanelSection::About => saved.auto_check_updates != draft.auto_check_updates,
     }
 }
@@ -110,8 +110,10 @@ fn settings_apply_section_fields(
         SettingsPanelSection::About => {
             settings.auto_check_updates = draft.auto_check_updates;
         }
-        SettingsPanelSection::ConnectionSecurity
-        | SettingsPanelSection::DatabaseSupport => {}
+        SettingsPanelSection::ConnectionSecurity => {
+            settings.access_levels = draft.access_levels.clone();
+        }
+        SettingsPanelSection::DatabaseSupport => {}
     }
 }
 
@@ -176,6 +178,16 @@ fn reset_settings_section(
             this.settings_editor_draft.auto_check_updates = Settings::default().auto_check_updates;
             this.show_message(
                 tr("app.settings.message.update_reset"),
+                AppMessageKind::Info,
+                cx,
+            );
+            cx.notify();
+        }
+        SettingsPanelSection::ConnectionSecurity => {
+            this.settings_editor_draft.access_levels = Settings::default().access_levels;
+            this.access_level_editor = None;
+            this.show_message(
+                tr("app.settings.message.connection_security_reset"),
                 AppMessageKind::Info,
                 cx,
             );

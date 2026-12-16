@@ -35,10 +35,7 @@ fn config(db: &TempDb) -> ConnectionConfig {
         id: ConnectionId(9_908),
         name: "SQLite large values".into(),
         kind: DatabaseKind::Sqlite,
-        endpoint: Endpoint::SqliteFile {
-            path: db.0.clone(),
-            read_only: false,
-        },
+        endpoint: Endpoint::SqliteFile { path: db.0.clone() },
         options: BTreeMap::new(),
         redis_profile: None,
         mysql_profile: None,

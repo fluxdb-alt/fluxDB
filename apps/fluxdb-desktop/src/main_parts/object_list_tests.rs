@@ -71,7 +71,6 @@ mod object_list_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: Endpoint::SqliteFile {
                 path: path.to_path_buf(),
-                read_only: false,
             },
             options: BTreeMap::new(),
             redis_profile: None,

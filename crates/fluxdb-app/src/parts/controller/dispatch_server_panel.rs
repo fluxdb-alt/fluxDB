@@ -141,7 +141,7 @@ impl AppController {
             return self.fail(Error::new(ErrorKind::Connection, "连接不存在"));
         };
         // 只读连接不得终止他人会话，也不得执行维护 DDL；连接器侧还有一道同类保护。
-        if let Err(error) = ensure_read_only_allows(&config, WriteIntent::Mutation) {
+        if let Err(error) = ensure_read_only_allows(&config, WriteIntent::AdminMutation) {
             return AppEvent::ServerPanelActionFinished {
                 tab_id,
                 action: action.to_string(),

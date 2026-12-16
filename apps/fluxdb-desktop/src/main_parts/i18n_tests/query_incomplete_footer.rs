@@ -28,7 +28,6 @@ fn first_incomplete_query_page_shows_footer_reason(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("incomplete.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

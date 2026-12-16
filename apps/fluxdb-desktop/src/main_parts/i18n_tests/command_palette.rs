@@ -33,7 +33,6 @@ fn unified_command_palette_opens_and_runs_saved_query(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("palette.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

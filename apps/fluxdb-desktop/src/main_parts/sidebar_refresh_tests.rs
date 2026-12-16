@@ -8,7 +8,6 @@ mod sidebar_refresh_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: Endpoint::SqliteFile {
                 path: PathBuf::from(":memory:"),
-                read_only: false,
             },
             options: Default::default(),
             redis_profile: None,

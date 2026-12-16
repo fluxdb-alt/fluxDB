@@ -28,7 +28,6 @@ fn arrow_keys_move_selection_and_escape_clears_filter(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("keyboard.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

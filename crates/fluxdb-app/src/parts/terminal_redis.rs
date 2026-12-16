@@ -51,25 +51,25 @@ pub struct RedisCliAdapter {
     database: u32,
     /// 本会话独立的 rc 文件路径（None = 未写入成功，回退到不让 redis-cli 读任何 rc）。
     rc_path: Option<std::path::PathBuf>,
-    /// 只读连接的本地 RESP 代理；存在时 redis-cli 只连本机代理，写入在代理层拒绝。
+    /// 受访问级别限制连接的本地 RESP 代理；存在时 redis-cli 只连本机代理，写入在代理层按档位拒绝。
     read_only_proxy: Option<ReadOnlyRedisProxy>,
-    /// 只读代理启动失败的原因（非空时终端直接显示错误并退出，避免无护栏放行）。
+    /// 代理启动失败的原因（非空时终端直接显示错误并退出，避免无护栏放行）。
     read_only_proxy_error: Option<String>,
 }
 
 impl RedisCliAdapter {
     pub fn new(config: fluxdb_core::ConnectionConfig, database: u32) -> Self {
-        // 只读判定要在 `redis_resolved()` 之前做：档案归一化只关心拨号参数。
-        let read_only = connection_is_read_only(&config);
+        // 档位判定要在 `redis_resolved()` 之前做：档案归一化只关心拨号参数。
+        let access = config.write_access();
         // 解析结构化档案（TLS/用户名/URI 等）为扁平 endpoint + options，
         // 让 spawn/prompt/meta 读到的都是最终拨号视角，避免 redis-cli 与直连参数不一致。
         let config = config.redis_resolved();
         // 会话结束（tab 关闭 / 组件 drop）时由 Drop 清理本会话独立 rc 文件。
         let rc_path = Self::write_unique_rc_file(&config);
-        let (read_only_proxy, read_only_proxy_error) = if read_only {
-            match ReadOnlyRedisProxy::start(config.clone(), database) {
+        let (read_only_proxy, read_only_proxy_error) = if !access.allows_admin_write() {
+            match ReadOnlyRedisProxy::start(config.clone(), database, access) {
                 Ok(proxy) => (Some(proxy), None),
-                Err(err) => (None, Some(format!("只读代理启动失败：{err}"))),
+                Err(err) => (None, Some(format!("访问级别代理启动失败：{err}"))),
             }
         } else {
             (None, None)
@@ -368,6 +368,7 @@ impl ReadOnlyRedisProxy {
     fn start(
         config: fluxdb_core::ConnectionConfig,
         database: u32,
+        access: fluxdb_core::AccessWriteAccess,
     ) -> std::io::Result<Self> {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
@@ -395,7 +396,7 @@ impl ReadOnlyRedisProxy {
                     let token = thread_token.clone();
                     // 一个 CLI 会话对应一个客户端连接，交给独立线程处理。
                     std::thread::spawn(move || {
-                        serve_read_only_client(stream, connector, database, token)
+                        serve_read_only_client(stream, connector, database, token, access)
                     });
                 }
             })?;
@@ -426,6 +427,7 @@ fn serve_read_only_client(
     connector: fluxdb_connectors::RedisConnector,
     mut database: u32,
     token: String,
+    access: fluxdb_core::AccessWriteAccess,
 ) {
     let Ok(read_stream) = stream.try_clone() else {
         return;
@@ -474,7 +476,10 @@ fn serve_read_only_client(
                 if matches!(subcommand.as_str(), "setinfo" | "setname") {
                     CommandReply::Status("OK".to_string())
                 } else {
-                    CommandReply::Error("READONLY 连接已设为只读，未执行".to_string())
+                    CommandReply::Error(format!(
+                        "READONLY {}",
+                        crate::access_denied_message(access)
+                    ))
                 }
             }
             "select" => match argv.get(1).and_then(|value| value.parse::<u32>().ok()) {
@@ -484,8 +489,11 @@ fn serve_read_only_client(
                 }
                 None => CommandReply::Error("ERR invalid DB index".to_string()),
             },
-            _ if !redis_argv_allowed(&argv) => {
-                CommandReply::Error("READONLY 连接已设为只读，未执行".to_string())
+            _ if !crate::redis_argv_allowed_for_access(access, &argv) => {
+                CommandReply::Error(format!(
+                    "READONLY {}",
+                    crate::access_denied_message(access)
+                ))
             }
             _ => match connector.execute_argv(database, &argv) {
                 Ok(reply) => reply,
@@ -673,6 +681,28 @@ mod read_only_proxy_tests {
             "v".to_string()
         ]));
         assert!(!redis_argv_allowed(&["del".to_string(), "k".to_string()]));
+    }
+
+    #[test]
+    fn access_level_classification_applies_to_cli_proxy() {
+        let set = vec!["set".to_string(), "k".to_string(), "v".to_string()];
+        let flush = vec!["flushdb".to_string()];
+        assert!(!redis_argv_allowed_for_access(
+            fluxdb_core::AccessWriteAccess::ReadOnly,
+            &set
+        ));
+        assert!(redis_argv_allowed_for_access(
+            fluxdb_core::AccessWriteAccess::ReadWrite,
+            &set
+        ));
+        assert!(!redis_argv_allowed_for_access(
+            fluxdb_core::AccessWriteAccess::ReadWrite,
+            &flush
+        ));
+        assert!(redis_argv_allowed_for_access(
+            fluxdb_core::AccessWriteAccess::Full,
+            &flush
+        ));
     }
 
     #[test]

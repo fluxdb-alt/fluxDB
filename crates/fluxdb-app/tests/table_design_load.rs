@@ -44,10 +44,7 @@ fn sqlite_design_table_loads_metadata_before_installing_tab() {
         id: ConnectionId(9_904),
         name: "SQLite design".into(),
         kind: DatabaseKind::Sqlite,
-        endpoint: Endpoint::SqliteFile {
-            path: database,
-            read_only: false,
-        },
+        endpoint: Endpoint::SqliteFile { path: database },
         options: BTreeMap::new(),
         redis_profile: None,
         mysql_profile: None,

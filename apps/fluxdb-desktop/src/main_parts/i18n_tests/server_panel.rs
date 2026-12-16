@@ -31,7 +31,10 @@ fn server_panel_renders_sessions_locks_and_confirm_flow(cx: &mut TestAppContext)
             database: Some("demo".into()),
         },
         options: read_only
-            .then(|| ("read_only".to_string(), "true".to_string()))
+            .then(|| (
+                fluxdb_core::ACCESS_LEVEL_READ_ONLY_OPTION.to_string(),
+                "true".to_string(),
+            ))
             .into_iter()
             .collect(),
         redis_profile: None,

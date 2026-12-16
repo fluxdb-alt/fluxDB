@@ -43,7 +43,6 @@ mod sql_file_open_e2e_tests {
                 kind: DatabaseKind::Sqlite,
                 endpoint: Endpoint::SqliteFile {
                     path: temp.path().join("drop.sqlite"),
-                    read_only: false,
                 },
                 options: Default::default(),
                 redis_profile: None,

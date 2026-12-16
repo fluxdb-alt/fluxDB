@@ -173,13 +173,16 @@ fn sqlite_file_row_light(
 
 
 fn color_swatch_light(
-    hex: &'static str,
+    hex: &str,
     color: gpui::Rgba,
     selected: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let hex = hex.to_string();
+    let selector_hex = hex.clone();
     div()
+        .debug_selector(move || format!("connection-color-swatch:{selector_hex}"))
         .size(px(26.))
         .rounded_full()
         .border_2()
@@ -207,7 +210,7 @@ fn color_swatch_light(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
-                this.set_new_connection_color(hex, cx);
+                this.set_new_connection_color(&hex, cx);
                 cx.stop_propagation();
             }),
         )

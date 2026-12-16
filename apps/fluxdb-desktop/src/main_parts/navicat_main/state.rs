@@ -1222,6 +1222,10 @@ struct NavicatMain {
     query_result_display_pages: BTreeMap<QueryResultDisplayKey, SortedQueryResultPage>,
     settings_panel_section: SettingsPanelSection,
     settings_editor_draft: Settings,
+    access_level_name_input: Entity<InputState>,
+    access_level_color_input: Entity<InputState>,
+    _access_level_color_subscription: Subscription,
+    access_level_editor: Option<AccessLevelEditor>,
     /// 设置面板「危险 SQL 操作清单」折叠区是否展开（UI 瞬时状态，不进渲染快照）。
     settings_dangerous_actions_collapsed: bool,
     /// 设置「数据」页备份/客户端分组的折叠状态（UI 瞬时状态，不进渲染快照）。

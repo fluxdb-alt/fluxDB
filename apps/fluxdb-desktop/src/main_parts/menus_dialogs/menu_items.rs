@@ -147,6 +147,7 @@ fn menu_icon(icon: &'static str, destructive: bool, colors: UiColors) -> gpui::A
         "collection" => Some(AppIcon::List),
         "schema" => Some(AppIcon::Schema),
         "up-down" => Some(AppIcon::ArrowUpDown),
+        "key" => Some(AppIcon::Key),
         _ => None,
     };
 

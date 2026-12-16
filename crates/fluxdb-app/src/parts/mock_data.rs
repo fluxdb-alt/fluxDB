@@ -6,7 +6,6 @@ fn mock_connections() -> Vec<ConnectionConfig> {
             kind: DatabaseKind::Sqlite,
             endpoint: Endpoint::SqliteFile {
                 path: "demo.db".into(),
-                read_only: false,
             },
             options: demo_connection_options(),
             redis_profile: None,
@@ -64,7 +63,7 @@ fn create_database_for_connection(
     config: &ConnectionConfig,
     request: &CreateDatabaseRequest,
 ) -> fluxdb_core::Result<()> {
-    ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)?;
+    ensure_read_only_allows(config, fluxdb_core::WriteIntent::AdminMutation)?;
     connector_for(config)?.create_database(request)
 }
 
@@ -74,7 +73,7 @@ fn create_schema_for_connection(
     database: &str,
     schema: &str,
 ) -> fluxdb_core::Result<()> {
-    ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)?;
+    ensure_read_only_allows(config, fluxdb_core::WriteIntent::AdminMutation)?;
     connector_for(config)?.create_schema(connection_id, database, schema)
 }
 
@@ -95,7 +94,7 @@ fn delete_database_for_connection(
     connection_id: ConnectionId,
     database: &str,
 ) -> fluxdb_core::Result<()> {
-    ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)?;
+    ensure_read_only_allows(config, fluxdb_core::WriteIntent::AdminMutation)?;
     connector_for(config)?.delete_database(connection_id, database)
 }
 

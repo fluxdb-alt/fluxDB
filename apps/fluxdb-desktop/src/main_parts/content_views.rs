@@ -252,6 +252,11 @@ fn content(
                     expanded_audit: this.ai_audit_expanded.clone(),
                     agent_editor: this.ai_agent_editor.clone(),
                 },
+                SettingsAccessLevelPanelState {
+                    editor: this.access_level_editor.clone(),
+                    name_input: this.access_level_name_input.clone(),
+                    color_input: this.access_level_color_input.clone(),
+                },
                 this.theme_mode,
                 this.settings_panel_section,
                 colors,
@@ -1345,7 +1350,9 @@ fn query_editor_content(
         .connections
         .iter()
         .find(|connection| connection.config.id == editor.connection_id)
-        .map(|connection| connection_config_color_hex(&connection.config.options))
+        .map(|connection| {
+            connection_title_color_hex(&this.controller.state().settings, &connection.config)
+        })
         .map(connection_color_rgba)
         .unwrap_or_else(|| connection_color_rgba(DEFAULT_CONNECTION_COLOR));
     let output_placement = this.results_placement;
@@ -1660,7 +1667,9 @@ fn redis_workbench_content(
         .connections
         .iter()
         .find(|connection| connection.config.id == workbench.connection_id)
-        .map(|connection| connection_config_color_hex(&connection.config.options))
+        .map(|connection| {
+            connection_title_color_hex(&this.controller.state().settings, &connection.config)
+        })
         .map(connection_color_rgba)
         .unwrap_or_else(|| connection_color_rgba(DEFAULT_CONNECTION_COLOR));
 
