@@ -304,7 +304,14 @@ fn settings_panel_header(
         )
         .when(
             active_section == SettingsPanelSection::DatabaseSupport,
-            |this| this.child(settings_section_header_actions_disabled(colors)),
+            |this| {
+                this.child(settings_section_header_actions(
+                    SettingsPanelSection::DatabaseSupport,
+                    &state.settings,
+                    &editor_draft,
+                    cx,
+                ))
+            },
         )
 }
 
@@ -367,7 +374,7 @@ fn settings_panel_body(
             cx,
         ),
         SettingsPanelSection::DatabaseSupport => {
-            div().child(settings_database_support_panel(colors))
+            div().child(settings_database_support_panel(&editor_draft, colors, cx))
         }
         SettingsPanelSection::AiModels => {
             settings_ai_models_panel(state, ai_settings_panel, colors, cx)

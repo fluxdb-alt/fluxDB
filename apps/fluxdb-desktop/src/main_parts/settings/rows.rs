@@ -21,8 +21,16 @@ fn settings_row_container_dynamic(
         .hover(move |style| style.bg(colors.hover))
 }
 
-fn settings_database_support_row(entry: DatabaseSupportEntry, colors: UiColors) -> Stateful<Div> {
-    settings_row_container(database_kind_name(entry.kind), colors)
+fn settings_database_support_row(
+    entry: DatabaseSupportEntry,
+    enabled: bool,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Stateful<Div> {
+    let kind = entry.kind;
+    let suffix = database_kind_element_suffix(kind);
+    let this = cx.entity().downgrade();
+    settings_row_container(database_kind_name(kind), colors)
         .min_h(px(58.))
         .py_2()
         .child(
@@ -76,11 +84,41 @@ fn settings_database_support_row(entry: DatabaseSupportEntry, colors: UiColors) 
                         ),
                 ),
         )
-        .child(settings_database_support_status(colors))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_3()
+                .child(settings_database_support_status(enabled, colors))
+                .child(
+                    div()
+                        .debug_selector(move || {
+                            format!("settings-database-support-switch:{suffix}")
+                        })
+                        .child(
+                            Switch::new(SharedString::from(format!(
+                                "settings-database-support-switch:{suffix}"
+                            )))
+                            .checked(enabled)
+                            .on_click(move |checked, _, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.settings_editor_draft
+                                        .set_database_kind_enabled(kind, *checked);
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                ),
+        )
 }
 
-fn settings_database_support_status(colors: UiColors) -> impl IntoElement {
-    let label = tr("app.settings.status.supported");
+fn settings_database_support_status(enabled: bool, colors: UiColors) -> impl IntoElement {
+    let label = if enabled {
+        tr("app.settings.status.enabled")
+    } else {
+        tr("app.settings.status.disabled")
+    };
     settings_status_chip(label.clone(), label, colors)
 }
 

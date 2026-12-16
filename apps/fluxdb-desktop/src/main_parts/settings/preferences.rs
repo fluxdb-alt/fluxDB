@@ -63,7 +63,9 @@ fn settings_section_changed(
         || saved.pg_client_download_source != draft.pg_client_download_source
         }
         SettingsPanelSection::ConnectionSecurity => saved.access_levels != draft.access_levels,
-        SettingsPanelSection::DatabaseSupport => false,
+        SettingsPanelSection::DatabaseSupport => {
+            saved.disabled_database_kinds != draft.disabled_database_kinds
+        }
         SettingsPanelSection::About => saved.auto_check_updates != draft.auto_check_updates,
     }
 }
@@ -113,7 +115,9 @@ fn settings_apply_section_fields(
         SettingsPanelSection::ConnectionSecurity => {
             settings.access_levels = draft.access_levels.clone();
         }
-        SettingsPanelSection::DatabaseSupport => {}
+        SettingsPanelSection::DatabaseSupport => {
+            settings.disabled_database_kinds = draft.disabled_database_kinds.clone();
+        }
     }
 }
 
@@ -188,6 +192,16 @@ fn reset_settings_section(
             this.access_level_editor = None;
             this.show_message(
                 tr("app.settings.message.connection_security_reset"),
+                AppMessageKind::Info,
+                cx,
+            );
+            cx.notify();
+        }
+        SettingsPanelSection::DatabaseSupport => {
+            this.settings_editor_draft.disabled_database_kinds =
+                Settings::default().disabled_database_kinds;
+            this.show_message(
+                tr("app.settings.message.database_support_reset"),
                 AppMessageKind::Info,
                 cx,
             );

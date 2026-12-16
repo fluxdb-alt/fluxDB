@@ -3933,7 +3933,7 @@
       "ai_tools_mcp": "Built-in capabilities and MCP configuration",
       "ai_agents": "Configure each agent's prompt, model, and plugin capabilities",
       "ai_sessions": "Open normally to resume the last session; create a new draft explicitly",
-      "database_support": "Current built-in connectors and database capability status",
+      "database_support": "Current built-in connectors and database capability status; disabled databases are hidden from new connections",
       "about": "Application information and configuration notes"
     },
     "status": {
@@ -3941,10 +3941,12 @@
       "enabled": "Enabled",
       "developing": "In development",
       "supported": "Supported",
+      "disabled": "Disabled",
       "unsupported": "Not supported"
     },
     "message": {
       "saved": "Settings saved",
+      "database_support_reset": "Database support defaults restored. Save to apply.",
       "editor_reset": "Editor defaults restored. Save to apply.",
       "editor_saved": "Editor settings saved",
       "invalid_line_height": "Line height must be a number from 13 to 28",
@@ -4187,14 +4189,6 @@
       }
     },
     "connection_security": {
-      "group": {
-        "connection": "Connection",
-        "security": "Security"
-      },
-      "timeout": "Connection timeout",
-      "timeout_detail": "Default timeout for connection tests and database access",
-      "sensitive_storage": "Sensitive-data storage",
-      "sensitive_storage_detail": "Connection passwords are stored as AES ciphertext in SQLite, never as plaintext",
       "access_levels": "Connection access levels",
       "access_levels_detail": "Read-only rejects all writes; read-write allows regular data changes; full access allows schema and admin operations",
       "add_level": "Add access level",

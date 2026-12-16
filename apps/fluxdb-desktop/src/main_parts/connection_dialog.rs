@@ -510,7 +510,7 @@ fn new_connection_modal(
                         .flex_1()
                         .min_h(px(0.))
                         .flex()
-                        .child(kind_rail(kind, editing, inputs, colors, cx))
+                        .child(kind_rail(kind, editing, inputs, settings, colors, cx))
                         .child(
                             div()
                                 .flex_1()
@@ -581,6 +581,7 @@ fn kind_rail(
     selected: DatabaseKind,
     locked: bool,
     inputs: &NewConnectionInputs,
+    settings: &Settings,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -607,6 +608,11 @@ fn kind_rail(
         ),
     ];
 
+    let enabled_count = groups
+        .iter()
+        .flat_map(|(_, kinds)| kinds.iter())
+        .filter(|kind| locked || settings.database_kind_enabled(**kind))
+        .count();
     let mut list = div()
         .id("new-connection-kind-list")
         .flex_1()
@@ -623,7 +629,9 @@ fn kind_rail(
         let visible: Vec<DatabaseKind> = kinds
             .into_iter()
             .filter(|kind| {
-                query.is_empty() || database_kind_label(*kind).to_lowercase().contains(&query)
+                (locked || settings.database_kind_enabled(*kind))
+                    && (query.is_empty()
+                        || database_kind_label(*kind).to_lowercase().contains(&query))
             })
             .collect();
         if visible.is_empty() {
@@ -689,9 +697,33 @@ fn kind_rail(
                     div()
                         .text_size(ui_text_size(11.5))
                         .text_color(colors.muted)
-                        .child(tr("app.connection.rail.drivers").replace("%{count}", "11")),
+                        .child(
+                            tr("app.connection.rail.drivers")
+                                .replace("%{count}", &enabled_count.to_string()),
+                        ),
                 ),
         )
+}
+
+/// 新建连接默认选中第一个未禁用的数据库类型；全部禁用时回退 MySQL，避免弹框无类型可用。
+fn default_new_connection_kind(settings: &Settings) -> DatabaseKind {
+    [
+        DatabaseKind::MySql,
+        DatabaseKind::TiDb,
+        DatabaseKind::MariaDb,
+        DatabaseKind::Postgres,
+        DatabaseKind::Kingbase,
+        DatabaseKind::SqlServer,
+        DatabaseKind::Oracle,
+        DatabaseKind::Dameng,
+        DatabaseKind::ClickHouse,
+        DatabaseKind::Sqlite,
+        DatabaseKind::MongoDb,
+        DatabaseKind::Redis,
+    ]
+    .into_iter()
+    .find(|kind| settings.database_kind_enabled(*kind))
+    .unwrap_or(DatabaseKind::MySql)
 }
 
 fn kind_rail_group(title: SharedString, colors: UiColors) -> Div {

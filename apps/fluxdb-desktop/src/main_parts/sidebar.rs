@@ -840,6 +840,7 @@ fn sidebar(
                         .cursor_pointer()
                         .hover(move |style| style.bg(colors.hover))
                         .id("sidebar-add-connection")
+                        .debug_selector(|| "sidebar-add-connection".into())
                         .tooltip(move |window, cx| {
                             Tooltip::new(tr("app.sidebar.new_mysql_connection")).build(window, cx)
                         })

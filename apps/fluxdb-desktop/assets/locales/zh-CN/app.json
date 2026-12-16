@@ -3933,7 +3933,7 @@
       "ai_tools_mcp": "内置能力与 MCP 配置",
       "ai_agents": "每个 Agent 直接配置提示词、模型与插件能力",
       "ai_sessions": "普通打开恢复上次查看的会话，新建才开始新的草稿",
-      "database_support": "当前内置连接器和数据库能力状态",
+      "database_support": "当前内置连接器和数据库能力状态；关闭的数据库不会出现在新建连接列表中",
       "about": "应用信息和配置说明"
     },
     "status": {
@@ -3941,10 +3941,12 @@
       "enabled": "已启用",
       "developing": "开发中",
       "supported": "已支持",
+      "disabled": "已关闭",
       "unsupported": "不支持"
     },
     "message": {
       "saved": "设置已保存",
+      "database_support_reset": "已恢复数据库支持默认设置，点击保存后生效",
       "editor_reset": "已恢复默认设置，点击保存后生效",
       "editor_saved": "已保存编辑器设置",
       "invalid_line_height": "行高请输入 13-28 的数字",
@@ -4187,14 +4189,6 @@
       }
     },
     "connection_security": {
-      "group": {
-        "connection": "连接",
-        "security": "安全"
-      },
-      "timeout": "连接超时",
-      "timeout_detail": "后续用于配置连接测试和数据库访问的默认超时时间",
-      "sensitive_storage": "敏感信息保存",
-      "sensitive_storage_detail": "连接密码以 AES 密文存入 SQLite，不保存明文",
       "access_levels": "连接访问级别",
       "access_levels_detail": "只读拒绝所有写入；读写允许常规数据修改；完全访问允许结构与管理操作",
       "add_level": "新增访问级别",

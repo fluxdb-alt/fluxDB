@@ -43,6 +43,8 @@ mod i18n_e2e_tests {
     include!("i18n_tests/connection_edit_roundtrip.rs");
     // 设置页访问级别 CRUD 与连接运行时只读刷新。
     include!("i18n_tests/settings_access_levels.rs");
+    // 设置页数据库支持开关隐藏新建连接中的数据库类型。
+    include!("i18n_tests/settings_database_support.rs");
     include!("i18n_tests/sqlserver_connection.rs");
     // 生产视图里的 MongoDB SSH 隧道端到端（Podman 容器 + 环境变量门控）。
     include!("i18n_tests/ssh_tunnel_connection.rs");

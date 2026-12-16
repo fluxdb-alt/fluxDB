@@ -301,7 +301,7 @@ impl NavicatMain {
     }
 
     fn show_new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = DatabaseKind::MySql;
+        let kind = default_new_connection_kind(&self.controller.state().settings);
         let from_group_menu = self.group_context_menu.is_some();
         self.connection_context_menu = None;
         self.tab_context_menu = None;

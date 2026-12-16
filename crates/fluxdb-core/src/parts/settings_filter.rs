@@ -300,6 +300,9 @@ pub struct Settings {
     /// 连接访问级别定义（名称、颜色与写权限）。
     #[serde(default = "default_access_levels")]
     pub access_levels: Vec<AccessLevel>,
+    /// 在新建连接列表中隐藏的数据库类型；只影响选择入口，不限制已有连接。
+    #[serde(default)]
+    pub disabled_database_kinds: Vec<DatabaseKind>,
 }
 
 /// 表级快捷组。
@@ -391,11 +394,26 @@ impl Default for Settings {
             pg_client_download_source: String::new(),
             mcp_http_port: default_mcp_http_port(),
             access_levels: default_access_levels(),
+            disabled_database_kinds: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    /// 数据库类型是否在新建连接列表中可选。
+    pub fn database_kind_enabled(&self, kind: DatabaseKind) -> bool {
+        !self.disabled_database_kinds.contains(&kind)
+    }
+
+    /// 设置数据库类型的新建连接入口开关；只改配置，不影响已保存连接。
+    pub fn set_database_kind_enabled(&mut self, kind: DatabaseKind, enabled: bool) {
+        if enabled {
+            self.disabled_database_kinds.retain(|disabled| *disabled != kind);
+        } else if !self.disabled_database_kinds.contains(&kind) {
+            self.disabled_database_kinds.push(kind);
+        }
+    }
+
     /// 界面字号（px）。新配置直接使用；旧配置没有该字段（0）时按 `ui_density`
     /// 回退，保持升级前外观。返回值收敛到 12..=18，脏配置不会撑破布局。
     pub fn effective_ui_font_size(&self) -> u32 {

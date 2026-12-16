@@ -827,31 +827,7 @@ fn settings_connection_security_panel(
         group = group.child(div().px_3().pt_3().pb_3().child(card));
     }
 
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(group)
-        .child(
-            settings_panel_group(tr("app.settings.connection_security.group.connection"), colors)
-                .child(settings_preference_row(
-                    tr("app.settings.connection_security.timeout"),
-                    tr("app.settings.connection_security.timeout_detail"),
-                    AppIcon::Plug,
-                    tr("app.settings.status.pending"),
-                    colors,
-                )),
-        )
-        .child(
-            settings_panel_group(tr("app.settings.connection_security.group.security"), colors)
-                .child(settings_preference_row(
-                    tr("app.settings.connection_security.sensitive_storage"),
-                    tr("app.settings.connection_security.sensitive_storage_detail"),
-                    AppIcon::Check,
-                    tr("app.settings.status.enabled"),
-                    colors,
-                )),
-        )
+    div().child(group)
 }
 
 fn settings_access_level_field(
@@ -1018,12 +994,19 @@ fn confirm_access_level_editor(this: &mut NavicatMain, cx: &mut Context<NavicatM
     cx.notify();
 }
 
-fn settings_database_support_panel(colors: UiColors) -> GroupBox {
-    settings_panel_group(tr("app.settings.database_support.title"), colors).children(
-        database_support_entries()
-            .into_iter()
-            .map(|entry| settings_database_support_row(entry, colors)),
-    )
+fn settings_database_support_panel(
+    settings: &Settings,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> GroupBox {
+    let rows: Vec<_> = database_support_entries()
+        .into_iter()
+        .map(|entry| {
+            let enabled = settings.database_kind_enabled(entry.kind);
+            settings_database_support_row(entry, enabled, colors, cx)
+        })
+        .collect();
+    settings_panel_group(tr("app.settings.database_support.title"), colors).children(rows)
 }
 
 fn settings_about_panel(
