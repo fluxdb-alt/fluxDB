@@ -177,7 +177,6 @@ fn sync_wizard_previews_and_executes_data_sync(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join(file),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,
@@ -983,7 +982,6 @@ fn sync_wizard_previews_big_table_by_page(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join(file),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,
@@ -1171,7 +1169,6 @@ fn sync_wizard_switches_to_structure_mode(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join(file),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,

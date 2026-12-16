@@ -1113,6 +1113,7 @@ impl Render for NavicatMain {
                     self.new_connection_tab,
                     &self.new_connection_form,
                     &self.new_connection_inputs,
+                    &state.settings,
                     self.editing_connection_id.is_some(),
                     self._test_connection_task.is_some(),
                     self.saving_connection,

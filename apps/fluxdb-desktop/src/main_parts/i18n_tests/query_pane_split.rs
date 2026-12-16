@@ -26,7 +26,6 @@ fn query_pane_split_and_close_confirmation(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("split.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

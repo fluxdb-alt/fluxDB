@@ -22,7 +22,6 @@ fn table_context_menu_fits_at_bottom_of_viewport(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("menu.sqlite"),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,
@@ -115,7 +114,6 @@ fn table_import_dialog_renders_with_disabled_create_option(cx: &mut TestAppConte
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("import.sqlite"),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,
@@ -204,7 +202,6 @@ fn table_import_failure_log_shows_reason_once(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("failure.sqlite"),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,

@@ -15,8 +15,11 @@ pub enum WriteIntent<'a> {
     RedisCommand(&'a str),
     /// MongoDB `runCommand` 形式的命令 JSON。
     MongoCommand(&'a str),
-    /// 无语句文本的结构性写入：表数据编辑、导入、建删对象等。
+    /// 常规数据写入：表数据编辑、导入、批量数据同步、Mongo 文档增删改等。
     Mutation,
+    /// 结构/管理类写入：DDL、结构同步、恢复、建删库/集合/索引、终止会话等。
+    /// 读写档位拒绝，只有完全访问档位允许。
+    AdminMutation,
 }
 
 /// 只读连接的写入判定策略。

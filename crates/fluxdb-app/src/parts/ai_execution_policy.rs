@@ -139,7 +139,7 @@ impl ExecutionSecurity {
                 .load_connections()?
                 .into_iter()
                 .find(|config| config.id == id);
-            if current.as_ref() != Some(expected) {
+            if !current.as_ref().is_some_and(|current| expected.persisted_eq(current)) {
                 return Err(Error::new(
                     ErrorKind::Permission,
                     "连接配置已变化或连接已删除，未执行",

@@ -146,14 +146,7 @@ fn sqlite_bounded_update(
     request: &fluxdb_core::ParameterizedQueryRequest,
     should_cancel: &dyn Fn() -> bool,
 ) -> fluxdb_core::Result<QueryExecutionResult> {
-    if matches!(
-        &config.endpoint,
-        Endpoint::SqliteFile {
-            read_only: true,
-            ..
-        }
-    ) || config.options.get("read_only").is_some_and(|v| v == "true")
-    {
+    if config.is_read_only() {
         return Err(Error::new(ErrorKind::Permission, "只读连接禁止修改"));
     }
     let runtime = tokio::runtime::Builder::new_current_thread()

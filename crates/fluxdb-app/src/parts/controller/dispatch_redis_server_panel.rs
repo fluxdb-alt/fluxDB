@@ -87,7 +87,7 @@ impl AppController {
         let Some(config) = self.connection_config(connection_id).cloned() else {
             return self.fail(Error::new(ErrorKind::Connection, "连接不存在"));
         };
-        if let Err(error) = ensure_read_only_allows(&config, WriteIntent::Mutation) {
+        if let Err(error) = ensure_read_only_allows(&config, WriteIntent::AdminMutation) {
             return AppEvent::RedisServerPanelActionFinished {
                 tab_id,
                 action: action.to_string(),

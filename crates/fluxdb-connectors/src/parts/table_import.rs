@@ -1730,7 +1730,6 @@ mod table_import_tests {
                 kind: crate::DatabaseKind::Sqlite,
                 endpoint: crate::Endpoint::SqliteFile {
                     path: path.clone(),
-                    read_only: true,
                 },
                 options: std::collections::BTreeMap::new(),
                 redis_profile: None,

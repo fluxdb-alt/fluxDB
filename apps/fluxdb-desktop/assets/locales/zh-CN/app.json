@@ -129,7 +129,8 @@
     "undo": "撤销",
     "confirm": "确认",
     "create": "新建",
-    "message_separator": "："
+    "message_separator": "：",
+    "edit": "编辑"
   },
   "placeholder": {
     "auto_generate": "留空自动生成",
@@ -190,7 +191,9 @@
     "choice_value": "值",
     "sort_fields": "<Field> ASC, <Field> DESC",
     "line_height_example": "14",
-    "maxlen": "MAXLEN"
+    "maxlen": "MAXLEN",
+    "access_level_name": "级别名称",
+    "access_level_color": "#RRGGBB"
   },
   "context": {
     "backup": "备份",
@@ -2230,9 +2233,6 @@
       "placeholder": "粘贴连接串快速填充：mysql://root:******@127.0.0.1:3306/app",
       "parse_action": "解析填入"
     },
-    "read_only": {
-      "hint": "开启后，通过此连接写入数据、修改结构、导入或编辑表数据都会被拒绝；查询、导出和复制不受影响。"
-    },
     "tab": {
       "connection": "连接信息",
       "network": "网络与安全",
@@ -2263,7 +2263,7 @@
       "auth_mechanism": "认证机制",
       "params": "参数",
       "file_path": "文件路径",
-      "read_only": "只读连接"
+      "access_level": "访问级别"
     },
     "method": {
       "form": "表单",
@@ -2284,7 +2284,8 @@
       "create_first": "请先创建连接",
       "mongo_uri_required": "请填写 MongoDB 连接串",
       "mongo_uri_parse": "解析 MongoDB 连接串失败",
-      "uri_parse": "连接串格式不正确，例如 mysql://user:pass@127.0.0.1:3306/app"
+      "uri_parse": "连接串格式不正确，例如 mysql://user:pass@127.0.0.1:3306/app",
+      "access_level_required": "请选择有效的访问级别"
     },
     "tls": {
       "title": "传输层安全 (TLS)",
@@ -2493,6 +2494,12 @@
       "auth_x509": "MONGODB-X509",
       "uri": "连接串 / URI",
       "import_action": "导入"
+    },
+    "access_level": {
+      "none": "不设置",
+      "read_only": "只读",
+      "read_write": "可写",
+      "full": "完全访问"
     }
   },
   "home": {
@@ -3926,7 +3933,7 @@
       "ai_tools_mcp": "内置能力与 MCP 配置",
       "ai_agents": "每个 Agent 直接配置提示词、模型与插件能力",
       "ai_sessions": "普通打开恢复上次查看的会话，新建才开始新的草稿",
-      "database_support": "当前内置连接器和数据库能力状态",
+      "database_support": "当前内置连接器和数据库能力状态；关闭的数据库不会出现在新建连接列表中",
       "about": "应用信息和配置说明"
     },
     "status": {
@@ -3934,10 +3941,12 @@
       "enabled": "已启用",
       "developing": "开发中",
       "supported": "已支持",
+      "disabled": "已关闭",
       "unsupported": "不支持"
     },
     "message": {
       "saved": "设置已保存",
+      "database_support_reset": "已恢复数据库支持默认设置，点击保存后生效",
       "editor_reset": "已恢复默认设置，点击保存后生效",
       "editor_saved": "已保存编辑器设置",
       "invalid_line_height": "行高请输入 13-28 的数字",
@@ -3949,7 +3958,8 @@
       "data_reset": "已恢复默认数据设置，点击保存后生效",
       "appearance_reset": "已恢复默认外观，点击保存后生效",
       "personalization_reset": "已恢复默认个性化设置，点击保存后生效",
-      "word_wrap_updated": "已更新自动换行"
+      "word_wrap_updated": "已更新自动换行",
+      "connection_security_reset": "已恢复默认访问级别，保存后生效"
     },
     "personalization": {
       "group": {
@@ -4179,14 +4189,21 @@
       }
     },
     "connection_security": {
-      "group": {
-        "connection": "连接",
-        "security": "安全"
-      },
-      "timeout": "连接超时",
-      "timeout_detail": "后续用于配置连接测试和数据库访问的默认超时时间",
-      "sensitive_storage": "敏感信息保存",
-      "sensitive_storage_detail": "连接密码以 AES 密文存入 SQLite，不保存明文"
+      "access_levels": "连接访问级别",
+      "access_levels_detail": "只读拒绝所有写入；读写允许常规数据修改；完全访问允许结构与管理操作",
+      "add_level": "新增访问级别",
+      "editor_new": "新建访问级别",
+      "editor_edit": "编辑访问级别",
+      "level_name": "名称",
+      "level_color": "颜色与预设",
+      "level_write_access": "写权限",
+      "write_blocked": "拒绝写操作",
+      "write_allowed": "允许常规数据写入",
+      "write_full": "允许全部写入",
+      "level_name_required": "请填写级别名称",
+      "level_color_invalid": "颜色需为 #RRGGBB 格式",
+      "level_in_use": "该级别仍被连接使用，无法删除",
+      "level_last": "至少保留一个访问级别"
     },
     "database_support": {
       "title": "内置连接能力",
@@ -5268,6 +5285,7 @@
     "connection_not_authorized_turn": "连接不在本轮授权集合内，未执行",
     "connection_changed_not_executed": "连接配置已变化或连接已删除，未执行",
     "connection_read_only_not_executed": "连接已设为只读，未执行",
+    "connection_access_level_denied": "当前访问级别不允许该写操作，未执行",
     "unknown_write_unverifiable": "无法核实未知写入状态",
     "unknown_write_blocked": "该连接有尚未核实的未知写入，禁止继续修改",
     "approval_policy_changed": "审批期间策略变化或调用已取消，未执行",

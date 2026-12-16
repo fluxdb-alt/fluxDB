@@ -74,9 +74,11 @@ impl NavicatMain {
             if let Some(existing) = existing {
                 let new_options = config.options;
                 config.options = existing.options;
-                // 只读关闭时草稿不会生成 `read_only`，直接合并会让旧值残留，
-                // 表现为只读一旦开启就再也关不掉；先删除旧键再合并。
-                config.options.remove("read_only");
+                if self.new_connection_form.access_level_id.trim().is_empty() {
+                    config
+                        .options
+                        .remove(fluxdb_core::ACCESS_LEVEL_OPTION);
+                }
                 // ClickHouse 的扁平 TLS/SSH 键同样由表单完整重建：关闭开关后草稿不再
                 // 生成这些键，不先清旧值会残留并继续拨号到旧隧道/旧证书。
                 if config.kind == DatabaseKind::ClickHouse {
@@ -277,6 +279,14 @@ impl NavicatMain {
         self.new_connection_tab = NewConnectionTab::Connection;
         self.new_connection_password_visible = false;
         self.new_connection_form = NewConnectionForm::from_config(&config);
+        if !config.options.contains_key(CONNECTION_COLOR_OPTION)
+            && let Some(color) = config
+                .access_level_id()
+                .and_then(|id| self.controller.state().settings.access_level(id))
+                .map(|level| level.color.clone())
+        {
+            self.new_connection_form.color = color;
+        }
         self.new_connection_inputs
             .sync_from_form(&self.new_connection_form, window, cx);
         self.sync_new_connection_selects(window, cx);
@@ -291,7 +301,7 @@ impl NavicatMain {
     }
 
     fn show_new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = DatabaseKind::MySql;
+        let kind = default_new_connection_kind(&self.controller.state().settings);
         let from_group_menu = self.group_context_menu.is_some();
         self.connection_context_menu = None;
         self.tab_context_menu = None;
@@ -304,7 +314,8 @@ impl NavicatMain {
         self.editing_connection_id = None;
         self.new_connection_tab = NewConnectionTab::Connection;
         self.new_connection_password_visible = false;
-        self.new_connection_form = NewConnectionForm::for_kind(kind, self.next_connection_index());
+        let form = NewConnectionForm::for_kind(kind, self.next_connection_index());
+        self.new_connection_form = form;
         self.new_connection_inputs
             .sync_from_form(&self.new_connection_form, window, cx);
         self.sync_new_connection_selects(window, cx);
@@ -326,7 +337,21 @@ impl NavicatMain {
     ) {
         self.new_connection_kind = Some(kind);
         self.new_connection_password_visible = false;
+        let level_id = self.new_connection_form.access_level_id.clone();
+        let color = self.new_connection_form.color.clone();
         self.new_connection_form = NewConnectionForm::for_kind(kind, self.next_connection_index());
+        self.new_connection_form.access_level_id = level_id.clone();
+        if let Some(level_color) = self
+            .controller
+            .state()
+            .settings
+            .access_level(&level_id)
+            .map(|level| level.color.clone())
+        {
+            self.new_connection_form.color = level_color;
+        } else {
+            self.new_connection_form.color = color;
+        }
         self.new_connection_inputs
             .sync_from_form(&self.new_connection_form, window, cx);
         self.sync_new_connection_selects(window, cx);
@@ -433,7 +458,7 @@ impl NavicatMain {
         cx.notify();
     }
 
-    fn set_new_connection_color(&mut self, color: &'static str, cx: &mut Context<Self>) {
+    fn set_new_connection_color(&mut self, color: &str, cx: &mut Context<Self>) {
         self.new_connection_form.color = color.to_string();
         self.new_connection_form.test_status = None;
         cx.notify();
@@ -541,7 +566,6 @@ impl NavicatMain {
             ConnectionToggleField::PgShowOtherDatabases => form.pg_show_other_databases = value,
             ConnectionToggleField::PgShowSystemSchemas => form.pg_show_system_schemas = value,
             ConnectionToggleField::MongoSrv => form.mongo_srv = value,
-            ConnectionToggleField::ReadOnly => form.read_only = value,
         }
         // 隧道/代理会把拨号目标改写成 127.0.0.1，verify_identity 的证书主机名校验
         // 不可能通过；此时从下拉里移除该档位，已选中的回落到 verify_ca。
@@ -550,6 +574,23 @@ impl NavicatMain {
             ConnectionToggleField::SshEnabled | ConnectionToggleField::MysqlProxyEnabled
         ) {
             self.sync_mysql_ssl_mode_options(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_new_connection_access_level(&mut self, level_id: &str, cx: &mut Context<Self>) {
+        self.new_connection_form.test_status = None;
+        self.new_connection_form.access_level_id = level_id.trim().to_string();
+        // 切换级别时颜色配置跟随级别颜色；用户之后仍可手动选择其他颜色覆盖。
+        // 选择“不设置”时保留当前颜色，避免清空用户已选颜色。
+        if let Some(color) = self
+            .controller
+            .state()
+            .settings
+            .access_level(level_id)
+            .map(|level| level.color.clone())
+        {
+            self.new_connection_form.color = color;
         }
         cx.notify();
     }
@@ -741,6 +782,17 @@ impl NavicatMain {
         if form.name.trim().is_empty() {
             return Err(tr("app.connection.error.name_required").to_string());
         }
+        let level_id = form.access_level_id.trim();
+        if !level_id.is_empty()
+            && self
+                .controller
+                .state()
+                .settings
+                .access_level(level_id)
+                .is_none()
+        {
+            return Err(tr("app.connection.error.access_level_required").to_string());
+        }
         match kind {
             DatabaseKind::Sqlite => {
                 if form.sqlite_path.trim().is_empty() {
@@ -870,8 +922,9 @@ impl NavicatMain {
             options.insert("password".to_string(), form.password.clone());
         }
         options.insert(CONNECTION_COLOR_OPTION.to_string(), form.color.clone());
-        if form.read_only {
-            options.insert("read_only".to_string(), "true".to_string());
+        let level_id = form.access_level_id.trim();
+        if !level_id.is_empty() {
+            options.insert(fluxdb_core::ACCESS_LEVEL_OPTION.to_string(), level_id.to_string());
         }
         if kind == DatabaseKind::Redis {
             // AI Key 授权前缀是 AI 工具的范围配置，不是连接协议参数：
@@ -956,7 +1009,6 @@ impl NavicatMain {
             // SQLite 的只读直接落到驱动打开标志，服务端层面真正拒绝写入。
             DatabaseKind::Sqlite => Endpoint::SqliteFile {
                 path: form.sqlite_path.trim().into(),
-                read_only: form.read_only,
             },
             DatabaseKind::MongoDb => Endpoint::Tcp {
                 host: form.host.trim().to_string(),

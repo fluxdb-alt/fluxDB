@@ -32,7 +32,6 @@ fn tab_switching_cycles_and_picks_a_visible_tab(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("tabs.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,
@@ -275,7 +274,6 @@ fn numbered_tabs_and_table_group_picker_work_in_production_view(cx: &mut TestApp
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("shortcuts.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,
@@ -409,7 +407,6 @@ fn opening_new_tab_scrolls_it_into_view(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("scroll.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

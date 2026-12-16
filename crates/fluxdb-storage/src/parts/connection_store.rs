@@ -2,7 +2,7 @@
 //!
 //! 建表口径（对数据库类型中立，新增类型不改表结构）：
 //! - 只有**所有类型都成立**的字段才建列：身份（id / name / kind）、定位
-//!   （endpoint_kind + host/port/file_path/uri）、默认库、只读、凭据引用；
+//!   （endpoint_kind + host/port/file_path/uri）、默认库、凭据引用；
 //! - **类型专属**字段（扁平 `options` 与 redis/mysql/postgres 结构化档案）统一进
 //!   `extra_json`，按 `kind` 解释；
 //! - 列是 [`ConnectionConfig`] 的**投影**：落盘时由结构体派生，加载时以列为准回填，
@@ -17,6 +17,7 @@ use fluxdb_core::{
     ConnectionConfig, DamengConnectionProfile, DatabaseKind, Endpoint, Error, ErrorKind,
     MongoConnectionProfile, MysqlConnectionProfile, OracleConnectionProfile,
     PostgresConnectionProfile, RedisConnectionProfile, Result, SqlServerConnectionProfile,
+    is_runtime_access_option,
 };
 
 use crate::sqlite::sqlite_error;
@@ -37,7 +38,6 @@ CREATE TABLE IF NOT EXISTS connections (
     file_path        TEXT,                          -- endpoint_kind=file
     uri              TEXT,                          -- endpoint_kind=uri
     default_database TEXT,                          -- 默认库/逻辑库序号（各类型通用）
-    read_only        INTEGER NOT NULL DEFAULT 0,    -- 只读连接
     extra_json       TEXT    NOT NULL DEFAULT '{}'  -- 类型专属：options + 结构化档案
 );
 ";
@@ -132,7 +132,7 @@ pub(crate) fn load_all(conn: &Connection) -> Result<Vec<ConnectionConfig>> {
     let mut stmt = conn
         .prepare(
             "SELECT id, name, kind, endpoint_kind, host, port, file_path, uri,
-                    default_database, read_only, extra_json
+                    default_database, extra_json
                FROM connections
               ORDER BY id",
         )
@@ -149,8 +149,7 @@ pub(crate) fn load_all(conn: &Connection) -> Result<Vec<ConnectionConfig>> {
                 file_path: row.get(6)?,
                 uri: row.get(7)?,
                 default_database: row.get(8)?,
-                read_only: row.get::<_, i64>(9)? != 0,
-                extra_json: row.get(10)?,
+                extra_json: row.get(9)?,
             })
         })
         .map_err(sqlite_error)?;
@@ -169,8 +168,8 @@ pub(crate) fn replace_all(conn: &Connection, connections: &[ConnectionConfig]) -
         .prepare(
             "INSERT INTO connections
                  (id, name, kind, endpoint_kind, host, port, file_path, uri,
-                  default_database, read_only, extra_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                  default_database, extra_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .map_err(sqlite_error)?;
     for connection in connections {
@@ -187,7 +186,6 @@ pub(crate) fn replace_all(conn: &Connection, connections: &[ConnectionConfig]) -
             store.file_path,
             store.uri,
             store.default_database,
-            store.read_only as i64,
             extra_json,
         ])
         .map_err(sqlite_error)?;
@@ -226,7 +224,6 @@ struct StoredRow {
     file_path: Option<String>,
     uri: Option<String>,
     default_database: Option<String>,
-    read_only: bool,
     extra_json: String,
 }
 
@@ -241,7 +238,6 @@ struct StoredInsert {
     file_path: Option<String>,
     uri: Option<String>,
     default_database: Option<String>,
-    read_only: bool,
     extra: ConnectionExtra,
 }
 
@@ -280,17 +276,13 @@ fn from_config(connection: &ConnectionConfig) -> Result<StoredInsert> {
         }
         Endpoint::Uri { uri } => (ENDPOINT_URI, None, None, None, Some(uri.clone()), None),
     };
-    // SQLite 走 endpoint 标记；其它类型用显式 options 表达只读，保证读-only 语义可跨类型往返。
-    let read_only = matches!(
-        connection.endpoint,
-        Endpoint::SqliteFile {
-            read_only: true,
-            ..
-        }
-    ) || connection
+    // 运行时访问级别策略不落盘；持久化只保留访问级别绑定。
+    let options = connection
         .options
-        .get("read_only")
-        .is_some_and(|value| value == "true");
+        .iter()
+        .filter(|(key, _)| !is_runtime_access_option(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     Ok(StoredInsert {
         id: connection.id.0 as i64,
         name: connection.name.clone(),
@@ -301,9 +293,8 @@ fn from_config(connection: &ConnectionConfig) -> Result<StoredInsert> {
         file_path,
         uri,
         default_database,
-        read_only,
         extra: ConnectionExtra {
-            options: connection.options.clone(),
+            options,
             redis_profile: connection.redis_profile.clone(),
             mysql_profile: connection.mysql_profile.clone(),
             postgres_profile: connection.postgres_profile.clone(),
@@ -348,10 +339,7 @@ fn to_config(row: StoredRow) -> Result<ConnectionConfig> {
             let path = row.file_path.ok_or_else(|| {
                 Error::new(ErrorKind::Internal, format!("连接 {} 缺少文件路径", row.id))
             })?;
-            Endpoint::SqliteFile {
-                path: path.into(),
-                read_only: row.read_only,
-            }
+            Endpoint::SqliteFile { path: path.into() }
         }
         ENDPOINT_URI => {
             let uri = row.uri.ok_or_else(|| {
@@ -372,11 +360,7 @@ fn to_config(row: StoredRow) -> Result<ConnectionConfig> {
             format!("连接 {} 的类型专属参数无法解析: {error}", row.id),
         )
     })?;
-    let mut options = extra.options;
-    // 非 SQLite 的 endpoint 不带只读位；把行级标记投影到 options，读-only 语义才不会在加载时丢失。
-    if row.read_only && !matches!(endpoint, Endpoint::SqliteFile { .. }) {
-        options.insert("read_only".into(), "true".into());
-    }
+    let options = extra.options;
     Ok(ConnectionConfig {
         id: fluxdb_core::ConnectionId(row.id as u64),
         name: row.name,

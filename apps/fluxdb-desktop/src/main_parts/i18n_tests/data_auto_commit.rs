@@ -35,7 +35,6 @@ fn auto_commit_writes_each_edit_and_clears_staged_changes(cx: &mut TestAppContex
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: database.clone(),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,

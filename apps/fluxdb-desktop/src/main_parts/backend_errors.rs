@@ -196,6 +196,9 @@ fn localize_backend_error_text(text: &str) -> String {
         "连接不在本轮授权集合内，未执行" => "app.backend_error.connection_not_authorized_turn",
         "连接配置已变化或连接已删除，未执行" => "app.backend_error.connection_changed_not_executed",
         "连接已设为只读，未执行" => "app.backend_error.connection_read_only_not_executed",
+        "当前访问级别不允许该写操作，未执行" => {
+            "app.backend_error.connection_access_level_denied"
+        }
         "无法核实未知写入状态" => "app.backend_error.unknown_write_unverifiable",
         "该连接有尚未核实的未知写入，禁止继续修改" => "app.backend_error.unknown_write_blocked",
         "审批期间策略变化或调用已取消，未执行" => "app.backend_error.approval_policy_changed",

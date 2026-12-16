@@ -1461,7 +1461,6 @@ mod dameng_completion_index_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: Endpoint::SqliteFile {
                 path: PathBuf::from(":memory:"),
-                read_only: false,
             },
             options: BTreeMap::new(),
             redis_profile: None,
@@ -1965,7 +1964,6 @@ mod dameng_completion_index_tests {
         let mut config = sqlite_config();
         config.endpoint = Endpoint::SqliteFile {
             path: path.clone(),
-            read_only: false,
         };
         let connection_id = config.id;
         let _ = controller.dispatch(AppCommand::ReplaceConnections(vec![config]));
@@ -2466,7 +2464,6 @@ mod clickhouse_completion_database_tests {
             endpoint: if kind == DatabaseKind::Sqlite {
                 Endpoint::SqliteFile {
                     path: PathBuf::from(":memory:"),
-                    read_only: false,
                 }
             } else {
                 Endpoint::Tcp {

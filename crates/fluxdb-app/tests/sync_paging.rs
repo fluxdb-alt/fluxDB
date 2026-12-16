@@ -39,10 +39,7 @@ fn sqlite_config(id: u64, name: &str, path: std::path::PathBuf) -> ConnectionCon
         id: ConnectionId(id),
         name: name.into(),
         kind: DatabaseKind::Sqlite,
-        endpoint: Endpoint::SqliteFile {
-            path,
-            read_only: false,
-        },
+        endpoint: Endpoint::SqliteFile { path },
         options: BTreeMap::new(),
         redis_profile: None,
         mysql_profile: None,

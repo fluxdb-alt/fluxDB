@@ -38,7 +38,6 @@ fn ai_page_query_opens_sidebar_table_fills_conditions_and_shows_rows(cx: &mut Te
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: database.clone(),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,
@@ -606,7 +605,6 @@ fn typed_and_like_form_filters_change_query_results(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: database,
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,
@@ -1238,7 +1236,6 @@ fn data_filter_mode_round_trip_for_database(
     let endpoint = if kind == fluxdb_core::DatabaseKind::Sqlite {
         Endpoint::SqliteFile {
             path: temp.path().join("demo-filter.sqlite"),
-            read_only: true,
         }
     } else {
         Endpoint::Tcp {
@@ -1438,7 +1435,6 @@ fn data_editor_with_filter_panel(
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("filter-layout.sqlite"),
-            read_only: true,
         },
         options: std::collections::BTreeMap::from([("demo".into(), "true".into())]),
         redis_profile: None,

@@ -297,39 +297,716 @@ fn settings_choose_backup_path(
     }));
 }
 
-fn settings_connection_security_panel(colors: UiColors) -> Div {
+fn settings_connection_security_panel(
+    settings: &Settings,
+    panel: SettingsAccessLevelPanelState,
+    colors: UiColors,
+    window: &mut Window,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let levels = settings.access_levels.clone();
+    let count = levels.len();
+    let header = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .size(px(24.))
+                .rounded(colors.radius)
+                .bg(colors.info.alpha(0.12))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(AppIcon::Key, 13., colors.info)),
+        )
+        .child(
+            div()
+                .text_size(ui_text_size(12.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.text)
+                .child(tr("app.settings.connection_security.access_levels")),
+        )
+        .child(
+            div()
+                .px(px(7.))
+                .h(px(18.))
+                .rounded_full()
+                .bg(colors.panel_alt)
+                .border_1()
+                .border_color(colors.border_soft)
+                .flex()
+                .items_center()
+                .text_size(ui_text_size(10.5))
+                .text_color(colors.muted)
+                .child(count.to_string()),
+        )
+        .child(div().flex_1())
+        .child(
+            Button::new("settings-access-level-add-button")
+                .debug_selector(|| "settings-access-level-add-button".into())
+                .small()
+                .primary()
+                .cursor_pointer()
+                .rounded(colors.radius)
+                .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Plus)))
+                .child(tr("app.settings.connection_security.add_level"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.access_level_editor = Some(AccessLevelEditor {
+                        original_id: None,
+                        color: "#3b82f6".to_string(),
+                        write_access: AccessWriteAccess::ReadWrite,
+                    });
+                    this.access_level_name_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.access_level_color_input.update(cx, |input, cx| {
+                        input.set_value("#3b82f6", window, cx)
+                    });
+                    cx.notify();
+                })),
+        );
+
+    let mut group = settings_panel_group_el(header).footer(
+        div()
+            .text_size(ui_text_size(11.))
+            .text_color(colors.muted)
+            .child(tr("app.settings.connection_security.access_levels_detail")),
+    );
+
+    let editing_id = panel
+        .editor
+        .as_ref()
+        .and_then(|editor| editor.original_id.as_deref());
+    for level in levels {
+        let level_id = level.id.clone();
+        let edit_id = level.id.clone();
+        let delete_id = level.id.clone();
+        let level_color = connection_color_rgba(&level.color);
+        let is_editing = editing_id == Some(level.id.as_str());
+        let (mode_label, mode_color) = match level.write_access {
+            AccessWriteAccess::ReadOnly => (
+                tr("app.connection.access_level.read_only"),
+                colors.danger,
+            ),
+            AccessWriteAccess::ReadWrite => (
+                tr("app.connection.access_level.read_write"),
+                colors.success,
+            ),
+            AccessWriteAccess::Full => (
+                tr("app.connection.access_level.full"),
+                colors.warning,
+            ),
+        };
+        let meta_label = match level.write_access {
+            AccessWriteAccess::ReadOnly => {
+                tr("app.settings.connection_security.write_blocked").to_string()
+            }
+            AccessWriteAccess::ReadWrite => {
+                tr("app.settings.connection_security.write_allowed").to_string()
+            }
+            AccessWriteAccess::Full => {
+                tr("app.settings.connection_security.write_full").to_string()
+            }
+        };
+
+        group = group.child(
+            settings_row_container_dynamic(
+                format!("settings-access-level:{level_id}"),
+                colors,
+            )
+            .min_h(px(60.))
+            .py_2()
+            .when(is_editing, |this| this.bg(level_color.alpha(0.08)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .min_w(px(0.))
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .flex_none()
+                            .rounded(colors.radius_lg)
+                            .border_1()
+                            .border_color(level_color.alpha(0.35))
+                            .bg(level_color.alpha(0.14))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(11.)).rounded_full().bg(level_color)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(ui_text_size(13.))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(colors.text)
+                                            .child(level.name.clone()),
+                                    )
+                                    .child(ai_pill(mode_label, mode_color, colors)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(ui_text_size(11.))
+                                    .text_color(colors.muted)
+                                    .child(meta_label),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "settings-access-level-edit-{edit_id}"
+                        )))
+                        .debug_selector({
+                            let id = edit_id.clone();
+                            move || format!("settings-access-level-edit:{id}")
+                        })
+                        .small()
+                        .ghost()
+                        .cursor_pointer()
+                        .rounded(colors.radius)
+                        .icon(
+                            gpui_component::Icon::default()
+                                .path(app_icon_path(AppIcon::Edit))
+                                .text_color(colors.muted),
+                        )
+                        .tooltip(tr("app.common.edit"))
+                        .accessibility_label(tr("app.common.edit"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let Some(level) = this
+                                .settings_editor_draft
+                                .access_levels
+                                .iter()
+                                .find(|level| level.id == edit_id)
+                                .cloned()
+                            else {
+                                return;
+                            };
+                            this.access_level_editor = Some(AccessLevelEditor {
+                                original_id: Some(level.id.clone()),
+                                color: level.color.clone(),
+                                write_access: level.write_access,
+                            });
+                            this.access_level_name_input.update(cx, |input, cx| {
+                                input.set_value(level.name.clone(), window, cx)
+                            });
+                            this.access_level_color_input.update(cx, |input, cx| {
+                                input.set_value(level.color.clone(), window, cx)
+                            });
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "settings-access-level-delete-{delete_id}"
+                        )))
+                        .debug_selector({
+                            let id = delete_id.clone();
+                            move || format!("settings-access-level-delete:{id}")
+                        })
+                        .small()
+                        .ghost()
+                        .cursor_pointer()
+                        .rounded(colors.radius)
+                        .icon(
+                            gpui_component::Icon::default()
+                                .path(app_icon_path(AppIcon::Trash))
+                                .text_color(colors.danger),
+                        )
+                        .tooltip(tr("app.common.delete"))
+                        .accessibility_label(tr("app.common.delete"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let in_use = this.controller.state().connections.iter().any(
+                                |connection| {
+                                    connection.config.access_level_id()
+                                        == Some(delete_id.as_str())
+                                },
+                            );
+                            if in_use {
+                                this.show_message(
+                                    tr("app.settings.connection_security.level_in_use"),
+                                    AppMessageKind::Warning,
+                                    cx,
+                                );
+                                return;
+                            }
+                            if this.settings_editor_draft.access_levels.len() <= 1 {
+                                this.show_message(
+                                    tr("app.settings.connection_security.level_last"),
+                                    AppMessageKind::Warning,
+                                    cx,
+                                );
+                                return;
+                            }
+                            this.settings_editor_draft
+                                .access_levels
+                                .retain(|level| level.id != delete_id);
+                            if this
+                                .access_level_editor
+                                .as_ref()
+                                .is_some_and(|editor| {
+                                    editor.original_id.as_deref()
+                                        == Some(delete_id.as_str())
+                                })
+                            {
+                                this.access_level_editor = None;
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            ),
+        );
+    }
+
+    if let Some(editor) = panel.editor {
+        let title = if editor.is_new() {
+            tr("app.settings.connection_security.editor_new")
+        } else {
+            tr("app.settings.connection_security.editor_edit")
+        };
+        let write_access = editor.write_access;
+        let color_preview = connection_color_rgba(&editor.color);
+        let mut swatches = div().flex().items_center().gap(px(6.)).flex_wrap();
+        for color in [
+            "#12c95b", "#fbbc04", "#ff3b45", "#3b82f6", "#a855f7", "#14b8a6", "#f97316",
+            "#64748b",
+        ] {
+            let swatch = color.to_string();
+            let selected = color.eq_ignore_ascii_case(editor.color.trim());
+            let swatch_color = connection_color_rgba(color);
+            swatches = swatches.child(
+                div()
+                    .id(SharedString::from(format!("access-level-swatch-{color}")))
+                    .size(px(24.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if selected {
+                        colors.text
+                    } else {
+                        colors.border_soft
+                    })
+                    .bg(colors.panel_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |style| style.border_color(colors.muted))
+                    .child(div().size(px(14.)).rounded_full().bg(swatch_color))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if let Some(edited) = &mut this.access_level_editor {
+                                edited.color = swatch.clone();
+                            }
+                            this.access_level_color_input.update(cx, |input, cx| {
+                                input.set_value(swatch.clone(), window, cx)
+                            });
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .size(px(22.))
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(color_preview.alpha(0.35))
+                    .bg(color_preview.alpha(0.16))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(8.)).rounded_full().bg(color_preview)),
+            )
+            .child(
+                div()
+                    .text_size(ui_text_size(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(colors.text)
+                    .child(title),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("settings-access-level-cancel")
+                    .debug_selector(|| "settings-access-level-cancel".into())
+                    .label(tr("app.common.cancel"))
+                    .small()
+                    .ghost()
+                    .cursor_pointer()
+                    .rounded(colors.radius)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.access_level_editor = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("settings-access-level-confirm")
+                    .debug_selector(|| "settings-access-level-confirm".into())
+                    .label(tr("app.common.confirm"))
+                    .small()
+                    .primary()
+                    .cursor_pointer()
+                    .rounded(colors.radius)
+                    .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Check)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        confirm_access_level_editor(this, cx);
+                    })),
+            );
+
+        let name_field = settings_access_level_field(
+            tr("app.settings.connection_security.level_name"),
+            settings_access_level_input_box(
+                &panel.name_input,
+                tr("app.settings.connection_security.level_name"),
+                "settings-access-level-name-input",
+                None,
+                colors,
+                window,
+                cx,
+            ),
+            colors,
+        )
+        .flex_1()
+        .min_w(px(240.));
+
+        let write_access_control = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded(colors.radius_lg)
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.input_bg)
+            .child(
+                Button::new("settings-access-level-read-only")
+                    .debug_selector(|| "settings-access-level-read-only".into())
+                    .label(tr("app.connection.access_level.read_only"))
+                    .small()
+                    .ghost()
+                    .cursor_pointer()
+                    .rounded(colors.radius)
+                    .when(write_access == AccessWriteAccess::ReadOnly, |button| {
+                        button.primary()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(editor) = &mut this.access_level_editor {
+                            editor.write_access = AccessWriteAccess::ReadOnly;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("settings-access-level-read-write")
+                    .debug_selector(|| "settings-access-level-read-write".into())
+                    .label(tr("app.connection.access_level.read_write"))
+                    .small()
+                    .ghost()
+                    .cursor_pointer()
+                    .rounded(colors.radius)
+                    .when(write_access == AccessWriteAccess::ReadWrite, |button| {
+                        button.primary()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(editor) = &mut this.access_level_editor {
+                            editor.write_access = AccessWriteAccess::ReadWrite;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("settings-access-level-full")
+                    .debug_selector(|| "settings-access-level-full".into())
+                    .label(tr("app.connection.access_level.full"))
+                    .small()
+                    .ghost()
+                    .cursor_pointer()
+                    .rounded(colors.radius)
+                    .when(write_access == AccessWriteAccess::Full, |button| {
+                        button.primary()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(editor) = &mut this.access_level_editor {
+                            editor.write_access = AccessWriteAccess::Full;
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        let left = div()
+            .flex_1()
+            .min_w(px(240.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(name_field)
+            .child(settings_access_level_field(
+                tr("app.settings.connection_security.level_write_access"),
+                write_access_control,
+                colors,
+            ));
+
+        let color_field = settings_access_level_field(
+            tr("app.settings.connection_security.level_color"),
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(36.))
+                                .flex_none()
+                                .rounded(colors.radius_lg)
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(color_preview),
+                        )
+                        .child(div().w(px(150.)).child(settings_access_level_input_box(
+                            &panel.color_input,
+                            tr("app.settings.connection_security.level_color"),
+                            "settings-access-level-color-input",
+                            None,
+                            colors,
+                            window,
+                            cx,
+                        ))),
+                )
+                .child(swatches),
+            colors,
+        )
+        .w(px(260.))
+        .flex_none();
+
+        let card = div()
+            .rounded(colors.radius_lg)
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.panel_alt)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_4()
+                    .child(left)
+                    .child(color_field),
+            );
+
+        group = group.child(div().px_3().pt_3().pb_3().child(card));
+    }
+
+    div().child(group)
+}
+
+fn settings_access_level_field(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+    colors: UiColors,
+) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_1()
         .child(
-            settings_panel_group(tr("app.settings.connection_security.group.connection"), colors)
-                .child(settings_preference_row(
-                    tr("app.settings.connection_security.timeout"),
-                    tr("app.settings.connection_security.timeout_detail"),
-                    AppIcon::Plug,
-                    tr("app.settings.status.pending"),
-                    colors,
-                )),
+            div()
+                .text_size(ui_text_size(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.muted)
+                .child(label.into()),
         )
-        .child(
-            settings_panel_group(tr("app.settings.connection_security.group.security"), colors)
-                .child(settings_preference_row(
-                tr("app.settings.connection_security.sensitive_storage"),
-                tr("app.settings.connection_security.sensitive_storage_detail"),
-                AppIcon::Check,
-                tr("app.settings.status.enabled"),
-                colors,
-            )),
-        )
+        .child(control)
 }
 
-fn settings_database_support_panel(colors: UiColors) -> GroupBox {
-    settings_panel_group(tr("app.settings.database_support.title"), colors).children(
-        database_support_entries()
-            .into_iter()
-            .map(|entry| settings_database_support_row(entry, colors)),
-    )
+fn settings_access_level_input_box(
+    input: &Entity<InputState>,
+    aria_label: impl Into<SharedString>,
+    selector: &'static str,
+    trailing: Option<SharedString>,
+    colors: UiColors,
+    window: &mut Window,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    let focus_border = if colors.is_dark {
+        rgb(0x8ab4ff)
+    } else {
+        rgb(0x111111)
+    };
+    let hover_border = if colors.is_dark {
+        rgb(0x56606d)
+    } else {
+        rgb(0xaeb7c2)
+    };
+    div()
+        .debug_selector(move || selector.into())
+        .w_full()
+        .h(px(36.))
+        .rounded(colors.radius_lg)
+        .border_1()
+        .border_color(if focused {
+            focus_border
+        } else {
+            colors.border
+        })
+        .hover(move |style| {
+            if focused {
+                style
+            } else {
+                style.border_color(hover_border)
+            }
+        })
+        .bg(colors.input_bg)
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(
+                    Input::new(input)
+                        .aria_label(aria_label)
+                        .appearance(false)
+                        .focus_bordered(false)
+                        .w_full()
+                        .h_full()
+                        .px_3()
+                        .text_size(ui_text_size(13.)),
+                ),
+        )
+        .when_some(trailing, |this, trailing| {
+            this.child(
+                div()
+                    .h_full()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .border_l_1()
+                    .border_color(colors.border_soft)
+                    .text_size(ui_text_size(11.5))
+                    .text_color(colors.muted)
+                    .child(trailing),
+            )
+        })
+}
+
+fn is_valid_access_level_color(color: &str) -> bool {
+    let raw = color.strip_prefix('#');
+    raw.is_some_and(|raw| raw.len() == 6 && raw.chars().all(|ch| ch.is_ascii_hexdigit()))
+}
+
+fn confirm_access_level_editor(this: &mut NavicatMain, cx: &mut Context<NavicatMain>) {
+    let Some(editor) = this.access_level_editor.clone() else {
+        return;
+    };
+    let name = this.access_level_name_input.read(cx).value().trim().to_string();
+    let color = this
+        .access_level_color_input
+        .read(cx)
+        .value()
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        this.show_message(
+            tr("app.settings.connection_security.level_name_required"),
+            AppMessageKind::Warning,
+            cx,
+        );
+        return;
+    }
+    if !is_valid_access_level_color(&color) {
+        this.show_message(
+            tr("app.settings.connection_security.level_color_invalid"),
+            AppMessageKind::Warning,
+            cx,
+        );
+        return;
+    }
+
+    if let Some(original_id) = &editor.original_id {
+        if let Some(level) = this
+            .settings_editor_draft
+            .access_levels
+            .iter_mut()
+            .find(|level| &level.id == original_id)
+        {
+            level.name = name;
+            level.color = color;
+            level.write_access = editor.write_access;
+        }
+    } else {
+        let mut index = 1usize;
+        let id = loop {
+            let candidate = format!("level-{index}");
+            if this
+                .settings_editor_draft
+                .access_levels
+                .iter()
+                .all(|level| level.id != candidate)
+            {
+                break candidate;
+            }
+            index += 1;
+        };
+        this.settings_editor_draft.access_levels.push(AccessLevel {
+            id,
+            name,
+            color,
+            write_access: editor.write_access,
+        });
+    }
+    this.access_level_editor = None;
+    cx.notify();
+}
+
+fn settings_database_support_panel(
+    settings: &Settings,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> GroupBox {
+    let rows: Vec<_> = database_support_entries()
+        .into_iter()
+        .map(|entry| {
+            let enabled = settings.database_kind_enabled(entry.kind);
+            settings_database_support_row(entry, enabled, colors, cx)
+        })
+        .collect();
+    settings_panel_group(tr("app.settings.database_support.title"), colors).children(rows)
 }
 
 fn settings_about_panel(

@@ -18,7 +18,6 @@ pub(crate) fn create_sqlite(
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: path.to_path_buf(),
-            read_only: false,
         },
         options: std::collections::BTreeMap::new(),
         redis_profile: None,

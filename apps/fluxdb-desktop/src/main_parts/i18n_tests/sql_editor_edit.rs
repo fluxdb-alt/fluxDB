@@ -37,7 +37,6 @@ fn sql_editor_edit_journey(cx: &mut TestAppContext, repair: bool) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: database.clone(),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,

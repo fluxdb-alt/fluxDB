@@ -862,7 +862,6 @@ mod ai_table_page_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: fluxdb_core::Endpoint::SqliteFile {
                 path,
-                read_only: true,
             },
             options: Default::default(),
             redis_profile: None,
@@ -1001,7 +1000,6 @@ mod ai_table_page_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: fluxdb_core::Endpoint::SqliteFile {
                 path: path.clone(),
-                read_only: true,
             },
             options: Default::default(),
             redis_profile: None,
@@ -1417,7 +1415,6 @@ mod ai_table_page_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: fluxdb_core::Endpoint::SqliteFile {
                 path: std::env::temp_dir().join("unused.sqlite"),
-                read_only: true,
             },
             options: Default::default(),
             redis_profile: None,

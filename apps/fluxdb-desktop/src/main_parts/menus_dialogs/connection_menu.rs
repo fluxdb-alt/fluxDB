@@ -39,7 +39,6 @@ fn connection_context_menu(
     // ClickHouse 不提供服务器面板、结构同步、跨连接传输与同步记录入口。
     let is_clickhouse = connection
         .is_some_and(|connection| connection.config.kind == DatabaseKind::ClickHouse);
-
     let mut menu_view = div()
         .absolute()
         .top(menu.position.y)

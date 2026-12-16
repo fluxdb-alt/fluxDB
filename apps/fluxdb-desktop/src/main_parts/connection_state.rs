@@ -108,6 +108,29 @@ impl Render for TableInfoResizeDrag {
     }
 }
 
+/// 设置页「连接安全」中正在编辑的访问级别；输入内容由面板内 InputState 承载。
+#[derive(Clone)]
+struct AccessLevelEditor {
+    /// 编辑已有级别时的稳定 id；新建时为 None。
+    original_id: Option<String>,
+    color: String,
+    write_access: AccessWriteAccess,
+}
+
+impl AccessLevelEditor {
+    fn is_new(&self) -> bool {
+        self.original_id.is_none()
+    }
+}
+
+/// 访问级别面板的瞬时 UI 状态（编辑器与三个输入框）。
+#[derive(Clone)]
+struct SettingsAccessLevelPanelState {
+    editor: Option<AccessLevelEditor>,
+    name_input: Entity<InputState>,
+    color_input: Entity<InputState>,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum ConnectionMenuAction {
     Open,
@@ -495,8 +518,6 @@ enum ConnectionToggleField {
     PgShowSystemSchemas,
     /// MongoDB 是否走 `mongodb+srv://`（SRV 拓扑发现，单 DNS 名）
     MongoSrv,
-    /// 连接级只读：开启后禁止通过该连接写入
-    ReadOnly,
 }
 
 #[derive(Clone, Debug)]
@@ -522,8 +543,8 @@ struct NewConnectionForm {
     url_params: String,
     sqlite_path: String,
     mongo_srv: bool,
-    /// 连接级只读（落盘为 `options["read_only"]`）
-    read_only: bool,
+    /// 绑定的访问级别 id（落盘为 `options["access_level_id"]`）
+    access_level_id: String,
     mongo_auth_db: String,
     mongo_auth_mechanism: String,
     // —— Redis 专用编辑值 ——
@@ -771,7 +792,7 @@ impl NewConnectionForm {
             url_params: String::new(),
             sqlite_path: String::new(),
             mongo_srv: false,
-            read_only: false,
+            access_level_id: String::new(),
             mongo_auth_db: String::new(),
             // 空串表示交给驱动协商认证机制。
             mongo_auth_mechanism: String::new(),
@@ -947,17 +968,7 @@ impl NewConnectionForm {
             .options
             .get("srv")
             .is_some_and(|value| value == "true");
-        form.read_only = config
-            .options
-            .get("read_only")
-            .is_some_and(|value| value == "true")
-            || matches!(
-                config.endpoint,
-                Endpoint::SqliteFile {
-                    read_only: true,
-                    ..
-                }
-            );
+        form.access_level_id = config.access_level_id().unwrap_or_default().to_string();
         form.mongo_auth_db = config.options.get("auth_db").cloned().unwrap_or_default();
         form.mongo_auth_mechanism = config
             .options

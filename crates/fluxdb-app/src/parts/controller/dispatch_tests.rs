@@ -12,7 +12,6 @@ mod controller_dispatch_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: Endpoint::SqliteFile {
                 path: ":memory:".into(),
-                read_only: false,
             },
             options: BTreeMap::new(),
             redis_profile: None,
@@ -84,6 +83,47 @@ mod controller_dispatch_tests {
         assert_eq!(controller.state().tabs.len(), 1);
         assert_eq!(controller.state().tabs[0].id, second_tab);
         assert_eq!(controller.state().active_tab, Some(second_tab));
+    }
+
+    #[test]
+    fn saving_access_level_policy_refreshes_bound_connections() {
+        let mut controller = AppController::new();
+        let mut draft = sqlite_draft("prod");
+        draft.options.insert(
+            fluxdb_core::ACCESS_LEVEL_OPTION.to_string(),
+            fluxdb_core::DEFAULT_PROD_ACCESS_LEVEL_ID.to_string(),
+        );
+        let AppEvent::ConnectionCreated(created) =
+            controller.dispatch(AppCommand::CreateConnection(draft))
+        else {
+            panic!("connection must be created");
+        };
+        assert!(controller.connection_config(created.id).unwrap().is_read_only());
+
+        let mut settings = controller.state().settings.clone();
+        settings
+            .access_levels
+            .iter_mut()
+            .find(|level| level.id == fluxdb_core::DEFAULT_PROD_ACCESS_LEVEL_ID)
+            .expect("production level")
+            .write_access = fluxdb_core::AccessWriteAccess::ReadWrite;
+        controller.dispatch(AppCommand::SaveSettings(settings));
+        let updated = controller.connection_config(created.id).unwrap();
+        assert_eq!(
+            updated.write_access(),
+            fluxdb_core::AccessWriteAccess::ReadWrite
+        );
+        assert!(!updated.is_read_only());
+
+        let mut settings = controller.state().settings.clone();
+        settings
+            .access_levels
+            .iter_mut()
+            .find(|level| level.id == fluxdb_core::DEFAULT_PROD_ACCESS_LEVEL_ID)
+            .expect("production level")
+            .write_access = fluxdb_core::AccessWriteAccess::ReadOnly;
+        controller.dispatch(AppCommand::SaveSettings(settings));
+        assert!(controller.connection_config(created.id).unwrap().is_read_only());
     }
 
     #[test]

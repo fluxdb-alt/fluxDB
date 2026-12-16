@@ -25,7 +25,6 @@ fn tab_bar_new_query_button_opens_query(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("tab-actions.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

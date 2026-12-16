@@ -33,7 +33,6 @@ mod quit_confirm_tests {
                 kind: fluxdb_core::DatabaseKind::Sqlite,
                 endpoint: fluxdb_core::Endpoint::SqliteFile {
                     path: temp.path().join("db.sqlite"),
-                    read_only: true,
                 },
                 options: Default::default(),
                 redis_profile: None,

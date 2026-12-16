@@ -749,10 +749,17 @@ impl Storage for FileStorage {
     }
 
     fn load_connections(&self) -> Result<Vec<ConnectionConfig>> {
+        let settings = self.load_settings()?;
         let conn = self.open_sqlite()?;
         connection_store::load_all(&conn)?
             .into_iter()
             .map(|connection| self.load_connection_secret(connection))
+            .map(|connection| {
+                connection.map(|mut config| {
+                    config.resolve_access_level(&settings.access_levels);
+                    config
+                })
+            })
             .collect()
     }
 

@@ -22,7 +22,6 @@ fn copy_table_failure_is_shown_once_by_alert(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("copy.sqlite"),
-            read_only: false,
         },
         options: Default::default(),
         redis_profile: None,

@@ -42,7 +42,6 @@ fn sqlite_imports_all_export_formats() {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: database.clone(),
-            read_only: false,
         },
         options: BTreeMap::new(),
         redis_profile: None,
@@ -410,7 +409,6 @@ fn sqlite_import_append_and_truncate_modes() {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: database.clone(),
-            read_only: false,
         },
         options: std::collections::BTreeMap::new(),
         redis_profile: None,

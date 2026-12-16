@@ -33,7 +33,6 @@ fn large_value_detail_window_loads_chunks_from_content_store(cx: &mut TestAppCon
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("large.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,
