@@ -64,6 +64,7 @@ pub(crate) enum ShortcutAction {
     Refresh,
     SaveOrApply,
     CloseCurrentTab,
+    OpenInNewWindow,
     ToggleConnectionBrowser,
     ExecuteOrApply,
     SplitQueryPaneColumns,
@@ -160,6 +161,16 @@ pub(crate) const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
         macos: "cmd-w",
         other: "ctrl-w",
         action: ShortcutAction::CloseCurrentTab,
+        context: None,
+    },
+    ShortcutDefinition {
+        id: "app.open_in_new_window",
+        title: "Open in new window",
+        detail: "Pop the current data or SQL editor tab into a new window",
+        icon: AppIcon::Maximize,
+        macos: "cmd-shift-n",
+        other: "ctrl-shift-n",
+        action: ShortcutAction::OpenInNewWindow,
         context: None,
     },
     ShortcutDefinition {
@@ -343,6 +354,9 @@ pub(crate) fn bind_shortcut(
         ShortcutAction::SaveOrApply => cx.bind_keys([KeyBinding::new(spec, SaveOrApply, context)]),
         ShortcutAction::CloseCurrentTab => {
             cx.bind_keys([KeyBinding::new(spec, CloseCurrentTab, context)])
+        }
+        ShortcutAction::OpenInNewWindow => {
+            cx.bind_keys([KeyBinding::new(spec, OpenInNewWindow, context)])
         }
         ShortcutAction::ToggleConnectionBrowser => {
             cx.bind_keys([KeyBinding::new(spec, ToggleConnectionBrowser, context)])

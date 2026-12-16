@@ -204,6 +204,7 @@
     "close_all_tabs": "Close all tabs",
     "close_other_tabs": "Close other tabs",
     "close_tab": "Close tab",
+    "open_in_new_window": "Open in new window",
     "copied_cell": "Cell copied",
     "copied_field_name": "Field name copied",
     "copy": "Copy",
@@ -2205,6 +2206,14 @@
     "restore": "Restore",
     "close": "Close"
   },
+  "popout": {
+    "window_title": "%{title} — FluxDB",
+    "busy_blocked": "Wait for the current query or data operation to finish before opening in a new window.",
+    "single_tab_only": "This window only hosts one tab. Use the main window to open new tabs or settings.",
+    "connection_save_unsupported": "Saving to a connection is unavailable in a standalone window. Save as a SQL file instead.",
+    "open_failed": "Failed to open a new window: %{error}",
+    "ai_unsupported": "AI chat is available in the main window."
+  },
   "exit": {
     "title": "Quit FluxDB",
     "message": "Are you sure you want to quit? Unsaved changes may be lost.",
@@ -3870,6 +3879,8 @@
     "save_or_apply_detail": "Save the query or apply pending data changes",
     "close_current_tab": "Close current tab",
     "close_current_tab_detail": "Close the current tab",
+    "open_in_new_window": "Open in new window",
+    "open_in_new_window_detail": "Pop the current data or SQL editor tab into a new window",
     "toggle_connection_browser": "Toggle connection sidebar",
     "toggle_connection_browser_detail": "Show or hide the connection browser",
     "execute_or_apply": "Run / Apply",

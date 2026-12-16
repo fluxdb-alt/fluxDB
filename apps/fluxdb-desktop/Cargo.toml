@@ -101,6 +101,8 @@ windows = { version = "0.57", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# 读取 AppKit 窗口句柄，用于弹出窗口关闭时走原生 close 回调。
+raw-window-handle = "0.6"
 # Dock 图标与原生文件面板改用 objc2 系列：cocoa 0.26 的全部类型/方法已标记 deprecated，
 # 且 gpui-pre-apple 0.3.8 自身也已迁移到 objc2 0.6 / objc2-foundation 0.3.2，
 # 这里对齐到同一套类型，避免跨 crate 的 Objective-C 对象互操作。

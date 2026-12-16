@@ -13,6 +13,14 @@ enum SqlFileOpenSource {
 impl NavicatMain {
     /// 工具栏「打开本地 SQL 文件」：沿用当前查询页签的连接/库/schema。
     fn choose_local_sql_file(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         if self.query_files.loading {
             return;
         }
@@ -45,6 +53,14 @@ impl NavicatMain {
     /// 当前页签有工作区作用域时沿用；否则用首个连接及默认库；
     /// 没有任何连接时明确提示，不静默丢弃。
     fn open_sql_file_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         let mut seen = BTreeSet::new();
         let paths: Vec<PathBuf> = paths
             .into_iter()

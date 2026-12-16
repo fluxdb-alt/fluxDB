@@ -10,10 +10,32 @@ impl Render for NavicatMain {
                 self.tab_switcher_scroll_pending = false;
             }
         }
-        let window_title = tr("app.window_title");
+        let window_title = if self.popout_window {
+            let title = self
+                .controller
+                .state()
+                .active_tab()
+                .map(localized_tab_title)
+                .unwrap_or_else(|| tr("app.window_title").to_string());
+            tr("app.popout.window_title")
+                .to_string()
+                .replace("%{title}", &title)
+        } else {
+            tr("app.window_title").to_string()
+        };
         if window.window_title() != window_title {
             window.set_window_title(&window_title);
         }
+        if self.popout_window
+            && self.controller.state().tabs.is_empty()
+            && !self.popout_close_scheduled
+        {
+            self.popout_close_scheduled = true;
+            let window_handle = window.window_handle();
+            cx.spawn(async move |_, cx| close_popout_window(window_handle, cx))
+                .detach();
+        }
+        if !self.popout_window {
         if self.update_auto_check_pending {
             self.update_auto_check_pending = false;
             self.start_update_check(false, cx);
@@ -112,6 +134,7 @@ impl Render for NavicatMain {
             self.open_ai_chat(window, cx);
         }
         self.ai_chat_process(window, cx);
+        }
         let width = window.viewport_size().width;
         let compact = width < px(760.);
         let app_state = self.controller.state();
@@ -141,6 +164,18 @@ impl Render for NavicatMain {
             _ => None,
         });
         let colors = ui_colors_from_theme(self.theme_mode, cx);
+        let topbar_element = if self.popout_window {
+            popout_titlebar(&state, window, colors, cx).into_any_element()
+        } else {
+            topbar(
+                &state,
+                self.show_connection_browser,
+                window,
+                colors,
+                cx,
+            )
+            .into_any_element()
+        };
         // 任务中心关闭时不构建快照，避免每帧复制各任务日志。
         let task_center_rows = if self.task_center.open {
             self.task_center_rows()
@@ -281,6 +316,7 @@ impl Render for NavicatMain {
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::save_or_apply))
             .on_action(cx.listener(Self::close_current_tab))
+            .on_action(cx.listener(Self::open_in_new_window))
             .on_action(cx.listener(Self::toggle_connection_browser))
             .on_action(cx.listener(Self::execute_or_apply))
             .on_action(cx.listener(Self::split_query_pane_columns))
@@ -408,13 +444,7 @@ impl Render for NavicatMain {
                     });
                 },
             ))
-            .child(topbar(
-                &state,
-                self.show_connection_browser,
-                window,
-                colors,
-                cx,
-            ))
+            .child(topbar_element)
             // 工作区只分配工具栏与状态栏之间的剩余高度，内容不得反向撑大窗口布局。
             .child(
                 div()
@@ -432,7 +462,7 @@ impl Render for NavicatMain {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_hidden()
-                            .when(self.show_connection_browser, |this| {
+                            .when(!self.popout_window && self.show_connection_browser, |this| {
                                 this.child(sidebar(
                                     compact,
                                     connection_browser_width,
@@ -447,7 +477,7 @@ impl Render for NavicatMain {
                                     cx,
                                 ))
                             })
-                            .when(!self.show_connection_browser, |this| {
+                            .when(!self.popout_window && !self.show_connection_browser, |this| {
                                 this.child(connection_browser_restore_button(&state, colors, cx))
                             })
                             .child(
@@ -458,7 +488,9 @@ impl Render for NavicatMain {
                                     .h_full()
                                     .flex()
                                     .flex_col()
-                                    .child(tabs(compact, &state, self, window, colors, cx))
+                                    .when(!self.popout_window, |this| {
+                                        this.child(tabs(compact, &state, self, window, colors, cx))
+                                    })
                                     .child(
                                         content(&state, self, window, colors, cx)
                                             .debug_selector(|| "workspace-page".into()),

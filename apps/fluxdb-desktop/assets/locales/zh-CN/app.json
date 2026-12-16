@@ -204,6 +204,7 @@
     "close_all_tabs": "关闭全部标签页",
     "close_other_tabs": "关闭其他标签页",
     "close_tab": "关闭标签页",
+    "open_in_new_window": "在新窗口中打开",
     "copied_cell": "已复制单元格",
     "copied_field_name": "已复制字段名称",
     "copy": "复制",
@@ -2205,6 +2206,14 @@
     "restore": "还原",
     "close": "关闭"
   },
+  "popout": {
+    "window_title": "%{title} — FluxDB",
+    "busy_blocked": "请等待当前查询或数据操作完成后再在新窗口中打开。",
+    "single_tab_only": "此窗口只承载一个标签页，请在主窗口新建标签页或打开设置。",
+    "connection_save_unsupported": "独立窗口暂不支持保存到连接，请另存为 SQL 文件。",
+    "open_failed": "打开新窗口失败：%{error}",
+    "ai_unsupported": "AI 对话请在主窗口使用。"
+  },
   "exit": {
     "title": "退出 FluxDB",
     "message": "确定要退出吗？未保存的修改可能会丢失。",
@@ -3870,6 +3879,8 @@
     "save_or_apply_detail": "保存查询或应用当前数据修改",
     "close_current_tab": "关闭当前标签",
     "close_current_tab_detail": "关闭当前打开的标签页",
+    "open_in_new_window": "在新窗口中打开",
+    "open_in_new_window_detail": "把当前数据页或 SQL 编辑器标签弹出为独立窗口",
     "toggle_connection_browser": "切换连接侧边栏",
     "toggle_connection_browser_detail": "显示或隐藏左侧连接浏览器",
     "execute_or_apply": "执行 / 应用",

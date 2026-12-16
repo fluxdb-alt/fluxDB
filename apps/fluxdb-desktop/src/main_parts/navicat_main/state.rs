@@ -678,6 +678,12 @@ struct NavicatMain {
     pending_delete_backup: Option<PathBuf>,
     /// Windows 关闭确认弹框：点击自绘关闭按钮后先确认再退出（true = 弹框打开）。
     pending_exit_confirm: bool,
+    /// 是否为数据页 / SQL 编辑器弹出后的独立窗口（隐藏侧边栏、标签栏与全局入口）。
+    popout_window: bool,
+    /// 弹出窗口承载的标签页 ID；关闭窗口时据此走正常 CloseTab（含未保存确认与查询会话释放）。
+    popout_tab_id: Option<TabId>,
+    /// 弹出窗口已安排移除，避免渲染期重复调度。
+    popout_close_scheduled: bool,
     /// 表概览：搜索框在所有概览页签间共用，切页签时按当前页状态回填。
     object_list_search_input: Entity<InputState>,
     _object_list_search_subscription: Subscription,

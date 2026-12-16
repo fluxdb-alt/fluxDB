@@ -108,6 +108,14 @@ impl NavicatMain {
     }
 
     fn choose_query_save_connection(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.connection_save_unsupported").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         self.pending_query_save = None;
         self.pending_connection_query_save = Some(tab_id);
         if let Some((_, _, _, _, text)) = self.active_query_snapshot(cx) {
@@ -120,6 +128,14 @@ impl NavicatMain {
     }
 
     fn confirm_query_save_connection(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.connection_save_unsupported").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         let name = self.query_save_name_input.read(cx).value().trim().to_string();
         if name.is_empty() {
             self.show_message(tr("app.query.error.name_required").as_ref(), AppMessageKind::Warning, cx);
@@ -271,6 +287,14 @@ impl NavicatMain {
                 }));
             }
             QuerySaveTarget::Connection(id) => {
+                if self.popout_window {
+                    self.show_message(
+                        tr("app.popout.connection_save_unsupported").as_ref(),
+                        AppMessageKind::Warning,
+                        cx,
+                    );
+                    return;
+                }
                 let Some((_, connection_id, database, schema, text)) = self.active_query_snapshot(cx) else {
                     return;
                 };
