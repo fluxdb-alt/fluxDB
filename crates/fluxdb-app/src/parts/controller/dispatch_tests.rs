@@ -209,6 +209,51 @@ mod controller_dispatch_tests {
     }
 
     #[test]
+    fn popout_fork_and_detach_keep_tab_identity_without_closing_other_tabs() {
+        let mut controller = AppController::new();
+        let config = sqlite_draft("popout").into_config(ConnectionId(1));
+        controller.dispatch(AppCommand::ReplaceConnections(vec![config]));
+        let AppEvent::TabOpened(first_tab) =
+            controller.dispatch(AppCommand::OpenQueryEditor(ConnectionId(1)))
+        else {
+            panic!("first query tab must open");
+        };
+        let AppEvent::TabOpened(second_tab) =
+            controller.dispatch(AppCommand::OpenQueryEditor(ConnectionId(1)))
+        else {
+            panic!("second query tab must open");
+        };
+        controller.dispatch(AppCommand::SetTabDirty {
+            tab_id: first_tab,
+            dirty: true,
+        });
+        controller.dispatch(AppCommand::CloseTab(first_tab));
+        assert_eq!(controller.state().pending_dirty_tab_close, Some(first_tab));
+
+        let forked = controller
+            .fork_tab_for_popout(first_tab)
+            .expect("existing tab can be forked");
+        assert_eq!(forked.state().tabs.len(), 1);
+        assert_eq!(forked.state().tabs[0].id, first_tab);
+        assert_eq!(forked.state().active_tab, Some(first_tab));
+        assert!(forked.find_tab(first_tab).unwrap().dirty);
+        assert!(forked.state().pending_dirty_tab_close.is_none());
+        assert_eq!(controller.state().tabs.len(), 2);
+        assert_eq!(controller.state().pending_dirty_tab_close, Some(first_tab));
+
+        assert!(controller.detach_tab_for_popout(first_tab));
+        assert_eq!(controller.state().tabs.len(), 1);
+        assert_eq!(controller.state().tabs[0].id, second_tab);
+        assert_eq!(controller.state().active_tab, Some(second_tab));
+        assert!(controller.state().pending_dirty_tab_close.is_none());
+        assert!(controller.find_tab(first_tab).is_none());
+        assert_eq!(forked.state().tabs[0].id, first_tab);
+
+        assert!(controller.fork_tab_for_popout(first_tab).is_none());
+        assert!(!controller.detach_tab_for_popout(first_tab));
+    }
+
+    #[test]
     fn connection_tree_refresh_still_invalidates_completion_before_routing() {
         let mut controller = AppController::new();
         let config = sqlite_draft("completion").into_config(ConnectionId(1));

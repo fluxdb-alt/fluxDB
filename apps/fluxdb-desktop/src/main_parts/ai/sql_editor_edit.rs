@@ -63,6 +63,14 @@ impl NavicatMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.ai_unsupported").as_ref(),
+                AppMessageKind::Info,
+                cx,
+            );
+            return;
+        }
         if self.ai_chat.running.is_some()
             || self.ai_chat.loading
             || self.ai_chat._io.is_some()

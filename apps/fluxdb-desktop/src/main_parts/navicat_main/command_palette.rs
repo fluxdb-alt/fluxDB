@@ -227,6 +227,14 @@ impl NavicatMain {
     }
 
     fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         if self.new_connection_kind.is_some() {
             return;
         }

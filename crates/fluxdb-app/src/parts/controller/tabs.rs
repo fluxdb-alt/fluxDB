@@ -10,6 +10,38 @@ impl AppController {
         self.state.tabs.push(tab);
     }
 
+    /// 生成只包含指定标签页的控制器副本，用于把数据页 / SQL 编辑器弹出为独立窗口。
+    ///
+    /// 共享 `Arc` 字段（查询取消标志、补全缓存、ER 缓存等）随克隆保留；标签页 ID 不变，
+    /// 因此弹出窗口继续复用原标签页的查询会话与大字段内容归属。
+    pub fn fork_tab_for_popout(&self, tab_id: TabId) -> Option<AppController> {
+        let tab = self.state.tabs.iter().find(|tab| tab.id == tab_id)?.clone();
+        let mut forked = self.clone();
+        forked.state.tabs = vec![tab];
+        forked.state.active_tab = Some(tab_id);
+        forked.state.pending_dirty_tab_close = None;
+        forked.state.last_error = None;
+        Some(forked)
+    }
+
+    /// 把标签页从当前控制器移出但不释放查询会话或大字段内容。
+    ///
+    /// 供「在新窗口打开」使用：会话归属按标签页 ID 记录，由弹出窗口关闭时经 `CloseTab`
+    /// 释放；这里释放会提前关掉弹出窗口正在使用的会话。
+    pub fn detach_tab_for_popout(&mut self, tab_id: TabId) -> bool {
+        if !self.state.tabs.iter().any(|tab| tab.id == tab_id) {
+            return false;
+        }
+        self.state.tabs.retain(|tab| tab.id != tab_id);
+        if self.state.pending_dirty_tab_close == Some(tab_id) {
+            self.state.pending_dirty_tab_close = None;
+        }
+        if self.state.active_tab == Some(tab_id) {
+            self.state.active_tab = self.state.tabs.last().map(|tab| tab.id);
+        }
+        true
+    }
+
     /// 按终端会话复用 key 查找已打开的 tag 页（统一复用入口，不做 Redis 局部判断）。
     ///
     /// key 的比较统一在此完成；后续 MySQL / SSH 只需实现各自的 `session_key()`，

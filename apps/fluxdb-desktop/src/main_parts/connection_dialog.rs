@@ -51,6 +51,91 @@ fn connection_info_label(name: String, colors: UiColors) -> Stateful<Div> {
         .child(name)
 }
 
+/// 弹出窗口标题栏：显示当前标签标题与连接信息，保留拖拽移动/双击最大化与窗口控制。
+fn popout_titlebar(
+    state: &AppState,
+    window: &mut Window,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> impl IntoElement {
+    let title = state
+        .active_tab()
+        .map(|tab| {
+            let title = localized_tab_title(tab);
+            if tab.dirty {
+                format!("* {title}")
+            } else {
+                title
+            }
+        })
+        .unwrap_or_default();
+    let connection_info = state.active_tab().and_then(|tab| {
+        tab_workspace_scope(tab).map(|scope| connection_name(state, scope.connection_id))
+    });
+
+    div()
+        .h(px(36.))
+        .bg(colors.app_bg)
+        .border_b_1()
+        .border_color(colors.border)
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl(if cfg!(target_os = "macos") {
+            px(84.)
+        } else {
+            px(12.)
+        })
+        .pr_3()
+        .child(
+            div()
+                .flex_none()
+                .max_w(px(420.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(ui_text_size(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.text)
+                .child(title),
+        )
+        .when_some(connection_info, |this, name| {
+            this.child(
+                div()
+                    .flex_none()
+                    .max_w(px(260.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(ui_text_size(12.))
+                    .text_color(colors.muted)
+                    .child(name),
+            )
+        })
+        .child(
+            div()
+                .id("popout-window-drag")
+                .flex_1()
+                .h_full()
+                .when(cfg!(target_os = "windows"), |this| {
+                    this.window_control_area(WindowControlArea::Drag)
+                })
+                .when(!cfg!(target_os = "windows"), |this| {
+                    this.on_mouse_down(MouseButton::Left, |event, window, cx| {
+                        if event.click_count >= 2 {
+                            toggle_window_maximized(window);
+                        } else {
+                            window.start_window_move();
+                        }
+                        cx.stop_propagation();
+                    })
+                }),
+        )
+        .when(!cfg!(target_os = "macos"), |this| {
+            this.child(window_control_buttons(window, colors, cx, true))
+        })
+}
+
 /// 顶部栏：只保留原生窗口控制（红绿灯预留区）、侧边栏收起、首页与当前连接信息。
 /// 展开/收起两态内容不同：
 /// - 展开（show_connection_browser）：红绿灯 + 收起侧边栏 + 首页 + 连接信息。
@@ -210,7 +295,7 @@ fn topbar(
         // 最小化/最大化(还原)/关闭，否则 Windows/Linux 右上角无法关闭窗口。
         // macOS 走原生红绿灯（topbar 顶部 `pl(84.)` 预留区），不渲染。
         .when(!cfg!(target_os = "macos"), |this| {
-            this.child(window_control_buttons(window, colors, cx))
+            this.child(window_control_buttons(window, colors, cx, false))
         })
 }
 
@@ -258,6 +343,7 @@ fn window_control_buttons(
     window: &mut Window,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
+    popout: bool,
 ) -> impl IntoElement {
     // UiColors 非 Copy，闭包前先取出需要的 Rgba 值。
     let hover_bg = colors.hover;
@@ -335,8 +421,12 @@ fn window_control_buttons(
                 .child(app_icon_box(AppIcon::Close, 34., 16., muted))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.request_quit(cx);
+                    cx.listener(move |this, _, _, cx| {
+                        if popout {
+                            this.request_close_popout_window(cx);
+                        } else {
+                            this.request_quit(cx);
+                        }
                         cx.stop_propagation();
                     }),
                 ),

@@ -1,5 +1,13 @@
 impl NavicatMain {
     pub(crate) fn dispatch(&mut self, command: AppCommand, cx: &mut Context<Self>) -> AppEvent {
+        if self.popout_window && is_popout_blocked_command(&command) {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return AppEvent::TabActivated(self.controller.state().active_tab.unwrap_or(TabId(0)));
+        }
         self.capture_ai_chat_tab_source(&command);
         self.sync_settings_tab_dirty();
         if matches!(&command, AppCommand::ConfirmCloseDirtyTab(tab_id) if self.is_settings_tab(*tab_id)) {
@@ -24,7 +32,7 @@ impl NavicatMain {
         {
             self.auto_apply_data_changes(tab_id, cx);
         }
-        if self.controller.state().query_history != previous_query_history {
+        if !self.popout_window && self.controller.state().query_history != previous_query_history {
             let _ = self.storage.save_query_history(
                 &self
                     .controller
@@ -35,7 +43,7 @@ impl NavicatMain {
                     .collect::<Vec<_>>(),
             );
         }
-        if self.controller.state().redis_workbench_history != previous_redis_history {
+        if !self.popout_window && self.controller.state().redis_workbench_history != previous_redis_history {
             let _ = self.storage.save_redis_workbench_history(
                 &self
                     .controller
@@ -101,6 +109,10 @@ impl NavicatMain {
     /// 完成后经 `cx.notify()` 补显。
     fn load_persisted_history_in_background(&mut self, cx: &mut Context<Self>) {
         if self.persisted_history_loaded {
+            return;
+        }
+        if self.popout_window {
+            self.persisted_history_loaded = true;
             return;
         }
         self.persisted_history_loaded = true;

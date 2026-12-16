@@ -258,6 +258,7 @@ enum TableFolderMenuAction {
 enum TabMenuAction {
     CopyTableName,
     Pin,
+    PopOut,
     Close,
     CloseOthers,
     CloseAll,

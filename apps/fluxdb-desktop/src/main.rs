@@ -178,6 +178,7 @@ include!("main_parts/server_panel_widgets.rs");
 include!("main_parts/redis_server_panel.rs");
 include!("main_parts/mongo_server_panel.rs");
 include!("main_parts/content_views.rs");
+include!("main_parts/popout.rs");
 include!("main_parts/object_list.rs");
 include!("main_parts/query_plan_view.rs");
 include!("main_parts/mongo_collection.rs");

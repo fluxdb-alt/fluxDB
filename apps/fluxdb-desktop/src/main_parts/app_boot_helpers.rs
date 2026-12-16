@@ -1,11 +1,29 @@
+/// 定位承载主界面的窗口，跳过数据页 / SQL 编辑器弹出窗口。
+fn main_root_window(cx: &mut App) -> Option<gpui::WindowHandle<Root>> {
+    let windows = cx.windows();
+    for handle in windows {
+        let Some(root) = handle.downcast::<Root>() else {
+            continue;
+        };
+        let is_main = root
+            .read_with(&*cx, |root, cx| {
+                navicat_main_from_root(root)
+                    .is_some_and(|main| !main.read(cx).popout_window)
+            })
+            .unwrap_or(false);
+        if is_main {
+            return Some(root);
+        }
+    }
+    cx.active_window()
+        .or_else(|| cx.windows().into_iter().next())
+        .and_then(|handle| handle.downcast::<Root>())
+}
+
 /// 激活应用与主窗口（托盘、文件关联/第二实例转发共用）。
 fn activate_main_window(cx: &mut App) {
     cx.activate(true);
-    if let Some(window) = cx
-        .window_stack()
-        .and_then(|windows| windows.into_iter().next())
-        .or_else(|| cx.windows().into_iter().next())
-    {
+    if let Some(window) = main_root_window(cx) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     }
 }
@@ -219,12 +237,11 @@ fn app_assets_base_path() -> PathBuf {
 /// 把退出请求转给主窗口做未保存检查，由主窗口决定直接退出还是弹确认框；
 /// 拿不到主窗口（例如窗口已销毁）时无法确认，直接退出。
 fn request_app_quit(cx: &mut App) {
-    // macOS 关闭窗口只是隐藏到托盘，此时 active_window 可能为空，回退到窗口栈里的首个窗口。
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-        .and_then(|handle| handle.downcast::<Root>())
-    else {
+    if !windows_have_unsaved_work(&*cx) {
+        cx.quit();
+        return;
+    }
+    let Some(window) = main_root_window(cx) else {
         cx.quit();
         return;
     };
@@ -232,7 +249,10 @@ fn request_app_quit(cx: &mut App) {
         let Some(main) = navicat_main_from_root(root) else {
             return false;
         };
-        main.update(cx, |main, cx| main.request_quit(cx));
+        main.update(cx, |main, cx| {
+            main.pending_exit_confirm = true;
+            cx.notify();
+        });
         true
     });
     if !matches!(handled, Ok(true)) {
@@ -250,11 +270,7 @@ fn navicat_main_from_root(root: &Root) -> Option<Entity<NavicatMain>> {
 /// 刚启动或点击侧边栏后窗口可能没有焦点，此时视图内的 `on_action` 收不到快捷键；
 /// 与退出快捷键一样走应用级监听，再定位主窗口视图执行。
 fn open_quick_open_table_from_root(cx: &mut App) {
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-        .and_then(|handle| handle.downcast::<Root>())
-    else {
+    let Some(window) = main_root_window(cx) else {
         return;
     };
     let _ = window.update(cx, |root, window, cx| {
@@ -267,11 +283,7 @@ fn open_quick_open_table_from_root(cx: &mut App) {
 
 /// 应用级「统一命令面板」入口：与快速打开表相同，保证窗口没有焦点时也能打开。
 fn open_command_palette_from_root(cx: &mut App) {
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-        .and_then(|handle| handle.downcast::<Root>())
-    else {
+    let Some(window) = main_root_window(cx) else {
         return;
     };
     let _ = window.update(cx, |root, window, cx| {
@@ -283,11 +295,7 @@ fn open_command_palette_from_root(cx: &mut App) {
 }
 
 fn next_tab_from_root(cx: &mut App) {
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-        .and_then(|handle| handle.downcast::<Root>())
-    else {
+    let Some(window) = main_root_window(cx) else {
         return;
     };
     let _ = window.update(cx, |root, window, cx| {
@@ -299,11 +307,7 @@ fn next_tab_from_root(cx: &mut App) {
 }
 
 fn previous_tab_from_root(cx: &mut App) {
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-        .and_then(|handle| handle.downcast::<Root>())
-    else {
+    let Some(window) = main_root_window(cx) else {
         return;
     };
     let _ = window.update(cx, |root, window, cx| {
@@ -315,11 +319,7 @@ fn previous_tab_from_root(cx: &mut App) {
 }
 
 fn open_tab_switcher_from_root(cx: &mut App) {
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-        .and_then(|handle| handle.downcast::<Root>())
-    else {
+    let Some(window) = main_root_window(cx) else {
         return;
     };
     let _ = window.update(cx, |root, window, cx| {
@@ -334,11 +334,7 @@ fn open_tab_switcher_from_root(cx: &mut App) {
 
 /// ⌥1–⌥9 应用级入口：按编号激活当前工作区第 N 个标签。
 fn activate_tab_slot_from_root(cx: &mut App, slot: usize) {
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-        .and_then(|handle| handle.downcast::<Root>())
-    else {
+    let Some(window) = main_root_window(cx) else {
         return;
     };
     let _ = window.update(cx, |root, window, cx| {
@@ -353,11 +349,7 @@ fn activate_tab_slot_from_root(cx: &mut App, slot: usize) {
 
 /// 表快捷组应用级入口：按设置中的组下标触发表快捷组。
 fn open_table_shortcut_from_root(cx: &mut App, slot: usize) {
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-        .and_then(|handle| handle.downcast::<Root>())
-    else {
+    let Some(window) = main_root_window(cx) else {
         return;
     };
     let _ = window.update(cx, |root, window, cx| {
@@ -376,15 +368,15 @@ fn open_table_shortcut_from_root(cx: &mut App, slot: usize) {
 #[cfg(not(target_os = "macos"))]
 fn install_close_quit_confirm(window: &Window, cx: &mut App) {
     window.on_window_should_close(cx, |window, cx| {
+        if !windows_have_unsaved_work(cx) {
+            return true;
+        }
         let Some(root) = window.root::<Root>().flatten() else {
             return true;
         };
         let Some(main) = navicat_main_from_root(&root.read(cx)) else {
             return true;
         };
-        if !main.read(cx).has_unsaved_work() {
-            return true;
-        }
         main.update(cx, |main, cx| {
             main.pending_exit_confirm = true;
             cx.notify();
