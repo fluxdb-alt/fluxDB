@@ -15,16 +15,6 @@ fn settings_content(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
-    http_env_selected: Option<String>,
-    http_env_rows: &[HttpEnvVarRow],
-    http_env_inputs: (Entity<InputState>, Entity<InputState>),
-    http_env_sidebar: HttpEnvSidebarSection,
-    http_global_param_tab: HttpGlobalParamKind,
-    http_global_param_rows: &[HttpGlobalParamRow],
-    http_network_inputs: HttpNetworkInputs,
-    http_cookies: &[fluxdb_core::HttpCookie],
-    http_cookie_filter_input: &Entity<InputState>,
-    http_cookies_clear_armed: bool,
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -89,16 +79,6 @@ fn settings_content(
                                     clients,
                                     dangerous_actions_collapsed,
                                     data_groups,
-                                    http_env_selected,
-                                    http_env_rows,
-                                    http_env_inputs,
-                                    http_env_sidebar,
-                                    http_global_param_tab,
-                                    http_global_param_rows,
-                                    http_network_inputs,
-                                    http_cookies,
-                                    http_cookie_filter_input,
-                                    http_cookies_clear_armed,
                                     window,
                                     cx,
                                 )),
@@ -119,10 +99,11 @@ fn settings_section_available(section: SettingsPanelSection, settings: &Settings
 }
 
 fn settings_effective_section(section: SettingsPanelSection, settings: &Settings) -> SettingsPanelSection {
-    if settings_section_available(section, settings) {
-        section
-    } else {
+    // 环境管理已改为接口页弹框，设置页不再提供该分区；旧状态统一回落到功能模块。
+    if section == SettingsPanelSection::HttpEnvironments || !settings_section_available(section, settings) {
         SettingsPanelSection::Modules
+    } else {
+        section
     }
 }
 
@@ -159,9 +140,6 @@ fn settings_sidebar_groups(
             .active(section == active_section)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.settings_panel_section = section;
-                if section == SettingsPanelSection::HttpEnvironments {
-                    this.http_network_load_inputs(window, cx);
-                }
                 if section == SettingsPanelSection::AiAgents
                     && this.ai_agent_editor.is_none()
                     && !this.controller.state().ai_agents.is_empty()
@@ -190,12 +168,6 @@ fn settings_sidebar_groups(
                 item(SettingsPanelSection::Data),
                 item(SettingsPanelSection::ConnectionSecurity),
             ]),
-        );
-    }
-    if settings.http_enabled {
-        groups.push(
-            SidebarGroup::new(tr("app.settings.group.api_requests"))
-                .children([item(SettingsPanelSection::HttpEnvironments)]),
         );
     }
     groups.push(
@@ -350,18 +322,6 @@ fn settings_panel_header(
                     .child(tr("app.settings.modules.instant_note")),
             )
         })
-        .when(
-            active_section == SettingsPanelSection::HttpEnvironments,
-            |this| {
-                this.child(settings_section_header_actions(
-                    SettingsPanelSection::HttpEnvironments,
-                    &state.settings,
-                    &editor_draft,
-                    false,
-                    cx,
-                ))
-            },
-        )
         .when(active_section == SettingsPanelSection::About, |this| {
             this.child(settings_section_header_actions(
                 SettingsPanelSection::About,
@@ -408,16 +368,6 @@ fn settings_panel_body(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
-    _http_env_selected: Option<String>,
-    _http_env_rows: &[HttpEnvVarRow],
-    _http_env_inputs: (Entity<InputState>, Entity<InputState>),
-    _http_env_sidebar: HttpEnvSidebarSection,
-    _http_global_param_tab: HttpGlobalParamKind,
-    _http_global_param_rows: &[HttpGlobalParamRow],
-    http_network_inputs: HttpNetworkInputs,
-    _http_cookies: &[fluxdb_core::HttpCookie],
-    _http_cookie_filter_input: &Entity<InputState>,
-    _http_cookies_clear_armed: bool,
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -445,11 +395,8 @@ fn settings_panel_body(
             settings_personalization_panel(&editor_draft, colors, cx)
         }
         SettingsPanelSection::System => settings_system_panel(&editor_draft, colors, cx),
-        SettingsPanelSection::Modules => {
+        SettingsPanelSection::Modules | SettingsPanelSection::HttpEnvironments => {
             settings_modules_panel(state, &editor_draft, colors, cx)
-        }
-        SettingsPanelSection::HttpEnvironments => {
-            settings_http_network_panel(&editor_draft, http_network_inputs, colors, cx)
         }
         SettingsPanelSection::Data => {
             settings_data_panel(&editor_draft, clients, data_groups, colors, window, cx)

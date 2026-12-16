@@ -2379,7 +2379,7 @@ pm.request.body.update("changed-body");"#,
                     .cloned()
                     .expect("前置脚本编辑器必须已创建")
             },
-            r#"pm.sendRequest("{{base}}/csrf", function (err, res) {
+            r#"pm.sendRequest(pm.environment.get("baseUrl") + "/csrf", function (err, res) {
   if (err) { throw new Error(err); }
   pm.request.headers.set("X-CSRF", res.text());
 });"#,
@@ -3962,7 +3962,7 @@ pm.request.body.update("changed-body");"#,
         );
     }
 
-    /// 全局网络配置经设置页落盘；新请求默认继承并真的走全局代理。
+    /// 全局网络配置经环境管理弹框落盘；新请求默认继承并真的走全局代理。
     #[gpui::test]
     fn global_network_settings_persist_and_apply_to_requests(cx: &mut TestAppContext) {
         let (proxy_url, received) = spawn_proxy_server();
@@ -8042,40 +8042,6 @@ module.exports.md5 = function (value) { return cryptoJs.MD5(value).toString(); }
             redraw_and_bounds(cx, selector("settings-editor-save".into())).is_none(),
             "数据库模块关闭后不应渲染查询编辑器设置"
         );
-    }
-
-    #[gpui::test]
-    fn settings_network_page_saves_global_proxy(cx: &mut TestAppContext) {
-        let settings = Settings {
-            locale: "en".into(),
-            ..Default::default()
-        };
-        let (view, storage, cx) = launch_app(cx, settings);
-        click(cx, "打开设置", selector("home-settings".into()));
-        cx.update(|window, cx| {
-            view.update(cx, |app, cx| {
-                app.settings_panel_section = SettingsPanelSection::HttpEnvironments;
-                app.http_network_load_inputs(window, cx);
-            });
-        });
-        type_input(
-            cx,
-            &view,
-            |app| app.http_network_proxy_input.clone(),
-            "http://127.0.0.1:8080",
-        );
-        click(
-            cx,
-            "保存网络设置",
-            selector("settings-HttpEnvironments-save".into()),
-        );
-        let saved = wait_until(cx, "全局代理落盘", |_| {
-            storage
-                .load_settings()
-                .ok()
-                .filter(|saved| saved.http_network.proxy_url == "http://127.0.0.1:8080")
-        });
-        assert_eq!(saved.http_network.proxy_url, "http://127.0.0.1:8080");
     }
 
     #[gpui::test]

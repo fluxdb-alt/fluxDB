@@ -303,23 +303,6 @@ fn content(
             ],
             this.settings_dangerous_actions_collapsed,
             this.settings_data_groups_collapsed,
-            this.http_env_selected.clone(),
-            this.http_env_selected
-                .as_ref()
-                .and_then(|id| this.http_env_rows.get(id))
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-            (
-                this.http_env_name_input.clone(),
-                this.http_env_base_input.clone(),
-            ),
-            this.http_env_sidebar,
-            this.http_global_param_tab,
-            &this.http_global_param_rows,
-            this.http_network_inputs(),
-            &this.http_cookies,
-            &this.http_cookie_filter_input,
-            this.http_cookies_clear_armed,
             window,
             cx,
         ),

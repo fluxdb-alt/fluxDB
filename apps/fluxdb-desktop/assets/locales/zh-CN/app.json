@@ -4027,8 +4027,8 @@
     "settings_cookie_jar": "使用 Cookie jar",
     "settings_cookie_jar_help": "关闭后本次请求不读取也不保存 Cookie。",
     "settings_use_global": "使用全局网络配置",
-    "settings_use_global_help": "开启后忽略本请求的超时、代理、证书与 Cookie 设置，统一使用设置中的全局网络配置。",
-    "settings_global_hint": "当前请求继承全局网络配置；可在「API 环境 → 网络」中修改。",
+    "settings_use_global_help": "开启后忽略本请求的超时、代理、证书与 Cookie 设置，统一使用全局网络配置。",
+    "settings_global_hint": "当前请求继承全局网络配置；关闭「使用全局网络配置」可单独配置本请求，全局配置在接口页「环境管理 → 网络」中修改。",
     "code": "代码",
     "console": "控制台",
     "console_empty": "暂无脚本日志",
@@ -4487,7 +4487,6 @@
       "overview": "概览",
       "general": "通用",
       "database_client": "数据库客户端",
-      "api_requests": "API 请求",
       "ai_assistant": "AI 助手",
       "application": "应用"
     },

@@ -4028,7 +4028,7 @@
     "settings_cookie_jar_help": "When off, this request neither reads nor stores cookies.",
     "settings_use_global": "Use global network settings",
     "settings_use_global_help": "When on, this request ignores its own timeout, proxy, certificate, and cookie settings and uses the global network settings.",
-    "settings_global_hint": "This request inherits the global network settings; edit them under API Environments → Network.",
+    "settings_global_hint": "This request inherits the global network settings. Turn off Use global network settings to configure this request separately; edit global settings under Environment Manager → Network.",
     "code": "Code",
     "console": "Console",
     "console_empty": "No script logs",
@@ -4487,7 +4487,6 @@
       "overview": "Overview",
       "general": "General",
       "database_client": "Database client",
-      "api_requests": "API requests",
       "ai_assistant": "AI assistant",
       "application": "Application"
     },

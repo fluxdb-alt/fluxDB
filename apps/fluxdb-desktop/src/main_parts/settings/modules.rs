@@ -15,7 +15,6 @@ fn settings_modules_panel(
         (SettingsPanelSection::ConnectionSecurity, AppIcon::Key),
         (SettingsPanelSection::DatabaseSupport, AppIcon::Database),
     ];
-    let http_links = [(SettingsPanelSection::HttpEnvironments, AppIcon::Globe)];
     div()
         .flex()
         .flex_col()
@@ -46,7 +45,7 @@ fn settings_modules_panel(
                 &settings.http_environments.len().to_string(),
             ),
             tr("app.settings.modules.http_off_note"),
-            &http_links,
+            &[],
             |settings, checked| settings.http_enabled = checked,
             colors,
             cx,
@@ -90,6 +89,7 @@ fn settings_modules_card(
     } else {
         colors.muted
     };
+    let has_links = !links.is_empty();
     let mut link_row = div().flex().items_center().gap_2().flex_wrap();
     for (section, link_icon) in links {
         let section = *section;
@@ -109,11 +109,8 @@ fn settings_modules_card(
                     .child(settings_section_label(section))
                     .child(app_icon(AppIcon::ChevronRight, 11., colors.muted)),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, _window, cx| {
                 this.settings_panel_section = section;
-                if section == SettingsPanelSection::HttpEnvironments {
-                    this.http_network_load_inputs(window, cx);
-                }
                 cx.notify();
             })),
         );
@@ -233,7 +230,7 @@ fn settings_modules_card(
                         .child(stats),
                 ),
         )
-        .when(checked, |this| {
+        .when(checked && has_links, |this| {
             this.child(
                 div()
                     .px_4()

@@ -393,44 +393,6 @@ fn http_network_setting_row(
         .child(div().flex_none().child(control))
 }
 
-/// 设置页「网络与代理」：只展示全局网络配置，环境/参数/Cookie 仍从 API 请求的环境管理进入。
-fn settings_http_network_panel(
-    draft: &Settings,
-    inputs: HttpNetworkInputs,
-    colors: UiColors,
-    cx: &mut Context<NavicatMain>,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            settings_panel_group(tr("app.http.env.network"), colors)
-                .child(
-                    div()
-                        .px_4()
-                        .py_2()
-                        .text_size(ui_text_size(11.))
-                        .text_color(colors.muted)
-                        .child(tr("app.http.env.network_help")),
-                )
-                .child(
-                    div()
-                        .px_4()
-                        .py_3()
-                        .flex()
-                        .flex_col()
-                        .gap_4()
-                        .child(http_network_settings_rows(
-                            &draft.http_network,
-                            &inputs,
-                            colors,
-                            cx,
-                        )),
-                ),
-        )
-}
-
 /// 全局网络配置：所有勾选「使用全局网络配置」的请求共用。
 fn http_network_settings_form(
     settings: &fluxdb_core::HttpTransportSettings,
@@ -1986,7 +1948,7 @@ impl NavicatMain {
         }
     }
 
-    /// 发送时使用的变量表：普通变量取设置。
+    /// 发送时使用的变量表：普通变量取设置，前置 URL 作为内置 `baseUrl` 注入。
     fn http_env_values_for_send(&mut self, id: &str) -> BTreeMap<String, String> {
         self.controller
             .state()
@@ -1994,13 +1956,7 @@ impl NavicatMain {
             .http_environments
             .iter()
             .find(|env| env.id == id)
-            .map(|env| {
-                env.variables
-                    .iter()
-                    .filter(|var| !var.name.trim().is_empty())
-                    .map(|var| (var.name.clone(), var.value.clone()))
-                    .collect()
-            })
+            .map(fluxdb_app::http_environment_variables)
             .unwrap_or_default()
     }
 

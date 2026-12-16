@@ -138,6 +138,26 @@ fn push_template_segments(
     push_literal(segments, rest);
 }
 
+/// 按当前环境组装发送与脚本共用的变量表。
+///
+/// 前置 URL 以 `baseUrl` 作为内置变量注入，模板 `{{baseUrl}}` 与脚本
+/// `pm.environment.get("baseUrl")` 都能直接读取；显式变量同名时覆盖它。
+pub fn http_environment_variables(
+    env: &fluxdb_core::HttpEnvironment,
+) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    let base_url = env.base_url.trim();
+    if !base_url.is_empty() {
+        vars.insert("baseUrl".to_string(), base_url.to_string());
+    }
+    for var in &env.variables {
+        if !var.name.trim().is_empty() {
+            vars.insert(var.name.clone(), var.value.clone());
+        }
+    }
+    vars
+}
+
 /// 解析 `.env` 风格的行：`NAME=VALUE`。
 ///
 /// 空行与 `#` 开头的行跳过；`NAME` 去空白，`VALUE` 原样保留（不 trim，避免吞掉
@@ -274,6 +294,41 @@ mod http_env_tests {
         assert_eq!(segments[0].name.as_deref(), Some("base"));
         assert_eq!(segments[0].text, "https://example.com");
         assert!(!segments[0].missing);
+    }
+
+    #[test]
+    fn environment_variables_include_base_url_and_keep_explicit_override() {
+        let env = fluxdb_core::HttpEnvironment {
+            base_url: " https://api.example.com ".into(),
+            variables: vec![
+                fluxdb_core::HttpEnvironmentVariable {
+                    name: "token".into(),
+                    value: "t-1".into(),
+                },
+                fluxdb_core::HttpEnvironmentVariable {
+                    name: "baseUrl".into(),
+                    value: "https://override.example.com".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let resolved = http_environment_variables(&env);
+        assert_eq!(
+            resolved.get("baseUrl").map(String::as_str),
+            Some("https://override.example.com")
+        );
+        assert_eq!(resolved.get("token").map(String::as_str), Some("t-1"));
+
+        let only_base = fluxdb_core::HttpEnvironment {
+            base_url: "https://api.example.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            http_environment_variables(&only_base)
+                .get("baseUrl")
+                .map(String::as_str),
+            Some("https://api.example.com")
+        );
     }
 
     #[test]
