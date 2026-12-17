@@ -117,6 +117,15 @@ After installation, choose "Add connection", select a database type, enter the c
 
 ## Latest changes
 
+### v0.1.23
+
+- **DuckDB support**: a built-in connector for local `.duckdb` files and `:memory:`, with persistent per-file instances, table browsing/editing, schema/index/foreign-key/constraint metadata, DuckLake, initialization SQL and query timeout.
+- **Open local files directly**: open CSV, TSV, TXT, Excel, Parquet and JSON/NDJSON files with DuckDB queries and table views. CSV/TSV/TXT/JSON are editable; Parquet and Excel are read-only.
+- **Query controls**: cancel running statements, enforce statement timeouts, and view `EXPLAIN (FORMAT JSON)` execution plans.
+- **AI and fixes**: DuckDB AI SQL policy blocks extension loading and arbitrary local file functions; hidden unsupported DuckDB menus, and fixed cleared DuckLake options remaining in saved connections.
+
+[Full release notes](./release-notes/v0.1.23/en.md) · [All releases](https://github.com/fluxdb-alt/fluxDB/releases)
+
 ### v0.1.22-http.1 (preview build)
 
 A special branch build from `feat/http-client`, independent of the stable release and not part of the auto-update channel. Adds a built-in HTTP / API request workbench: collections, environments and variables, multiple auth schemes, JavaScript scripts, Cookie Jar, WebSocket debugging, response timing analysis, and OpenAPI / Swagger / Postman / HAR / cURL / YApi / custom-script import and export.

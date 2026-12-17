@@ -117,6 +117,15 @@ MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖�
 
 ## 最近更新
 
+### v0.1.23
+
+- **DuckDB 支持**：新增内置连接器，支持本地 `.duckdb` 文件与 `:memory:`，持久复用文件实例；支持表浏览与编辑、Schema / 索引 / 外键 / 约束元数据、DuckLake、初始化 SQL 与查询超时。
+- **本地文件直开**：支持直接打开 CSV、TSV、TXT、Excel、Parquet 与 JSON / NDJSON 文件并按表查询展示；CSV / TSV / TXT / JSON 可编辑，Parquet 与 Excel 只读。
+- **查询控制**：支持中断取消、语句超时，以及 `EXPLAIN (FORMAT JSON)` 可视化执行计划。
+- **AI 与修复**：DuckDB AI SQL 策略拦截扩展加载与任意本地文件读取；隐藏 DuckDB 不支持的菜单，修复编辑连接清空 DuckLake 选项后旧配置残留。
+
+[完整更新说明](./release-notes/v0.1.23/zh-CN.md) · [历史版本](https://github.com/fluxdb-alt/fluxDB/releases)
+
 ### v0.1.22-http.1（特殊分支预览）
 
 基于 `feat/http-client` 分支构建的独立预发布版本，与正式版本互不影响，也不参与应用内自动更新。新增内置 HTTP / API 请求工作台：集合、环境与变量、多种鉴权、JavaScript 脚本、Cookie Jar、WebSocket 调试、响应耗时分析，以及 OpenAPI / Swagger / Postman / HAR / cURL / YApi / 自定义脚本导入导出。
