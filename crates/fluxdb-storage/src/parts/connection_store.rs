@@ -79,6 +79,7 @@ pub(crate) fn kind_to_str(kind: DatabaseKind) -> &'static str {
         DatabaseKind::TiDb => "tidb",
         DatabaseKind::MariaDb => "mariadb",
         DatabaseKind::Sqlite => "sqlite",
+        DatabaseKind::DuckDb => "duckdb",
         DatabaseKind::MongoDb => "mongo",
         DatabaseKind::Redis => "redis",
         DatabaseKind::Postgres => "postgres",
@@ -97,6 +98,7 @@ pub(crate) fn kind_from_str(value: &str) -> Option<DatabaseKind> {
         "tidb" => Some(DatabaseKind::TiDb),
         "mariadb" => Some(DatabaseKind::MariaDb),
         "sqlite" => Some(DatabaseKind::Sqlite),
+        "duckdb" => Some(DatabaseKind::DuckDb),
         "mongo" => Some(DatabaseKind::MongoDb),
         "redis" => Some(DatabaseKind::Redis),
         "postgres" => Some(DatabaseKind::Postgres),
@@ -124,6 +126,8 @@ mod kind_storage_tests {
         );
         assert_eq!(kind_to_str(DatabaseKind::ClickHouse), "clickhouse");
         assert_eq!(kind_from_str("clickhouse"), Some(DatabaseKind::ClickHouse));
+        assert_eq!(kind_to_str(DatabaseKind::DuckDb), "duckdb");
+        assert_eq!(kind_from_str("duckdb"), Some(DatabaseKind::DuckDb));
     }
 }
 
@@ -256,7 +260,7 @@ fn from_config(connection: &ConnectionConfig) -> Result<StoredInsert> {
             None,
             database.clone(),
         ),
-        Endpoint::SqliteFile { path, .. } => {
+        Endpoint::SqliteFile { path } | Endpoint::DuckDbFile { path } => {
             // serde 对 PathBuf 同样要求合法 UTF-8（非 UTF-8 直接报错），此处保持一致：
             // 宁可明确失败，也不做 lossy 转换把路径悄悄改掉。
             let path = path.to_str().ok_or_else(|| {
@@ -339,7 +343,10 @@ fn to_config(row: StoredRow) -> Result<ConnectionConfig> {
             let path = row.file_path.ok_or_else(|| {
                 Error::new(ErrorKind::Internal, format!("连接 {} 缺少文件路径", row.id))
             })?;
-            Endpoint::SqliteFile { path: path.into() }
+            match kind {
+                DatabaseKind::DuckDb => Endpoint::DuckDbFile { path: path.into() },
+                _ => Endpoint::SqliteFile { path: path.into() },
+            }
         }
         ENDPOINT_URI => {
             let uri = row.uri.ok_or_else(|| {

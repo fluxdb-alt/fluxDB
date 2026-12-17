@@ -1102,6 +1102,7 @@ fn format_sql_with_options(sql: &str, dialect: DatabaseKind) -> String {
                 | DatabaseKind::TiDb
                 | DatabaseKind::MariaDb
                 | DatabaseKind::Sqlite
+                | DatabaseKind::DuckDb
                 | DatabaseKind::MongoDb
                 | DatabaseKind::Redis
                 | DatabaseKind::Postgres

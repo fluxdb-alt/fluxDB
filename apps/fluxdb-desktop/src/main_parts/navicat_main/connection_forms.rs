@@ -79,6 +79,11 @@ impl NavicatMain {
                         .options
                         .remove(fluxdb_core::ACCESS_LEVEL_OPTION);
                 }
+                // DuckDB 的 DuckLake / 初始化 SQL / 查询超时由表单完整重建：清空输入框后
+                // 草稿不再生成对应键，不先删旧值会导致旧配置残留在连接里。
+                if config.kind == DatabaseKind::DuckDb {
+                    strip_duckdb_form_options(&mut config.options);
+                }
                 // ClickHouse 的扁平 TLS/SSH 键同样由表单完整重建：关闭开关后草稿不再
                 // 生成这些键，不先清旧值会残留并继续拨号到旧隧道/旧证书。
                 if config.kind == DatabaseKind::ClickHouse {
@@ -489,6 +494,10 @@ impl NavicatMain {
             ConnectionField::DamengApplicationName => form.dameng_application_name = value,
             ConnectionField::UrlParams => form.url_params = value,
             ConnectionField::SqlitePath => form.sqlite_path = value,
+            ConnectionField::DuckDbDuckLakeCatalog => form.duckdb_ducklake_catalog = value,
+            ConnectionField::DuckDbDuckLakeDataPath => form.duckdb_ducklake_data_path = value,
+            ConnectionField::DuckDbInitSql => form.duckdb_init_sql = value,
+            ConnectionField::DuckDbQueryTimeout => form.duckdb_query_timeout_secs = value,
             ConnectionField::MongoAuthDb => form.mongo_auth_db = value,
             ConnectionField::TlsCa => form.tls_ca = value,
             ConnectionField::TlsClientCert => form.tls_client_cert = value,
@@ -622,11 +631,22 @@ impl NavicatMain {
     }
 
     fn choose_sqlite_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_duckdb = self.new_connection_kind == Some(DatabaseKind::DuckDb);
+        let prompt_key = if is_duckdb {
+            "app.connection.picker.duckdb"
+        } else {
+            "app.connection.picker.sqlite"
+        };
+        let error_key = if is_duckdb {
+            "app.connection.error.file_picker"
+        } else {
+            "app.connection.error.sqlite_picker"
+        };
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(tr("app.connection.picker.sqlite").into()),
+            prompt: Some(tr(prompt_key)),
         });
         self._file_picker_task = Some(cx.spawn_in(window, async move |view, cx| {
             let result = receiver.await;
@@ -649,14 +669,14 @@ impl NavicatMain {
                     Ok(Ok(None)) => {}
                     Ok(Err(error)) => {
                         this.new_connection_form.test_status = Some(ConnectionTestStatus::Error(
-                            tr("app.connection.error.sqlite_picker")
+                            tr(error_key)
                                 .replace("%{error}", &error.to_string()),
                         ));
                         cx.notify();
                     }
                     Err(error) => {
                         this.new_connection_form.test_status = Some(ConnectionTestStatus::Error(
-                            tr("app.connection.error.sqlite_picker")
+                            tr(error_key)
                                 .replace("%{error}", &error.to_string()),
                         ));
                         cx.notify();
@@ -797,6 +817,11 @@ impl NavicatMain {
             DatabaseKind::Sqlite => {
                 if form.sqlite_path.trim().is_empty() {
                     return Err(tr("app.connection.error.sqlite_path_required").to_string());
+                }
+            }
+            DatabaseKind::DuckDb => {
+                if form.sqlite_path.trim().is_empty() {
+                    return Err(tr("app.connection.error.duckdb_path_required").to_string());
                 }
             }
             DatabaseKind::ClickHouse => {
@@ -1008,6 +1033,9 @@ impl NavicatMain {
             },
             // SQLite 的只读直接落到驱动打开标志，服务端层面真正拒绝写入。
             DatabaseKind::Sqlite => Endpoint::SqliteFile {
+                path: form.sqlite_path.trim().into(),
+            },
+            DatabaseKind::DuckDb => Endpoint::DuckDbFile {
                 path: form.sqlite_path.trim().into(),
             },
             DatabaseKind::MongoDb => Endpoint::Tcp {
@@ -1261,7 +1289,7 @@ impl NavicatMain {
         form.password = parsed.password;
         match kind {
             DatabaseKind::Oracle => form.oracle_service_name = parsed.database,
-            DatabaseKind::Sqlite => {}
+            DatabaseKind::Sqlite | DatabaseKind::DuckDb => {}
             _ => form.database = parsed.database,
         }
         if matches!(
@@ -1332,6 +1360,17 @@ fn parse_sql_connection_uri(raw: &str) -> Result<ParsedSqlConnectionUri, String>
     })
 }
 
+fn strip_duckdb_form_options(options: &mut std::collections::BTreeMap<String, String>) {
+    for key in [
+        fluxdb_core::DUCKDB_DUCKLAKE_CATALOG_OPTION,
+        fluxdb_core::DUCKDB_DUCKLAKE_DATA_PATH_OPTION,
+        fluxdb_core::DUCKDB_INIT_SQL_OPTION,
+        fluxdb_core::DUCKDB_QUERY_TIMEOUT_SECS_OPTION,
+    ] {
+        options.remove(key);
+    }
+}
+
 /// 连接串里的用户名/密码/库名可能带 `%40` 等转义，回填前先解码。
 fn percent_decode_uri_component(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -1379,5 +1418,23 @@ mod sql_connection_uri_tests {
     fn decodes_percent_escapes_without_touching_plain_text() {
         assert_eq!(percent_decode_uri_component("a%2Fb"), "a/b");
         assert_eq!(percent_decode_uri_component("plain"), "plain");
+    }
+}
+
+#[cfg(test)]
+mod duckdb_form_option_tests {
+    use super::strip_duckdb_form_options;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn clearing_duckdb_inputs_removes_saved_options() {
+        let mut options = BTreeMap::from([
+            ("duckdb_ducklake_catalog".to_string(), "meta.ducklake".to_string()),
+            ("duckdb_init_sql".to_string(), "SET threads = 2".to_string()),
+            ("color".to_string(), "blue".to_string()),
+        ]);
+        strip_duckdb_form_options(&mut options);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options.get("color").map(String::as_str), Some("blue"));
     }
 }

@@ -604,6 +604,7 @@ struct AiSqlSessionGuard {
 impl Drop for AiSqlSessionGuard {
     fn drop(&mut self) {
         fluxdb_connectors::pg_close_query_session(self.connection_id, self.session_id);
+        fluxdb_connectors::duckdb_close_query_session(self.connection_id, self.session_id);
     }
 }
 

@@ -1037,12 +1037,12 @@ fn close_query_pane_modal(colors: UiColors, cx: &mut Context<NavicatMain>) -> im
 }
 
 fn apply_data_changes_modal(
-    preview: (TabId, usize, usize, String),
+    preview: (TabId, usize, usize, String, bool),
     submitting: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> impl IntoElement {
-    let (tab_id, change_count, statement_count, sql) = preview;
+    let (tab_id, change_count, statement_count, sql, is_local_file) = preview;
     let sql_for_copy = sql.clone();
     let mut sql_lines = div()
         .flex()
@@ -1122,7 +1122,13 @@ fn apply_data_changes_modal(
                                     div()
                                         .text_size(ui_text_size(12.))
                                         .text_color(colors.muted)
-                                        .child(
+                                        .child(if is_local_file {
+                                            tr("app.confirm.apply_local_file_changes_summary")
+                                                .replace(
+                                                    "%{changes}",
+                                                    &change_count.to_string(),
+                                                )
+                                        } else {
                                             tr("app.confirm.apply_changes_summary")
                                                 .replace(
                                                     "%{changes}",
@@ -1131,8 +1137,8 @@ fn apply_data_changes_modal(
                                                 .replace(
                                                     "%{statements}",
                                                     &statement_count.to_string(),
-                                                ),
-                                        ),
+                                                )
+                                        }),
                                 ),
                         )
                         .child(
@@ -1182,21 +1188,23 @@ fn apply_data_changes_modal(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            Button::new("apply-data-changes-copy-sql")
-                                .label(tr("app.confirm.copy_sql"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        sql_for_copy.clone(),
-                                    ));
-                                    this.show_message(
-                                        tr("app.confirm.copied_pending_sql"),
-                                        AppMessageKind::Success,
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                })),
-                        )
+                        .when(!is_local_file, |this| {
+                            this.child(
+                                Button::new("apply-data-changes-copy-sql")
+                                    .label(tr("app.confirm.copy_sql"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            sql_for_copy.clone(),
+                                        ));
+                                        this.show_message(
+                                            tr("app.confirm.copied_pending_sql"),
+                                            AppMessageKind::Success,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()

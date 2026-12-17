@@ -85,7 +85,8 @@ fn query_plan_toolbar(
             tr("app.query.plan.source").to_string(),
             match plan.source {
                 fluxdb_app::QueryPlanSource::MySqlJson
-                | fluxdb_app::QueryPlanSource::PostgresJson => "EXPLAIN JSON".to_string(),
+                | fluxdb_app::QueryPlanSource::PostgresJson
+                | fluxdb_app::QueryPlanSource::DuckDbJson => "EXPLAIN JSON".to_string(),
                 fluxdb_app::QueryPlanSource::SqliteQueryPlan => {
                     "EXPLAIN QUERY PLAN".to_string()
                 }

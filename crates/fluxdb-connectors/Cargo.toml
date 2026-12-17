@@ -46,6 +46,8 @@ encoding_rs = "0.8"
 calamine = { version = "0.40", features = ["dates"] }
 mongodb = { version = "3.7", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 json5 = "1"
+# DuckDB 嵌入式分析引擎（本地文件/内存库直开）；bundled 避免分发动态库。
+duckdb = { version = "=1.20000.1", default-features = false, features = ["bundled", "parquet", "json", "vtab"] }
 
 [dev-dependencies]
 # 生成 xlsx 夹具，验证 Excel 导入的单元格类型转换。

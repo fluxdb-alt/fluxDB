@@ -145,7 +145,7 @@ fn mongo_connect(config: &ConnectionConfig) -> fluxdb_core::Result<MongoClient> 
             let uri = match &config.endpoint {
                 Endpoint::Uri { uri } => uri.clone(),
                 Endpoint::Tcp { host, port, .. } => format!("mongodb://{host}:{port}"),
-                Endpoint::SqliteFile { .. } => {
+                Endpoint::SqliteFile { .. } | Endpoint::DuckDbFile { .. } => {
                     return Err(Error::new(ErrorKind::Connection, "MongoDB does not support file-based connections"))
                 }
             };

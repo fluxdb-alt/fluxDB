@@ -21,6 +21,9 @@ pub enum DatabaseKind {
     /// SQL 表面接近 MySQL（反引号标识符、`LIMIT/OFFSET`），但不是 MySQL 协议族；
     /// 更新/删除是异步 mutation，行编辑与结构变更必须按能力单独判定。
     ClickHouse,
+    /// DuckDB：嵌入式分析引擎，无服务端，直接打开本地数据库文件或内存库，
+    /// 并可通过表函数直读 CSV/Parquet/JSON/Excel。
+    DuckDb,
 }
 
 impl DatabaseKind {
@@ -57,6 +60,7 @@ impl DatabaseKind {
                 | DatabaseKind::Dameng
                 | DatabaseKind::SqlServer
                 | DatabaseKind::Oracle
+                | DatabaseKind::DuckDb
         )
     }
 
@@ -664,6 +668,15 @@ impl ConnectionDraft {
 
 pub const SQLITE_ATTACHED_DATABASE_OPTION_PREFIX: &str = "sqlite.attach.";
 
+/// DuckDB 连接级启动配置：实例首次打开时执行一次初始化 SQL。
+pub const DUCKDB_INIT_SQL_OPTION: &str = "duckdb_init_sql";
+/// 可选 DuckLake 元数据目录（本地 catalog 文件或 postgres 连接串）。
+pub const DUCKDB_DUCKLAKE_CATALOG_OPTION: &str = "duckdb_ducklake_catalog";
+/// DuckLake 数据路径覆盖（可选；为空时使用 catalog 内记录的数据路径）。
+pub const DUCKDB_DUCKLAKE_DATA_PATH_OPTION: &str = "duckdb_ducklake_data_path";
+/// 单条 DuckDB 语句查询超时（秒，0 或缺省表示不设限）。
+pub const DUCKDB_QUERY_TIMEOUT_SECS_OPTION: &str = "duckdb_query_timeout_secs";
+
 pub fn sqlite_attached_database_option_key(database: &str) -> String {
     format!("{SQLITE_ATTACHED_DATABASE_OPTION_PREFIX}{database}")
 }
@@ -709,6 +722,10 @@ pub enum Endpoint {
         database: Option<String>,
     },
     SqliteFile {
+        path: PathBuf,
+    },
+    /// DuckDB 本地数据库文件；路径为 `:memory:` 时使用内存库。
+    DuckDbFile {
         path: PathBuf,
     },
     Uri {

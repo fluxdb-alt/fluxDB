@@ -18,6 +18,7 @@ use sqlparser::ast::{
 use std::ops::ControlFlow;
 
 mod dameng;
+mod duckdb;
 mod mysql;
 mod oracle;
 mod postgres;
@@ -25,6 +26,7 @@ mod sqlite;
 mod sqlserver;
 
 pub use dameng::DAMENG;
+pub use duckdb::DUCKDB;
 pub use mysql::{CLICKHOUSE, MARIADB, MYSQL};
 pub use oracle::ORACLE;
 pub use postgres::POSTGRES;
@@ -134,6 +136,7 @@ pub fn policy_for(kind: DatabaseKind) -> Option<&'static dyn SqlPolicy> {
         DatabaseKind::MariaDb => Some(&MARIADB),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => Some(&POSTGRES),
         DatabaseKind::Sqlite => Some(&SQLITE),
+        DatabaseKind::DuckDb => Some(&DUCKDB),
         DatabaseKind::SqlServer => Some(&SQLSERVER),
         DatabaseKind::Dameng => Some(&DAMENG),
         DatabaseKind::Oracle => Some(&ORACLE),
@@ -756,6 +759,7 @@ mod tests {
             DatabaseKind::TiDb,
             DatabaseKind::Postgres,
             DatabaseKind::Sqlite,
+            DatabaseKind::DuckDb,
             DatabaseKind::SqlServer,
             DatabaseKind::Dameng,
         ] {
@@ -771,6 +775,7 @@ mod tests {
             DatabaseKind::MySql,
             DatabaseKind::Postgres,
             DatabaseKind::Sqlite,
+            DatabaseKind::DuckDb,
             DatabaseKind::SqlServer,
             DatabaseKind::Dameng,
         ] {
@@ -780,6 +785,21 @@ mod tests {
                 SqlRisk::ReadOnly,
                 "{kind:?}"
             );
+        }
+    }
+
+    #[test]
+    fn duckdb_policy_denies_local_file_functions() {
+        let policy = policy_for(DatabaseKind::DuckDb).expect("duckdb policy");
+        assert_eq!(policy.label(), "duckdb");
+        match analyze_sql("SELECT * FROM read_csv('/tmp/people.csv')", policy) {
+            SqlRisk::RequiresAuthorization { reasons } => assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.starts_with("denied_function:")),
+                "{reasons:?}"
+            ),
+            other => panic!("expected denied function, got {other:?}"),
         }
     }
 }

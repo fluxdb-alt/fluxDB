@@ -17,7 +17,7 @@ fn app_completion_dialect(kind: DatabaseKind) -> &'static dyn CompletionDialect 
             &fluxdb_completion::MYSQL
         }
         DatabaseKind::ClickHouse => &fluxdb_completion::CLICKHOUSE,
-        DatabaseKind::Sqlite => &fluxdb_completion::SQLITE,
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => &fluxdb_completion::SQLITE,
         DatabaseKind::Postgres | DatabaseKind::Kingbase => &fluxdb_completion::POSTGRES,
         DatabaseKind::Dameng => &fluxdb_completion::DAMENG,
         DatabaseKind::SqlServer => &fluxdb_completion::SQLSERVER,
@@ -77,7 +77,7 @@ impl<'a> IndexMetadataSource<'a> {
         let (database, schema) = if self.config.kind.is_mysql_family()
             || matches!(
                 self.config.kind,
-                DatabaseKind::ClickHouse | DatabaseKind::Sqlite
+                DatabaseKind::ClickHouse | DatabaseKind::Sqlite | DatabaseKind::DuckDb
             )
         {
             (schema.or(self.database.as_deref()), None)

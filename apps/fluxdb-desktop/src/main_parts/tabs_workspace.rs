@@ -848,7 +848,7 @@ fn connection_name(state: &AppState, connection_id: ConnectionId) -> String {
 fn connection_default_database(config: &ConnectionConfig) -> Option<String> {
     match &config.endpoint {
         Endpoint::Tcp { database, .. } => database.clone(),
-        Endpoint::SqliteFile { .. } => Some("main".to_string()),
+        Endpoint::SqliteFile { .. } | Endpoint::DuckDbFile { .. } => Some("main".to_string()),
         Endpoint::Uri { .. } => None,
     }
 }

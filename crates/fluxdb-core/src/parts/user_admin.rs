@@ -493,6 +493,7 @@ pub fn database_user_admin_provider(kind: DatabaseKind) -> Option<DatabaseUserAd
             })
         }
         DatabaseKind::Sqlite
+        | DatabaseKind::DuckDb
         | DatabaseKind::MongoDb
         | DatabaseKind::Redis
         | DatabaseKind::Postgres

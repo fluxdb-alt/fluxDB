@@ -145,6 +145,23 @@ impl NavicatMain {
                     }
                 }
             }
+            TabKind::DataEditor(data) if data.local_file.is_some() => {
+                // 本地文件是只读表页，尚未接入 AI 页面数据/查询工具：只保留文件名定位，
+                // 不授予页数据、不读取行，也不暴露底层连接配置。
+                let name = data
+                    .local_file
+                    .as_deref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| tab.title.clone());
+                page.kind = PageContextKind::Other;
+                page.snapshot.target = TargetRef::default();
+                page.details = serde_json::json!({
+                    "available": false,
+                    "local_file": name,
+                    "read_scope": "本地数据文件只读表格页未接入 AI 页面上下文与数据工具",
+                });
+            }
             TabKind::DataEditor(data) => {
                 let redis = matches!(data.object.kind, ObjectKind::RedisDb | ObjectKind::RedisKey);
                 page.kind = if redis {

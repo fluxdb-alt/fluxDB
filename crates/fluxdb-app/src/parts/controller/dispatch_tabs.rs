@@ -65,6 +65,59 @@ impl AppController {
                     title,
                     kind: TabKind::DataEditor(DataEditorState {
                         object,
+                        local_file: None,
+                        local_file_stamp: None,
+                        page: None,
+                        original_page: None,
+                        pagination,
+                        load_generation: 0,
+                        changes: None,
+                        editing_cell: None,
+                        cell_detail_panel: CellDetailPanelState::default(),
+                        table_info: TableInfoState::default(),
+                        loading: true,
+                        submitting: false,
+                        error: None,
+                    }),
+                    dirty: false,
+                });
+                AppEvent::TabOpened(tab_id)
+            }
+            AppCommand::OpenLocalDataFile { connection_id, path } => {
+                if let Some(existing_tab_id) = self.state.tabs.iter().find_map(|tab| {
+                    if let TabKind::DataEditor(editor) = &tab.kind
+                        && editor.local_file.as_deref() == Some(path.as_path())
+                    {
+                        return Some(tab.id);
+                    }
+                    None
+                }) {
+                    self.state.active_tab = Some(existing_tab_id);
+                    return AppEvent::TabActivated(existing_tab_id);
+                }
+
+                let path_text = path.to_string_lossy().into_owned();
+                let title = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| path_text.clone());
+                let tab_id = self.next_tab_id();
+                let pagination = Pagination::new(0, self.state.settings.data_table_page_size);
+                self.push_tab(TabState {
+                    id: tab_id,
+                    title,
+                    kind: TabKind::DataEditor(DataEditorState {
+                        // 对象名用完整路径，避免不同目录同名文件共用会话/暂存归属。
+                        object: ObjectPath {
+                            connection_id,
+                            database: Some("main".into()),
+                            schema: None,
+                            name: path_text,
+                            kind: ObjectKind::Table,
+                        },
+                        local_file: Some(path),
+                        local_file_stamp: None,
                         page: None,
                         original_page: None,
                         pagination,

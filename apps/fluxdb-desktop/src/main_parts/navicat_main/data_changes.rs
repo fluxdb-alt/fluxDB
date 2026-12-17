@@ -24,7 +24,10 @@ impl NavicatMain {
             })
     }
 
-    fn data_change_preview_for_tab(&self, tab_id: TabId) -> Option<(DataPage, DataChangeSet)> {
+    fn data_change_preview_for_tab(
+        &self,
+        tab_id: TabId,
+    ) -> Option<(DataPage, DataChangeSet, Option<std::path::PathBuf>)> {
         self.controller
             .state()
             .tabs
@@ -34,23 +37,32 @@ impl NavicatMain {
                 TabKind::DataEditor(editor) => {
                     let page = editor.page.clone()?;
                     let changes = editor.changes.clone()?;
-                    (!changes.is_empty()).then_some((page, changes))
+                    (!changes.is_empty())
+                        .then_some((page, changes, editor.local_file.clone()))
                 }
                 TabKind::QueryEditor(editor) => {
                     let editor = active_query_result_editor_state(editor)?;
                     let page = editor.page.clone()?;
                     let changes = editor.changes.clone()?;
-                    (!changes.is_empty()).then_some((page, changes))
+                    (!changes.is_empty()).then_some((page, changes, None))
                 }
                 _ => None,
             })
+    }
+
+    fn local_file_change_preview(path: &std::path::Path, changes: &DataChangeSet) -> String {
+        tr("app.data.local_file.pending_preview")
+            .replace("%{path}", &path.to_string_lossy())
+            .replace("%{updates}", &changes.updates.len().to_string())
+            .replace("%{inserts}", &changes.inserts.len().to_string())
+            .replace("%{deletes}", &changes.deletes.len().to_string())
     }
 
     /// 提交改动是否可能改变当前结果的总行数：增删一定影响；
     /// 更新只在有筛选时可能让行进出结果集，纯排序不受影响。
     fn data_changes_affect_row_count(&self, tab_id: TabId) -> bool {
         self.data_change_preview_for_tab(tab_id)
-            .is_some_and(|(_, changes)| {
+            .is_some_and(|(_, changes, _)| {
                 !changes.inserts.is_empty()
                     || !changes.deletes.is_empty()
                     || (!changes.updates.is_empty() && self.data_filter_is_active(tab_id))

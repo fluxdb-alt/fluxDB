@@ -487,7 +487,7 @@ fn comment_statements(
     let dialect = fluxdb_core::sql_dialect(target);
     let table_name = dialect.qualified_object_name(path);
     match target {
-        DatabaseKind::Sqlite => {
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => {
             warnings.push("SQLite 不支持表和列注释，注释未迁移".to_string());
             Vec::new()
         }

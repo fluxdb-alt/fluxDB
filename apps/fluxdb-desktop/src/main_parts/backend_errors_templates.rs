@@ -373,6 +373,16 @@ fn localize_backend_template_error(text: &str) -> Option<String> {
             "app.backend_error.tmpl_305",
             "上传失败：{} 是 {}，最多支持 {}，当前文件 {}",
         ),
+        // 本地数据文件原子替换失败：保留系统错误细节，便于定位权限/占用等问题。
+        (
+            "app.backend_error.tmpl_306",
+            "本地数据文件保存失败：{}",
+        ),
+        // 读取本地文件元数据失败：保留系统错误细节，便于定位权限/占用等问题。
+        (
+            "app.backend_error.tmpl_307",
+            "无法读取本地数据文件信息：{}",
+        ),
     ];
     for (key, template) in TEMPLATES {
         if let Some(values) = match_backend_template(text, template) {

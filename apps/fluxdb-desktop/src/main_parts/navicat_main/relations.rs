@@ -30,6 +30,9 @@ impl NavicatMain {
         let Some(editor) = self.data_editor_state(tab_id) else {
             return;
         };
+        if editor.is_local_file() {
+            return;
+        }
         if !matches!(editor.table_info.foreign_keys, LoadState::NotLoaded) {
             return;
         }
@@ -108,6 +111,9 @@ impl NavicatMain {
     /// 数据页所属的 ER 关系作用域键；非表页或缺少库时返回 `None`。
     fn data_tab_scope_key(&self, tab_id: TabId) -> Option<String> {
         let editor = self.data_editor_state(tab_id)?;
+        if editor.is_local_file() {
+            return None;
+        }
         let database = editor.object.database.as_deref()?;
         Some(fluxdb_core::er_relationship_scope_key(
             editor.object.connection_id,

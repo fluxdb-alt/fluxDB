@@ -151,7 +151,7 @@ fn dialect_for(kind: DatabaseKind) -> &'static dyn SqlParserDialect {
         | DatabaseKind::TiDb
         | DatabaseKind::MariaDb
         | DatabaseKind::ClickHouse => &MYSQL,
-        DatabaseKind::Sqlite => &SQLITE,
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => &SQLITE,
         DatabaseKind::SqlServer => &MSSQL,
         // 达梦的分号、引号、反斜杠语义都按 SQL 标准，Generic 比 PostgreSQL 更贴：
         // 它既不认 `#` 行注释，也不把反斜杠当转义。

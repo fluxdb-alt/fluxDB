@@ -293,6 +293,7 @@
     "sync_run_log": "Data sync run log"
   },
   "confirm": {
+    "apply_local_file_changes_summary": "About to save %{changes} changes back to the local file.",
     "apply_changes_summary": "About to submit %{changes} changes and run %{statements} SQL statements.",
     "apply_changes_title": "Commit changes",
     "close_connection_title": "Disconnect",
@@ -2221,6 +2222,7 @@
   },
   "connection": {
     "optional": "Optional",
+    "local_files_name": "Local Files",
     "edit_title": "Edit connection",
     "new_title": "New connection",
     "search_kind": "Search database types",
@@ -2286,6 +2288,7 @@
       "sqlite_picker": "Could not choose the SQLite file: %{error}",
       "file_picker": "Could not choose the file: %{error}",
       "name_required": "Enter a connection name",
+      "duckdb_path_required": "Choose or enter a DuckDB database file path or :memory:",
       "sqlite_path_required": "Choose or enter a SQLite file path",
       "host_required": "Enter a host",
       "redis_uri_required": "Enter a Redis connection string first",
@@ -2443,6 +2446,20 @@
       "init_sql_placeholder": "SET NAMES utf8mb4",
       "init_sql_hint": "Runs after connecting; separate statements with semicolons"
     },
+    "duckdb": {
+      "ducklake_catalog": "DuckLake catalog",
+      "ducklake_catalog_placeholder": "meta.ducklake or postgres:dbname=lake",
+      "ducklake_catalog_hint": "Optional. Metadata file or catalog URI; attaches as \"lake\" and switches to it on connect.",
+      "ducklake_data_path": "DuckLake data path",
+      "ducklake_data_path_placeholder": "s3://bucket/lake/ (optional)",
+      "ducklake_data_path_hint": "Optional. Overrides the data path stored in the catalog.",
+      "init_sql": "Init SQL",
+      "init_sql_placeholder": "SET threads = 4; LOAD httpfs;",
+      "init_sql_hint": "Optional. Runs once when the DuckDB instance first opens; separate statements with semicolons.",
+      "query_timeout": "Query timeout (seconds)",
+      "query_timeout_placeholder": "0",
+      "query_timeout_hint": "0 means no limit. Running statements are interrupted when the timeout is exceeded."
+    },
     "redis": {
       "sentinel_master": "Primary name",
       "sentinel_endpoints": "Node list",
@@ -2473,7 +2490,8 @@
       "password": "Password"
     },
     "picker": {
-      "sqlite": "Select a SQLite database file"
+      "sqlite": "Select a SQLite database file",
+      "duckdb": "Select a DuckDB database file"
     },
     "toast": {
       "redis_imported": "Redis connection string imported",
@@ -2553,6 +2571,10 @@
     "total": "%{count} total"
   },
   "data": {
+    "local_file": {
+      "pending_preview": "Local file: %{path}\nUpdates: %{updates} rows\nInserts: %{inserts} rows\nDeletes: %{deletes} rows\nUnchanged rows are kept as-is.",
+      "pending_title": "Pending file changes"
+    },
     "loading": "Loading data...",
     "empty": "No data",
     "submitting": "Submitting changes...",
@@ -3063,7 +3085,7 @@
       "json_array": "Enter a JSON array",
       "submit": "Submit failed",
       "file_picker": "File selection failed",
-      "only_sql_files": "Only .sql files can be opened",
+      "only_supported_files": "Drop .sql or local data files (.csv, .tsv, .txt, .parquet, .json, .jsonl, .ndjson, .xlsx, .xlsm, .xls, .ods)",
       "no_connection_sql_file": "Create and connect to a database before opening an SQL file."
     },
     "delete": {
@@ -3071,6 +3093,7 @@
       "message": "Delete query \"%{name}\"? This cannot be undone."
     },
     "toast": {
+      "data_file_opened": "Opened local data file in DuckDB",
       "stop_requested": "Stop requested",
       "saved_local": "SQL saved locally",
       "saved_to_connection": "SQL saved to the connection",
@@ -4226,6 +4249,8 @@
       "mariadb_detail": "Supports connection tests, object browsing, data viewing, SQL execution, table structure, and user management; works with mariadb-dump / mariadb clients",
       "sqlite_source": "Built-in SQLx SQLite connector",
       "sqlite_detail": "Supports local file connections, object browsing, data viewing, SQL execution, and table structure",
+      "duckdb_source": "Built-in DuckDB connector",
+      "duckdb_detail": "Opens local CSV/TSV/TXT, Parquet, JSON/NDJSON and Excel files directly in DuckDB; supports SQL execution and object browsing",
       "postgres_source": "Built-in tokio-postgres connector",
       "postgres_detail": "Supports connection tests, object browsing, data viewing, SQL execution, table structure, and user management",
       "kingbase_source": "Reuses the PostgreSQL connector (PG compatibility mode)",
@@ -5157,6 +5182,22 @@
     "status_hint": "Double-click a table to open its data"
   },
   "backend_error": {
+    "local_file_edit_unsupported": "This local file type cannot be edited; only CSV, TSV, TXT, and JSON are supported",
+    "local_file_json_parse": "Failed to parse the JSON file; changes cannot be saved",
+    "local_file_json_shape": "Only a JSON array of objects or one object per line can be edited",
+    "local_file_json_nested": "Nested JSON fields must contain valid JSON",
+    "local_file_json_single_object": "A single-object JSON file does not support inserting or deleting records",
+    "local_file_non_finite": "Local data files cannot store non-finite floating-point values",
+    "local_file_changed": "The local file was modified by another program; refresh and try again",
+    "local_file_structure_changed": "The local data file structure changed; refresh and try again",
+    "local_file_not_utf8": "The local data file is not UTF-8 text and cannot be saved",
+    "local_file_binary": "The local data file contains binary content and cannot be saved",
+    "local_file_no_columns": "The local data file has no usable columns and cannot be saved",
+    "local_file_not_regular": "The local data file does not exist or is not a regular file",
+    "local_file_not_loaded": "The local data file is not loaded yet; refresh and try again",
+    "local_file_binary_write_unsupported": "Local data files cannot store binary or oversized fields",
+    "local_file_stream_unsupported": "Local data files do not support streaming large-field writes",
+    "local_file_type_unsupported": "Unsupported data file type",
     "sqlserver_connection_task_failed": "SQL Server connection task terminated unexpectedly",
     "user_admin_tab_missing": "User & permissions tab no longer exists",
     "connection_missing": "Connection not found",
@@ -6619,6 +6660,8 @@
     "cell_content_expired": "The large-field content has expired (result closed or paged); run the query again",
     "cell_content_store_missing": "Large-field content storage is not initialized; full content cannot be read or written",
     "tmpl_305": "Upload failed: %{0} is %{1}, which holds at most %{2}; the current file is %{3}",
+    "tmpl_306": "Failed to save the local data file: %{0}",
+    "tmpl_307": "Failed to read local data file information: %{0}",
     "upload_cell_unsupported": "This cell does not accept upload replacement; use a text or binary large field",
     "upload_file_not_utf8": "The file is not valid UTF-8 text and cannot be written into a text field",
     "streamed_text_not_utf8": "The pending content is not valid UTF-8; the commit was cancelled",

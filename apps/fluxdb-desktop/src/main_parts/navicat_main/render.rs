@@ -239,13 +239,22 @@ impl Render for NavicatMain {
         let query_history_detail = self.query_history_detail.clone();
         let pending_apply_preview = self.pending_apply_data_changes.and_then(|tab_id| {
             self.data_change_preview_for_tab(tab_id)
-                .map(|(page, changes)| {
-                    let db_kind = self.connection_database_kind(changes.object.connection_id);
+                .map(|(page, changes, local_file)| {
+                    let is_local_file = local_file.is_some();
+                    let preview = match local_file.as_deref() {
+                        Some(path) => Self::local_file_change_preview(path, &changes),
+                        None => {
+                            let db_kind = self
+                                .connection_database_kind(changes.object.connection_id);
+                            data_change_sql_preview(&page, &changes, db_kind)
+                        }
+                    };
                     (
                         tab_id,
                         data_change_item_count(&changes),
                         data_change_statement_count(&changes),
-                        data_change_sql_preview(&page, &changes, db_kind),
+                        preview,
+                        is_local_file,
                     )
                 })
         });
@@ -304,7 +313,7 @@ impl Render for NavicatMain {
             .flex_col()
             .track_focus(&self.focus_handle)
             .key_context("NavicatMain")
-            // 系统拖入的本地文件：只处理 `.sql`，其余类型由 open_sql_file_paths 给出提示。
+            // 系统拖入的本地文件：`.sql` 走当前连接，数据文件用 DuckDB 直开。
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.open_sql_file_paths(paths.paths().to_vec(), cx);
             }))
@@ -1269,6 +1278,8 @@ fn render_tab_kind_snapshot(kind: &TabKind) -> TabKind {
         }),
         TabKind::DataEditor(editor) => TabKind::DataEditor(DataEditorState {
             object: editor.object.clone(),
+            local_file: editor.local_file.clone(),
+            local_file_stamp: editor.local_file_stamp.clone(),
             page: None,
             original_page: None,
             pagination: editor.pagination,

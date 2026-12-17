@@ -29,7 +29,7 @@ pub fn filter_dialect(kind: DatabaseKind) -> Option<&'static dyn FilterDialect> 
         | DatabaseKind::MariaDb
         | DatabaseKind::ClickHouse => Some(&mysql::MYSQL_SYNTAX),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => Some(&postgres::POSTGRES_SYNTAX),
-        DatabaseKind::Sqlite => Some(&sqlite::SQLITE_SYNTAX),
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => Some(&sqlite::SQLITE_SYNTAX),
         DatabaseKind::SqlServer => Some(&sqlserver::SQLSERVER_SYNTAX),
         // 达梦当前连接器使用 Oracle 风格标识符和 LIMIT/OFFSET；以 PostgreSQL
         // 的表达式语法为基础，差异只在引用与函数层，后续可独立替换实现。
@@ -114,7 +114,7 @@ fn filter_syntax(kind: DatabaseKind) -> Option<FilterSyntax> {
         | DatabaseKind::MariaDb
         | DatabaseKind::ClickHouse => Some(FilterSyntax::MySql),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => Some(FilterSyntax::Postgres),
-        DatabaseKind::Sqlite => Some(FilterSyntax::Sqlite),
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => Some(FilterSyntax::Sqlite),
         DatabaseKind::SqlServer => Some(FilterSyntax::SqlServer),
         DatabaseKind::Dameng => Some(FilterSyntax::Dameng),
         DatabaseKind::Oracle => Some(FilterSyntax::Oracle),

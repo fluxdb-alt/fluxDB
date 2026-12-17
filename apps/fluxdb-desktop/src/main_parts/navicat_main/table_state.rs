@@ -1091,6 +1091,19 @@ impl NavicatMain {
     /// 数据页标签对应连接是否允许表格编辑；找不到连接时保持可编辑，避免误伤历史路径。
     fn data_tab_supports_edit(&self, tab_id: TabId) -> bool {
         let state = self.controller.state();
+        if let Some(editor) = state.tabs.iter().find_map(|tab| {
+            (tab.id == tab_id)
+                .then_some(&tab.kind)
+                .and_then(|kind| match kind {
+                    TabKind::DataEditor(editor) if editor.is_local_file() => Some(editor),
+                    _ => None,
+                })
+        }) {
+            return editor
+                .local_file
+                .as_deref()
+                .is_some_and(fluxdb_app::is_editable_data_file_path);
+        }
         let connection_id = state.tabs.iter().find(|tab| tab.id == tab_id).and_then(|tab| {
             match &tab.kind {
                 TabKind::DataEditor(editor) => Some(editor.object.connection_id),
