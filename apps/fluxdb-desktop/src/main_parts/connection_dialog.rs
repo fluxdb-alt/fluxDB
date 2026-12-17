@@ -690,6 +690,7 @@ fn kind_rail(
                 DatabaseKind::Dameng,
                 DatabaseKind::ClickHouse,
                 DatabaseKind::Sqlite,
+                DatabaseKind::DuckDb,
             ],
         ),
         (
@@ -808,6 +809,7 @@ fn default_new_connection_kind(settings: &Settings) -> DatabaseKind {
         DatabaseKind::Dameng,
         DatabaseKind::ClickHouse,
         DatabaseKind::Sqlite,
+        DatabaseKind::DuckDb,
         DatabaseKind::MongoDb,
         DatabaseKind::Redis,
     ]
@@ -902,6 +904,7 @@ fn database_kind_label(kind: DatabaseKind) -> &'static str {
         DatabaseKind::ClickHouse => "ClickHouse",
         DatabaseKind::Dameng => "达梦 DM8",
         DatabaseKind::Sqlite => "SQLite",
+        DatabaseKind::DuckDb => "DuckDB",
         DatabaseKind::MongoDb => "MongoDB",
         DatabaseKind::Redis => "Redis",
     }
@@ -1204,7 +1207,7 @@ fn connection_tab_strip(
         ),
     ];
     // SQLite 没有 TLS/SSH 配置，隐藏空页签，避免出现“无选项”死页。
-    if kind == DatabaseKind::Sqlite {
+    if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         tabs.retain(|(tab, _)| *tab != NewConnectionTab::Tls);
     }
     let mut row = div()
@@ -1365,6 +1368,7 @@ fn database_kind_element_suffix(kind: DatabaseKind) -> &'static str {
         DatabaseKind::TiDb => "tidb",
         DatabaseKind::MariaDb => "mariadb",
         DatabaseKind::Sqlite => "sqlite",
+        DatabaseKind::DuckDb => "duckdb",
         DatabaseKind::MongoDb => "mongodb",
         DatabaseKind::Redis => "redis",
         DatabaseKind::Postgres => "postgres",
@@ -1382,6 +1386,7 @@ fn database_kind_icon_path(kind: DatabaseKind) -> &'static str {
         DatabaseKind::TiDb => "db/tidb.svg",
         DatabaseKind::MariaDb => "db/mariadb.svg",
         DatabaseKind::Sqlite => "db/sqlite.svg",
+        DatabaseKind::DuckDb => "db/duckdb.svg",
         DatabaseKind::MongoDb => "db/mongodb.svg",
         DatabaseKind::Redis => "db/redis.svg",
         DatabaseKind::Postgres => "db/postgres.svg",
@@ -1418,7 +1423,9 @@ fn new_connection_tab_content(
             DatabaseKind::Oracle => oracle_advanced_form(inputs, colors, window, cx),
             DatabaseKind::MongoDb => tab_empty_hint(colors),
             DatabaseKind::Dameng => dameng_advanced_form(inputs, colors, window, cx),
-            DatabaseKind::ClickHouse | DatabaseKind::Sqlite => tab_empty_hint(colors),
+            DatabaseKind::ClickHouse | DatabaseKind::Sqlite | DatabaseKind::DuckDb => {
+                tab_empty_hint(colors)
+            }
         },
     }
 }
@@ -1458,7 +1465,7 @@ fn network_security_form(
     if let Some(ssh) = ssh {
         body = body.child(ssh);
     }
-    if kind == DatabaseKind::Sqlite {
+    if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         body = body.child(tab_empty_hint(colors));
     }
     body
@@ -2805,7 +2812,7 @@ fn connection_form(
 ) -> Div {
     let mut body = div().w_full().flex().flex_col().gap_3();
     // 基础信息统一放在一张「服务器」卡片里：两列栅格（列距 14、行距 10），与设计稿一致。
-    let mut fields = if kind == DatabaseKind::Sqlite {
+    let mut fields = if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         v_form().gap_y(px(10.))
     } else {
         v_form().columns(2).gap_x(px(14.)).gap_y(px(10.))
@@ -2814,7 +2821,7 @@ fn connection_form(
     let mut footer_hint: Option<SharedString> = None;
 
     // 连接串解析不再是 Mongo/Redis 专属：SQL 类型同样按 scheme 回填，省掉逐项手填。
-    if kind != DatabaseKind::Sqlite {
+    if !matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         body = body.child(connection_uri_box(kind, inputs, colors, window, cx));
     }
 
@@ -3209,6 +3216,46 @@ fn connection_form(
         DatabaseKind::Sqlite => {
             fields = fields.child(sqlite_file_row_light(inputs, colors, window, cx));
         }
+        DatabaseKind::DuckDb => {
+            fields = fields
+                .child(sqlite_file_row_light(inputs, colors, window, cx))
+                .child(field_row_light(
+                    tr("app.connection.duckdb.ducklake_catalog"),
+                    ConnectionField::DuckDbDuckLakeCatalog,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.duckdb.ducklake_data_path"),
+                    ConnectionField::DuckDbDuckLakeDataPath,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.duckdb.init_sql"),
+                    ConnectionField::DuckDbInitSql,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.duckdb.query_timeout"),
+                    ConnectionField::DuckDbQueryTimeout,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ));
+        }
     }
 
     let mut section = div().w_full().flex().flex_col().gap_3().child(fields);
@@ -3221,7 +3268,7 @@ fn connection_form(
         );
     }
     // SQLite 的字段是「数据库文件」，其余类型统一叫「服务器」。
-    let section_title = if kind == DatabaseKind::Sqlite {
+    let section_title = if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         tr("app.connection.group.file")
     } else {
         tr("app.connection.group.server")

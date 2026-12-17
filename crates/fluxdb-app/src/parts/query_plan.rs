@@ -3,6 +3,7 @@
 // 输入是查询结果 `DataPage`，不额外访问数据库：
 // - MySQL / MariaDB / TiDB 的 `EXPLAIN FORMAT=JSON`；
 // - PostgreSQL / KingbaseES 的 `EXPLAIN (FORMAT JSON)`；
+// - DuckDB 的 `EXPLAIN` / `EXPLAIN (FORMAT JSON)`（explain_key/explain_value 表）；
 // - SQLite 的 `EXPLAIN QUERY PLAN` 表格；
 // - 以及用户手写普通 `EXPLAIN` 后得到的 MySQL 风格表格。
 //
@@ -40,6 +41,7 @@ pub enum PlanIssue {
 pub enum QueryPlanSource {
     MySqlJson,
     PostgresJson,
+    DuckDbJson,
     SqliteQueryPlan,
     TabularExplain,
     ClickHouseExplain,
@@ -111,6 +113,11 @@ pub fn query_plan_from_page(kind: DatabaseKind, page: &DataPage) -> Option<Query
 
     if kind == DatabaseKind::Sqlite {
         return parse_sqlite_query_plan(page);
+    }
+    if kind == DatabaseKind::DuckDb
+        && let Some(plan) = parse_duckdb_explain(page)
+    {
+        return Some(plan);
     }
     if kind == DatabaseKind::ClickHouse {
         return parse_clickhouse_explain(page);
@@ -556,6 +563,138 @@ fn pg_node(plan: &JsonValue) -> Option<RawNode> {
     if let Some(children) = plan.get("Plans").and_then(JsonValue::as_array) {
         for child in children {
             if let Some(child) = pg_node(child) {
+                node.children.push(child);
+            }
+        }
+    }
+    Some(node)
+}
+
+// ---------------------------------------------------------------------------
+// DuckDB：EXPLAIN / EXPLAIN (FORMAT JSON)
+//
+// 结果固定为 explain_key/explain_value 两列；physical_plan 与 analyzed_plan 的值是
+// JSON 节点树，节点字段为 name（执行计划用 type），子节点在 children。
+// ---------------------------------------------------------------------------
+
+fn parse_duckdb_explain(page: &DataPage) -> Option<QueryPlan> {
+    let key_index = column_index(page, "explain_key")?;
+    let value_index = column_index(page, "explain_value")?;
+    let json_text = page.rows.iter().find_map(|row| {
+        let key = row_text(row, Some(key_index))?;
+        matches!(key.as_str(), "physical_plan" | "analyzed_plan")
+            .then(|| row_text(row, Some(value_index)))
+            .flatten()
+    })?;
+    let document: JsonValue = serde_json::from_str(&json_text).ok()?;
+    let entries = document
+        .as_array()
+        .map(Vec::as_slice)
+        .or_else(|| document.get("operator").and_then(JsonValue::as_array).map(Vec::as_slice))?;
+    let mut roots = entries
+        .iter()
+        .filter_map(duckdb_plan_node)
+        .collect::<Vec<_>>();
+    if roots.is_empty() {
+        return None;
+    }
+    let raw = if roots.len() == 1 {
+        roots.remove(0)
+    } else {
+        let mut root = RawNode::new(PlanOpKind::Query, "Query");
+        root.children = roots;
+        root
+    };
+    Some(flatten_plan(raw, QueryPlanSource::DuckDbJson))
+}
+
+fn duckdb_extra_text(value: &JsonValue) -> Option<String> {
+    match value {
+        JsonValue::Null => None,
+        JsonValue::String(text) => (!text.is_empty()).then(|| text.clone()),
+        JsonValue::Number(number) => Some(number.to_string()),
+        JsonValue::Bool(value) => Some(value.to_string()),
+        JsonValue::Array(items) => {
+            let parts = items
+                .iter()
+                .filter_map(duckdb_extra_text)
+                .collect::<Vec<_>>();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        }
+        JsonValue::Object(_) => serde_json::to_string(value).ok(),
+    }
+}
+
+fn duckdb_plan_node(value: &JsonValue) -> Option<RawNode> {
+    let name = value
+        .get("name")
+        .or_else(|| value.get("type"))
+        .and_then(JsonValue::as_str)?;
+    let lower = name.to_ascii_lowercase();
+    let op = if lower.contains("join") {
+        PlanOpKind::Join
+    } else if lower.contains("scan") {
+        if lower.contains("index") {
+            PlanOpKind::IndexLookup
+        } else {
+            PlanOpKind::Scan
+        }
+    } else if lower.contains("order_by") || lower.contains("sort") {
+        PlanOpKind::Sort
+    } else if lower.contains("aggregate") || lower.contains("group") {
+        PlanOpKind::Aggregate
+    } else if lower.contains("limit") || lower.contains("top_n") {
+        PlanOpKind::Limit
+    } else if lower.contains("union") || lower.contains("set_operation") {
+        PlanOpKind::Union
+    } else if lower.contains("cte") || lower.contains("subquery") {
+        PlanOpKind::Subquery
+    } else {
+        PlanOpKind::Other
+    };
+
+    let mut node = RawNode::new(op, name);
+    match value.get("extra_info") {
+        Some(JsonValue::Object(info)) => {
+            let mut details = Vec::new();
+            for (key, entry) in info {
+                match key.as_str() {
+                    "Table" => node.object = duckdb_extra_text(entry),
+                    "Estimated Cardinality" => {
+                        node.rows = duckdb_extra_text(entry)
+                            .and_then(|text| text.parse::<f64>().ok())
+                            .map(|rows| rows.max(0.) as u64);
+                    }
+                    "Conditions" | "Filters" => {
+                        node.condition = duckdb_extra_text(entry);
+                    }
+                    "Index" | "Indexes" => {
+                        node.index = duckdb_extra_text(entry);
+                    }
+                    _ => {
+                        if let Some(text) = duckdb_extra_text(entry) {
+                            details.push(format!("{key}: {text}"));
+                        }
+                    }
+                }
+            }
+            node.detail = (!details.is_empty()).then(|| details.join("; "));
+        }
+        Some(JsonValue::String(text)) if !text.is_empty() => {
+            node.detail = Some(text.clone());
+        }
+        _ => {}
+    }
+
+    if op == PlanOpKind::Scan {
+        node.issues.push(PlanIssue::FullTableScan);
+    }
+    if op == PlanOpKind::Sort {
+        node.issues.push(PlanIssue::Filesort);
+    }
+    if let Some(children) = value.get("children").and_then(JsonValue::as_array) {
+        for child in children {
+            if let Some(child) = duckdb_plan_node(child) {
                 node.children.push(child);
             }
         }
@@ -1085,6 +1224,45 @@ mod query_plan_tests {
         assert!(first.issues.contains(&PlanIssue::FullTableScan));
         let second = &plan.nodes[plan.nodes[plan.root].children[1]];
         assert_eq!(second.index.as_deref(), Some("customers_pkey"));
+    }
+
+    #[test]
+    fn duckdb_explain_json_builds_tree_with_warnings() {
+        let plan_json = r#"[
+          {
+            "name": "ORDER_BY",
+            "children": [
+              {
+                "name": "SEQ_SCAN",
+                "children": [],
+                "extra_info": {
+                  "Table": "orders",
+                  "Filters": "status = 'paid'",
+                  "Estimated Cardinality": 1200
+                }
+              }
+            ],
+            "extra_info": { "Order By": "created_at" }
+          }
+        ]"#;
+        let plan = query_plan_from_page(
+            DatabaseKind::DuckDb,
+            &page(
+                &["explain_key", "explain_value"],
+                vec![vec![text("physical_plan"), text(plan_json)]],
+            ),
+        )
+        .expect("duckdb plan");
+
+        assert_eq!(plan.source, QueryPlanSource::DuckDbJson);
+        assert_eq!(plan.nodes[plan.root].op, PlanOpKind::Sort);
+        assert!(plan.nodes[plan.root].issues.contains(&PlanIssue::Filesort));
+        let scan = &plan.nodes[plan.nodes[plan.root].children[0]];
+        assert_eq!(scan.op, PlanOpKind::Scan);
+        assert_eq!(scan.object.as_deref(), Some("orders"));
+        assert_eq!(scan.condition.as_deref(), Some("status = 'paid'"));
+        assert_eq!(scan.rows, Some(1200));
+        assert!(scan.issues.contains(&PlanIssue::FullTableScan));
     }
 
     #[test]

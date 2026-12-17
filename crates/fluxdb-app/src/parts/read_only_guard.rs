@@ -226,7 +226,7 @@ fn read_only_policy_for(kind: DatabaseKind) -> &'static dyn ReadOnlyPolicy {
     static MONGO: MongoReadOnlyPolicy = MongoReadOnlyPolicy;
 
     match kind {
-        DatabaseKind::Sqlite => &SQLITE,
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => &SQLITE,
         DatabaseKind::MySql => &MYSQL,
         DatabaseKind::TiDb => &TIDB,
         DatabaseKind::MariaDb => &MARIADB,

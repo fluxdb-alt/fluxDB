@@ -198,6 +198,20 @@ impl AppController {
         fluxdb_connectors::connector_for(config)?.count_data_expression(object, expression)
     }
 
+    /// 统计本地数据文件在当前筛选条件下的总行数；不读取数据行。
+    pub fn count_local_file_rows(
+        &self,
+        connection_id: ConnectionId,
+        path: &std::path::Path,
+        expression: &fluxdb_core::FilterExpression,
+    ) -> fluxdb_core::Result<u64> {
+        let config = self
+            .connection_config(connection_id)
+            .ok_or_else(|| Error::new(ErrorKind::Connection, "连接不存在"))?;
+        let source_sql = data_file_query(path)?;
+        fluxdb_connectors::connector_for(config)?.count_local_file_data(&source_sql, expression)
+    }
+
     pub fn preview_data_export(
         &self,
         object: &ObjectPath,

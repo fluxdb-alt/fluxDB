@@ -263,6 +263,7 @@ fn ai_database_kind_label(kind: fluxdb_core::DatabaseKind) -> &'static str {
         fluxdb_core::DatabaseKind::TiDb => "TiDB",
         fluxdb_core::DatabaseKind::MariaDb => "MariaDB",
         fluxdb_core::DatabaseKind::Sqlite => "SQLite",
+        fluxdb_core::DatabaseKind::DuckDb => "DuckDB",
         fluxdb_core::DatabaseKind::MongoDb => "MongoDB",
         fluxdb_core::DatabaseKind::Redis => "Redis",
         fluxdb_core::DatabaseKind::Postgres => "PostgreSQL",
@@ -419,7 +420,9 @@ impl AppController {
                 .and_then(|id| self.state.tabs.iter().find(|tab| tab.id.0 == id))
             {
                 let pages: Vec<(&fluxdb_core::DataPage, usize)> = match &tab.kind {
-                    TabKind::DataEditor(editor) if !editor.loading => {
+                    TabKind::DataEditor(editor)
+                        if !editor.loading && editor.local_file.is_none() =>
+                    {
                         editor.page.iter().map(|page| (page, 0)).collect()
                     }
                     TabKind::QueryEditor(editor) if !editor.running => editor

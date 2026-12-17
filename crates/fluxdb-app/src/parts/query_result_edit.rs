@@ -11,6 +11,8 @@ fn query_result_editor(
 
     Some(DataEditorState {
         object,
+        local_file: None,
+        local_file_stamp: None,
         page: Some(page.clone()),
         original_page: Some(page),
         pagination: Pagination {

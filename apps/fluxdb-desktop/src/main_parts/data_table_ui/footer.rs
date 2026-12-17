@@ -11,6 +11,7 @@ fn data_editor_footer(
     change_sql_preview_open: bool,
     selected_source_row: Option<usize>,
     editable: bool,
+    read_only_refresh: bool,
     submitting: bool,
     auto_commit: bool,
     colors: UiColors,
@@ -49,6 +50,7 @@ fn data_editor_footer(
     // 提交在后台进行时禁用写操作：避免用户在同一批数据上继续改动或重复提交。
     // 连接不支持表格编辑（如 ClickHouse）时整体禁用。
     let can_edit = editable && !submitting;
+    let can_refresh = !submitting && (editable || read_only_refresh);
 
     div()
         .relative()
@@ -144,7 +146,7 @@ fn data_editor_footer(
                         ),
                 )
                 .child(
-                    data_editor_footer_icon_button(AppIcon::Refresh, tr("app.data.action.refresh"), can_edit, colors)
+                    data_editor_footer_icon_button(AppIcon::Refresh, tr("app.data.action.refresh"), can_refresh, colors)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -431,6 +433,7 @@ fn data_editor_change_status(
 fn data_change_sql_preview_drawer(
     tab_id: TabId,
     sql: &str,
+    is_local_file: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -475,22 +478,28 @@ fn data_change_sql_preview_drawer(
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(tr("app.data.sql.pending_title")),
+                        .child(if is_local_file {
+                            tr("app.data.local_file.pending_title")
+                        } else {
+                            tr("app.data.sql.pending_title")
+                        }),
                 )
                 .child(div().flex_1())
-                .child(
-                    data_editor_footer_icon_button(AppIcon::Copy, tr("app.data.sql.copy_pending"), true, colors)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    sql_for_copy.clone(),
-                                ));
-                                this.show_message(tr("app.data.sql.pending_copied").as_ref(), AppMessageKind::Success, cx);
-                                cx.stop_propagation();
-                            }),
-                        ),
-                )
+                .when(!is_local_file, |this| {
+                    this.child(
+                        data_editor_footer_icon_button(AppIcon::Copy, tr("app.data.sql.copy_pending"), true, colors)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        sql_for_copy.clone(),
+                                    ));
+                                    this.show_message(tr("app.data.sql.pending_copied").as_ref(), AppMessageKind::Success, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+                })
                 .child(
                     data_editor_footer_icon_button(AppIcon::Close, tr("app.data.sql.collapse"), true, colors)
                         .on_mouse_down(

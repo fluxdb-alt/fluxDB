@@ -1,8 +1,3 @@
-# macOS 的 ld 会把每个函数的展开信息编码进 compact unwind 表，表上限 16MB；本应用
-# 链接的 crate 多，链接时 ld 会警告 `__eh_frame section too large ...`。Rust 侧不使用
-# C++ 异常，关掉 compact unwind 编码即可消除该警告（换回 `__unwind_info` 之外的表）。
-[target.aarch64-apple-darwin]
-rustflags = ["-C", "link-arg=-Wl,-no_compact_unwind"]
-
-[target.x86_64-apple-darwin]
-rustflags = ["-C", "link-arg=-Wl,-no_compact_unwind"]
+# 注意：不要为 apple 目标加 `-Wl,-no_compact_unwind`。DuckDB 连接器依赖 C++ 异常
+# 传递查询错误与中断；关闭 compact unwind 后 libc++ 无法展开异常，任何运行期错误都会
+# 直接 abort（含取消/超时）。构建时的 `__eh_frame section too large` 只是告警，可忽略。

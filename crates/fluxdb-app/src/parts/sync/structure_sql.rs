@@ -198,6 +198,7 @@ fn kind_label(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Postgres => "PostgreSQL",
         DatabaseKind::Kingbase => "Kingbase",
         DatabaseKind::Sqlite => "SQLite",
+        DatabaseKind::DuckDb => "DuckDB",
         DatabaseKind::SqlServer => "SQL Server",
         DatabaseKind::Oracle => "Oracle",
         DatabaseKind::Dameng => "达梦",

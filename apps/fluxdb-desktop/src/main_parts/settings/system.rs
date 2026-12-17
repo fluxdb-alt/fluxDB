@@ -1258,7 +1258,7 @@ struct DatabaseSupportEntry {
 }
 
 /// 内置连接器清单，顺序与 `DatabaseKind` 保持一致；新增数据库类型时必须同步补齐。
-fn database_support_entries() -> [DatabaseSupportEntry; 12] {
+fn database_support_entries() -> [DatabaseSupportEntry; 13] {
     [
         DatabaseSupportEntry {
             kind: DatabaseKind::MySql,
@@ -1279,6 +1279,11 @@ fn database_support_entries() -> [DatabaseSupportEntry; 12] {
             kind: DatabaseKind::Sqlite,
             source: tr("app.settings.database_support.sqlite_source"),
             detail: tr("app.settings.database_support.sqlite_detail"),
+        },
+        DatabaseSupportEntry {
+            kind: DatabaseKind::DuckDb,
+            source: tr("app.settings.database_support.duckdb_source"),
+            detail: tr("app.settings.database_support.duckdb_detail"),
         },
         DatabaseSupportEntry {
             kind: DatabaseKind::Postgres,

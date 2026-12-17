@@ -4,7 +4,14 @@ impl AppController {
         &self,
         config: &fluxdb_core::ConnectionConfig,
     ) -> fluxdb_core::Result<()> {
-        if let fluxdb_core::Endpoint::SqliteFile { path, .. } = &config.endpoint {
+        if let fluxdb_core::Endpoint::DuckDbFile { path } = &config.endpoint
+            && path == std::path::Path::new(":memory:")
+        {
+            return Ok(());
+        }
+        if let fluxdb_core::Endpoint::SqliteFile { path, .. }
+        | fluxdb_core::Endpoint::DuckDbFile { path } = &config.endpoint
+        {
             let path = path
                 .canonicalize()
                 .map_err(|_| Error::new(ErrorKind::Internal, "数据库资源路径无法核验"))?;
@@ -41,6 +48,7 @@ impl AppController {
             DatabaseKind::Postgres => "postgres",
             DatabaseKind::Kingbase => "kingbase",
             DatabaseKind::Sqlite => "sqlite",
+            DatabaseKind::DuckDb => "duckdb",
             DatabaseKind::Redis => "redis",
             DatabaseKind::MongoDb => "mongodb",
             DatabaseKind::Dameng => "dameng",

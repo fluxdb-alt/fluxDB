@@ -260,7 +260,7 @@ fn mongo_tool_connection(config: &ConnectionConfig) -> fluxdb_core::Result<Mongo
                 }];
                 profile
             }
-            Endpoint::SqliteFile { .. } => {
+            Endpoint::SqliteFile { .. } | Endpoint::DuckDbFile { .. } => {
                 return Err(task_error("MongoDB 不支持文件型连接"));
             }
         },

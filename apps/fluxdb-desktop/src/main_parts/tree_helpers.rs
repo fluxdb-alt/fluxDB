@@ -1635,7 +1635,7 @@ fn connection_summary(config: &ConnectionConfig) -> String {
                 .map(|database| format!(" / {database}"))
                 .unwrap_or_default()
         ),
-        Endpoint::SqliteFile { path, .. } => {
+        Endpoint::SqliteFile { path, .. } | Endpoint::DuckDbFile { path } => {
             format!("{} · {}", database_kind_name(config.kind), path.display())
         }
         Endpoint::Uri { uri } => format!("{} · {}", database_kind_name(config.kind), uri),
@@ -1648,6 +1648,7 @@ fn database_kind_name(kind: DatabaseKind) -> &'static str {
         DatabaseKind::TiDb => "TiDB",
         DatabaseKind::MariaDb => "MariaDB",
         DatabaseKind::Sqlite => "SQLite",
+        DatabaseKind::DuckDb => "DuckDB",
         DatabaseKind::MongoDb => "MongoDB",
         DatabaseKind::Redis => "Redis",
         DatabaseKind::Postgres => "PostgreSQL",

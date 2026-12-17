@@ -62,6 +62,14 @@ fn connection_field_hint(field: ConnectionField) -> SharedString {
         ConnectionField::MysqlQueryTimeout => tr("app.connection.mysql.query_timeout_hint"),
         ConnectionField::MysqlSocketPath => tr("app.connection.mysql.socket_path_hint"),
         ConnectionField::MysqlInitSql => tr("app.connection.mysql.init_sql_hint"),
+        ConnectionField::DuckDbDuckLakeCatalog => {
+            tr("app.connection.duckdb.ducklake_catalog_hint")
+        }
+        ConnectionField::DuckDbDuckLakeDataPath => {
+            tr("app.connection.duckdb.ducklake_data_path_hint")
+        }
+        ConnectionField::DuckDbInitSql => tr("app.connection.duckdb.init_sql_hint"),
+        ConnectionField::DuckDbQueryTimeout => tr("app.connection.duckdb.query_timeout_hint"),
         ConnectionField::SqlServerConnectTimeout => {
             tr("app.connection.sqlserver.connect_timeout_hint")
         }
@@ -386,7 +394,7 @@ fn database_default_port(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Oracle => "1521",
         // ClickHouse 的 HTTP 接口默认 8123；TLS 由连接选项切换，端口仍可手填 8443。
         DatabaseKind::ClickHouse => "8123",
-        DatabaseKind::Sqlite => "",
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => "",
     }
 }
 
@@ -434,6 +442,10 @@ fn connection_field_element_id(field: ConnectionField) -> &'static str {
         ConnectionField::DamengApplicationName => "connection-dameng-application-name",
         ConnectionField::UrlParams => "connection-url-params",
         ConnectionField::SqlitePath => "connection-sqlite-path",
+        ConnectionField::DuckDbDuckLakeCatalog => "connection-duckdb-ducklake-catalog",
+        ConnectionField::DuckDbDuckLakeDataPath => "connection-duckdb-ducklake-data-path",
+        ConnectionField::DuckDbInitSql => "connection-duckdb-init-sql",
+        ConnectionField::DuckDbQueryTimeout => "connection-duckdb-query-timeout",
         ConnectionField::MongoDefaultDb => "connection-mongo-default-db",
         ConnectionField::MongoAuthDb => "connection-mongo-auth-db",
         ConnectionField::TlsCa => "connection-tls-ca",
@@ -504,6 +516,14 @@ fn connection_field_label(field: ConnectionField) -> SharedString {
         ConnectionField::DamengApplicationName => tr("app.connection.dameng.application_name"),
         ConnectionField::UrlParams => tr("app.connection.field.url_params"),
         ConnectionField::SqlitePath => tr("app.connection.field.file_path"),
+        ConnectionField::DuckDbDuckLakeCatalog => {
+            tr("app.connection.duckdb.ducklake_catalog")
+        }
+        ConnectionField::DuckDbDuckLakeDataPath => {
+            tr("app.connection.duckdb.ducklake_data_path")
+        }
+        ConnectionField::DuckDbInitSql => tr("app.connection.duckdb.init_sql"),
+        ConnectionField::DuckDbQueryTimeout => tr("app.connection.duckdb.query_timeout"),
         ConnectionField::MongoDefaultDb => tr("app.connection.field.default_db"),
         ConnectionField::MongoAuthDb => tr("app.connection.field.auth_db"),
         ConnectionField::TlsCa => tr("app.connection.tls.ca"),
@@ -587,6 +607,14 @@ fn connection_field_placeholder(field: ConnectionField) -> SharedString {
         ConnectionField::MongoDefaultDb => tr("app.connection.optional"),
         ConnectionField::UrlParams => "key=value&key2=value2".into(),
         ConnectionField::SqlitePath => "/path/to/database.db or :memory:".into(),
+        ConnectionField::DuckDbDuckLakeCatalog => {
+            tr("app.connection.duckdb.ducklake_catalog_placeholder")
+        }
+        ConnectionField::DuckDbDuckLakeDataPath => {
+            tr("app.connection.duckdb.ducklake_data_path_placeholder")
+        }
+        ConnectionField::DuckDbInitSql => tr("app.connection.duckdb.init_sql_placeholder"),
+        ConnectionField::DuckDbQueryTimeout => tr("app.connection.duckdb.query_timeout_placeholder"),
         ConnectionField::MongoAuthDb => tr("app.connection.field.auth_db_optional"),
         ConnectionField::TlsCa => tr("app.connection.tls.ca"),
         ConnectionField::TlsClientCert => tr("app.connection.tls.client_cert"),

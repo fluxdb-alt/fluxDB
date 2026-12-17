@@ -35,6 +35,8 @@ impl AppController {
                         editor.pagination,
                         changes,
                         page,
+                        editor.local_file.clone(),
+                        editor.local_file_stamp.clone(),
                     )
                 })
             }),
@@ -48,6 +50,8 @@ impl AppController {
                                 result.pagination,
                                 changes,
                                 page,
+                                None,
+                                None,
                             )
                         })
                     })
@@ -55,7 +59,16 @@ impl AppController {
             }
             _ => None,
         });
-        let Some((query_result, object, pagination, changes, before_page)) = request else {
+        let Some((
+            query_result,
+            object,
+            pagination,
+            changes,
+            before_page,
+            local_file,
+            local_file_stamp,
+        )) = request
+        else {
             return Err(UserFacingError::from(Error::new(
                 ErrorKind::Internal,
                 "没有需要提交的更改",
@@ -69,28 +82,68 @@ impl AppController {
         } else {
             changes.clone()
         };
-        let outcome = self.apply_data_changes(&object, &guarded).map_err(|error| {
-            let mut user_error = UserFacingError::from(error);
-            user_error.title = "保存失败".to_string();
-            user_error
-        })?;
+        let is_local_file = local_file.is_some();
+        let (outcome, local_file_stamp) = match local_file.as_deref() {
+            Some(path) => {
+                let expected = local_file_stamp.as_ref().ok_or_else(|| {
+                    let mut user_error = UserFacingError::from(Error::new(
+                        ErrorKind::Query,
+                        "本地数据文件尚未加载完成，请刷新后重试",
+                    ));
+                    user_error.title = "保存失败".to_string();
+                    user_error
+                })?;
+                let stamp = self
+                    .apply_local_file_changes(&object, path, &guarded, expected)
+                    .map_err(|error| {
+                        let mut user_error = UserFacingError::from(error);
+                        user_error.title = "保存失败".to_string();
+                        user_error
+                    })?;
+                (
+                    AppliedChangeOutcome {
+                        inserted_identities: Vec::new(),
+                    },
+                    Some(stamp),
+                )
+            }
+            None => {
+                let outcome = self.apply_data_changes(&object, &guarded).map_err(|error| {
+                    let mut user_error = UserFacingError::from(error);
+                    user_error.title = "保存失败".to_string();
+                    user_error
+                })?;
+                (outcome, None)
+            }
+        };
         // 查询结果页签由调用方另行重跑 SQL 刷新，这里不重复按对象重载。
         let page = if query_result {
             before_page.clone()
         } else {
-            self.load_data_page(&object, pagination, &sort, &filters, None)
-                .map_err(|error| {
-                    let mut user_error = UserFacingError::from(error);
-                    user_error.title = "刷新失败".to_string();
-                    user_error
-                })?
+            self.load_data_page_source(
+                &object,
+                local_file.as_deref(),
+                pagination,
+                &sort,
+                &filters,
+                None,
+            )
+            .map_err(|error| {
+                let mut user_error = UserFacingError::from(error);
+                user_error.title = "刷新失败".to_string();
+                user_error
+            })?
         };
         // 历史记录依赖提交前的页面快照；后台副本也要记录，才能在回桥时合并。
-        self.record_data_change_history(&object, &before_page, &changes, &outcome);
+        // 本地文件不是 SQL 写入，不能生成补偿 SQL 历史。
+        if !is_local_file {
+            self.record_data_change_history(&object, &before_page, &changes, &outcome);
+        }
         Ok(DataApplyResult {
             query_result,
             page,
             outcome,
+            local_file_stamp,
         })
     }
 
@@ -131,6 +184,9 @@ impl AppController {
                 {
                     editor.page = Some(applied.page.clone());
                     editor.original_page = Some(applied.page.clone());
+                    if applied.local_file_stamp.is_some() {
+                        editor.local_file_stamp = applied.local_file_stamp.clone();
+                    }
                     editor.changes = None;
                     editor.editing_cell = None;
                     editor.submitting = false;

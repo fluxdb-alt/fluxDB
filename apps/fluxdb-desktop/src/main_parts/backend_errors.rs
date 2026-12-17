@@ -57,6 +57,40 @@ fn localize_backend_error_text(text: &str) -> String {
             "app.backend_error.large_edit_unsupported"
         }
         "无法匹配原始行，请刷新后重试" => "app.backend_error.row_match_failed",
+        "当前本地文件类型不支持编辑，仅支持 CSV、TSV、TXT、JSON" => {
+            "app.backend_error.local_file_edit_unsupported"
+        }
+        "本地 JSON 文件解析失败，无法保存修改" => "app.backend_error.local_file_json_parse",
+        "本地 JSON 文件仅支持对象数组或每行一个对象" => {
+            "app.backend_error.local_file_json_shape"
+        }
+        "嵌套 JSON 字段必须是合法 JSON" => "app.backend_error.local_file_json_nested",
+        "单个 JSON 对象文件不支持新增或删除记录" => {
+            "app.backend_error.local_file_json_single_object"
+        }
+        "本地数据文件不支持写入非有限浮点数" => {
+            "app.backend_error.local_file_non_finite"
+        }
+        "本地文件已被其他程序修改，请刷新后重试" => "app.backend_error.local_file_changed",
+        "本地数据文件结构已变化，请刷新后重试" => {
+            "app.backend_error.local_file_structure_changed"
+        }
+        "本地数据文件不是 UTF-8 文本，无法保存修改" => {
+            "app.backend_error.local_file_not_utf8"
+        }
+        "本地数据文件包含二进制内容，无法保存修改" => "app.backend_error.local_file_binary",
+        "本地数据文件没有可用列，无法保存修改" => "app.backend_error.local_file_no_columns",
+        "本地数据文件不存在或不是普通文件" => "app.backend_error.local_file_not_regular",
+        "本地数据文件尚未加载完成，请刷新后重试" => {
+            "app.backend_error.local_file_not_loaded"
+        }
+        "本地数据文件不支持写入二进制或超大字段" => {
+            "app.backend_error.local_file_binary_write_unsupported"
+        }
+        "本地数据文件不支持流式写入大字段" => {
+            "app.backend_error.local_file_stream_unsupported"
+        }
+        "不支持的数据文件类型" => "app.backend_error.local_file_type_unsupported",
         "任务目标不是合法 JSON" => "app.backend_error.task_target_invalid_json",
         "模型返回错误结束" => "app.backend_error.model_error_finish",
         "数据库引用已失效，请移除后重新选择" => "app.backend_error.database_ref_expired",

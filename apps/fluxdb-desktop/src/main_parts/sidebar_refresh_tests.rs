@@ -277,6 +277,20 @@ mod sidebar_refresh_tests {
     }
 
     #[test]
+    fn duckdb_hides_unsupported_groups() {
+        let groups = ObjectGroup::for_kind(DatabaseKind::DuckDb);
+        assert_eq!(
+            groups,
+            &[
+                ObjectGroup::Tables,
+                ObjectGroup::Views,
+                ObjectGroup::Queries,
+                ObjectGroup::ErDiagram,
+            ]
+        );
+    }
+
+    #[test]
     fn dictionary_group_is_clickhouse_only() {
         assert!(
             ObjectGroup::for_kind(DatabaseKind::ClickHouse)

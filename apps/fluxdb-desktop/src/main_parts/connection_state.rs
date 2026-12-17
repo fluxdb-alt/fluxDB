@@ -312,11 +312,20 @@ impl ObjectGroup {
         Self::ErDiagram,
     ];
 
+    /// DuckDB 没有传统存储过程，对象树也不列函数/Macro，备份恢复尚未接入。
+    const DUCKDB: [Self; 4] = [
+        Self::Tables,
+        Self::Views,
+        Self::Queries,
+        Self::ErDiagram,
+    ];
+
     /// 某类连接的数据库分组顺序：Mongo 与 SQL 型连接的分组语义不同。
     fn for_kind(kind: DatabaseKind) -> &'static [Self] {
         match kind {
             DatabaseKind::MongoDb => &Self::MONGO,
             DatabaseKind::ClickHouse => &Self::CLICKHOUSE,
+            DatabaseKind::DuckDb => &Self::DUCKDB,
             _ => &Self::ALL,
         }
     }
@@ -391,6 +400,14 @@ enum ConnectionField {
     DamengApplicationName,
     UrlParams,
     SqlitePath,
+    /// DuckDB DuckLake 元数据目录（本地文件或 postgres 连接串）
+    DuckDbDuckLakeCatalog,
+    /// DuckDB DuckLake 数据路径覆盖（可选）
+    DuckDbDuckLakeDataPath,
+    /// DuckDB 实例首次打开时执行的初始化 SQL（分号分隔）
+    DuckDbInitSql,
+    /// DuckDB 单条语句查询超时（秒，0=不设限）
+    DuckDbQueryTimeout,
     MongoDefaultDb,
     MongoAuthDb,
     // —— Redis 专用文本字段 ——
@@ -543,6 +560,12 @@ struct NewConnectionForm {
     dameng_encoding: String,
     url_params: String,
     sqlite_path: String,
+    /// DuckDB 专用启动项；空值不落选项。
+    duckdb_ducklake_catalog: String,
+    duckdb_ducklake_data_path: String,
+    duckdb_init_sql: String,
+    /// DuckDB 单条语句查询超时（秒），0 表示不设限。
+    duckdb_query_timeout_secs: String,
     mongo_srv: bool,
     /// 绑定的访问级别 id（落盘为 `options["access_level_id"]`）
     access_level_id: String,
@@ -677,6 +700,10 @@ struct NewConnectionInputs {
     dameng_application_name: Entity<InputState>,
     url_params: Entity<InputState>,
     sqlite_path: Entity<InputState>,
+    duckdb_ducklake_catalog: Entity<InputState>,
+    duckdb_ducklake_data_path: Entity<InputState>,
+    duckdb_init_sql: Entity<InputState>,
+    duckdb_query_timeout: Entity<InputState>,
     mongo_auth_db: Entity<InputState>,
     tls_ca: Entity<InputState>,
     tls_client_cert: Entity<InputState>,
@@ -792,6 +819,10 @@ impl NewConnectionForm {
             dameng_encoding: String::new(),
             url_params: String::new(),
             sqlite_path: String::new(),
+            duckdb_ducklake_catalog: String::new(),
+            duckdb_ducklake_data_path: String::new(),
+            duckdb_init_sql: String::new(),
+            duckdb_query_timeout_secs: "0".to_string(),
             mongo_srv: false,
             access_level_id: String::new(),
             mongo_auth_db: String::new(),
@@ -892,6 +923,10 @@ impl NewConnectionForm {
                 form.name = format!("SQLite Local {index}");
                 form.sqlite_path = format!("local-{index}.db");
             }
+            DatabaseKind::DuckDb => {
+                form.name = format!("DuckDB Local {index}");
+                form.sqlite_path = ":memory:".to_string();
+            }
             DatabaseKind::MongoDb => {
                 form.name = format!("MongoDB Local {index}");
                 form.host = "127.0.0.1".to_string();
@@ -988,7 +1023,7 @@ impl NewConnectionForm {
                 form.port = port.to_string();
                 form.database = database.clone().unwrap_or_default();
             }
-            Endpoint::SqliteFile { path, .. } => {
+            Endpoint::SqliteFile { path, .. } | Endpoint::DuckDbFile { path } => {
                 form.sqlite_path = path.display().to_string();
             }
             Endpoint::Uri { uri } => {
@@ -1844,6 +1879,19 @@ impl NewConnectionInputs {
             ),
             (&self.url_params, ConnectionField::UrlParams),
             (&self.sqlite_path, ConnectionField::SqlitePath),
+            (
+                &self.duckdb_ducklake_catalog,
+                ConnectionField::DuckDbDuckLakeCatalog,
+            ),
+            (
+                &self.duckdb_ducklake_data_path,
+                ConnectionField::DuckDbDuckLakeDataPath,
+            ),
+            (&self.duckdb_init_sql, ConnectionField::DuckDbInitSql),
+            (
+                &self.duckdb_query_timeout,
+                ConnectionField::DuckDbQueryTimeout,
+            ),
             (&self.mongo_auth_db, ConnectionField::MongoAuthDb),
             (&self.tls_ca, ConnectionField::TlsCa),
             (&self.tls_client_cert, ConnectionField::TlsClientCert),
@@ -2006,6 +2054,14 @@ impl NewConnectionInputs {
             input_state(ConnectionField::UrlParams, false, window, cx);
         let (sqlite_path, sqlite_path_subscription) =
             input_state(ConnectionField::SqlitePath, false, window, cx);
+        let (duckdb_ducklake_catalog, duckdb_ducklake_catalog_subscription) =
+            input_state(ConnectionField::DuckDbDuckLakeCatalog, false, window, cx);
+        let (duckdb_ducklake_data_path, duckdb_ducklake_data_path_subscription) =
+            input_state(ConnectionField::DuckDbDuckLakeDataPath, false, window, cx);
+        let (duckdb_init_sql, duckdb_init_sql_subscription) =
+            input_state(ConnectionField::DuckDbInitSql, false, window, cx);
+        let (duckdb_query_timeout, duckdb_query_timeout_subscription) =
+            input_state(ConnectionField::DuckDbQueryTimeout, false, window, cx);
         let (mongo_auth_db, mongo_auth_db_subscription) =
             input_state(ConnectionField::MongoAuthDb, false, window, cx);
         // —— Redis 专用文本输入 ——
@@ -2428,6 +2484,10 @@ impl NewConnectionInputs {
             dameng_application_name,
             url_params,
             sqlite_path,
+            duckdb_ducklake_catalog,
+            duckdb_ducklake_data_path,
+            duckdb_init_sql,
+            duckdb_query_timeout,
             mongo_auth_db,
             tls_ca,
             tls_client_cert,
@@ -2499,6 +2559,10 @@ impl NewConnectionInputs {
                 dameng_application_name_subscription,
                 url_params_subscription,
                 sqlite_path_subscription,
+                duckdb_ducklake_catalog_subscription,
+                duckdb_ducklake_data_path_subscription,
+                duckdb_init_sql_subscription,
+                duckdb_query_timeout_subscription,
                 mongo_auth_db_subscription,
                 tls_ca_subscription,
                 tls_client_cert_subscription,
@@ -2575,6 +2639,10 @@ impl NewConnectionInputs {
             ConnectionField::DamengApplicationName => &self.dameng_application_name,
             ConnectionField::UrlParams => &self.url_params,
             ConnectionField::SqlitePath => &self.sqlite_path,
+            ConnectionField::DuckDbDuckLakeCatalog => &self.duckdb_ducklake_catalog,
+            ConnectionField::DuckDbDuckLakeDataPath => &self.duckdb_ducklake_data_path,
+            ConnectionField::DuckDbInitSql => &self.duckdb_init_sql,
+            ConnectionField::DuckDbQueryTimeout => &self.duckdb_query_timeout,
             ConnectionField::MongoAuthDb => &self.mongo_auth_db,
             ConnectionField::TlsCa => &self.tls_ca,
             ConnectionField::TlsClientCert => &self.tls_client_cert,
@@ -2664,6 +2732,30 @@ impl NewConnectionInputs {
         );
         self.set_value(ConnectionField::UrlParams, &form.url_params, window, cx);
         self.set_value(ConnectionField::SqlitePath, &form.sqlite_path, window, cx);
+        self.set_value(
+            ConnectionField::DuckDbDuckLakeCatalog,
+            &form.duckdb_ducklake_catalog,
+            window,
+            cx,
+        );
+        self.set_value(
+            ConnectionField::DuckDbDuckLakeDataPath,
+            &form.duckdb_ducklake_data_path,
+            window,
+            cx,
+        );
+        self.set_value(
+            ConnectionField::DuckDbInitSql,
+            &form.duckdb_init_sql,
+            window,
+            cx,
+        );
+        self.set_value(
+            ConnectionField::DuckDbQueryTimeout,
+            &form.duckdb_query_timeout_secs,
+            window,
+            cx,
+        );
         self.set_value(
             ConnectionField::MongoAuthDb,
             &form.mongo_auth_db,

@@ -128,7 +128,7 @@ impl SqlDialect {
     pub fn from_database_kind(kind: DatabaseKind) -> Self {
         match kind {
             DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => SqlDialect::Mysql,
-            DatabaseKind::Sqlite => SqlDialect::Sqlite,
+            DatabaseKind::Sqlite | DatabaseKind::DuckDb => SqlDialect::Sqlite,
             DatabaseKind::Postgres | DatabaseKind::Kingbase => SqlDialect::Postgres,
             DatabaseKind::Dameng => SqlDialect::Dameng,
             DatabaseKind::Oracle => SqlDialect::Oracle,
@@ -206,7 +206,7 @@ pub fn data_filter_keywords(kind: DatabaseKind) -> Vec<KeywordDef> {
         }
         DatabaseKind::ClickHouse => CLICKHOUSE_TABLE.to_vec(),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => POSTGRES_KEYWORDS.to_vec(),
-        DatabaseKind::Sqlite => SQLITE_KEYWORDS.to_vec(),
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => SQLITE_KEYWORDS.to_vec(),
         DatabaseKind::SqlServer => SQLSERVER_KEYWORDS.to_vec(),
         DatabaseKind::Dameng => {
             let mut keywords = DAMENG_FILTER_KEYWORDS.to_vec();
@@ -236,6 +236,7 @@ pub fn data_filter_dialect_name(kind: DatabaseKind) -> &'static str {
         DatabaseKind::TiDb => "TiDB",
         DatabaseKind::MariaDb => "MariaDB",
         DatabaseKind::Sqlite => "SQLite",
+        DatabaseKind::DuckDb => "DuckDB",
         DatabaseKind::Postgres => "PostgreSQL",
         DatabaseKind::Kingbase => "Kingbase",
         DatabaseKind::Dameng => "Dameng",

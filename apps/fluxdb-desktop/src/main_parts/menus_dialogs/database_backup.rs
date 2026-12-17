@@ -563,7 +563,7 @@ fn backup_connection_folder(config: &ConnectionConfig) -> String {
                 return fallback;
             }
         }
-        Endpoint::SqliteFile { path, .. } => {
+        Endpoint::SqliteFile { path, .. } | Endpoint::DuckDbFile { path } => {
             if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
                 let fallback = sanitize_backup_dir_segment(stem);
                 if !fallback.is_empty() {
@@ -617,6 +617,7 @@ fn sanitize_backup_dir_segment(value: &str) -> String {
 fn resolve_backup_file_name(form: &BackupForm) -> String {
     let format = match form.database_kind {
         DatabaseKind::Sqlite => fluxdb_app::BackupFormat::SqliteBinary,
+        DatabaseKind::DuckDb => fluxdb_app::BackupFormat::Sql,
         DatabaseKind::MongoDb => fluxdb_app::BackupFormat::MongoArchive,
         _ => fluxdb_app::BackupFormat::Sql,
     };

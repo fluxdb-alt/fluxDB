@@ -503,11 +503,13 @@ fn tab_title(tab: &TabState, show_database_context: bool) -> String {
     let prefix = if tab.dirty { "* " } else { "" };
     let title = localized_tab_title(tab);
     match &tab.kind {
-        TabKind::DataEditor(editor) if show_database_context => format!(
-            "{prefix}{}@{}",
-            title,
-            editor.object.database.as_deref().unwrap_or("main")
-        ),
+        TabKind::DataEditor(editor) if show_database_context && editor.local_file.is_none() => {
+            format!(
+                "{prefix}{}@{}",
+                title,
+                editor.object.database.as_deref().unwrap_or("main")
+            )
+        }
         _ => format!("{prefix}{title}"),
     }
 }

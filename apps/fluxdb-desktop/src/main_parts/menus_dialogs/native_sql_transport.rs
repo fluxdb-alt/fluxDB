@@ -8,7 +8,7 @@ fn resolved_credentials(config: &ConnectionConfig) -> (String, u16, String, Stri
     };
     let (host, port) = match &resolved.endpoint {
         Endpoint::Tcp { host, port, .. } => (host.clone(), *port),
-        Endpoint::SqliteFile { .. } => (String::new(), 0),
+        Endpoint::SqliteFile { .. } | Endpoint::DuckDbFile { .. } => (String::new(), 0),
         Endpoint::Uri { .. } => (String::new(), 0),
     };
     let user = resolved

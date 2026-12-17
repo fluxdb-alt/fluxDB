@@ -679,7 +679,9 @@ fn data_editor_content(
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let is_redis_editor = matches!(editor.object.kind, ObjectKind::RedisDb | ObjectKind::RedisKey);
+    let is_local_file = editor.is_local_file();
     let show_table_tools = !is_redis_editor;
+    let show_database_actions = show_table_tools && !is_local_file;
     let filter_open = show_table_tools && this.data_filter_panels.contains(&tab_id);
     let search_open = show_table_tools && this.data_search_panels.contains(&tab_id);
     let field_filter_open = show_table_tools && this.field_filter_popover == Some(tab_id);
@@ -797,6 +799,7 @@ fn data_editor_content(
                 None,
                 None,
                 show_table_tools,
+                show_database_actions,
                 colors,
                 cx,
             ))
@@ -858,6 +861,7 @@ fn data_editor_content(
     let db_kind = this.connection_database_kind(editor.object.connection_id);
     let sql = data_editor_sql_preview(
         &editor.object,
+        editor.local_file.as_deref(),
         &page.columns,
         filter_rules.as_slice(),
         sort_rules.as_slice(),
@@ -900,9 +904,12 @@ fn data_editor_content(
         .changes
         .as_ref()
         .filter(|changes| !changes.is_empty())
-        .map(|changes| {
-            let db_kind = this.connection_database_kind(changes.object.connection_id);
-            data_change_sql_preview(page, changes, db_kind)
+        .map(|changes| match editor.local_file.as_deref() {
+            Some(path) => NavicatMain::local_file_change_preview(path, changes),
+            None => {
+                let db_kind = this.connection_database_kind(changes.object.connection_id);
+                data_change_sql_preview(page, changes, db_kind)
+            }
         });
     let change_sql_preview_open = this.data_change_sql_preview_tabs.contains(&tab_id);
     // min_h(0)：flex 项默认最小尺寸为内容高度，缺这行时整列会被内容撑出窗口，
@@ -930,6 +937,7 @@ fn data_editor_content(
             Some(this.data_relation_panels.contains(&tab_id)),
             Some(editor.table_info.open),
             show_table_tools,
+            show_database_actions,
             colors,
             cx,
         ))
@@ -1127,6 +1135,7 @@ fn data_editor_content(
             change_sql_preview_open,
             selected_source_row,
             this.data_tab_supports_edit(tab_id),
+            is_local_file,
             editor.submitting,
             this.auto_commit_data_tabs.contains(&tab_id),
             colors,
@@ -1134,7 +1143,8 @@ fn data_editor_content(
             cx,
         )
     });
-    let form_mode = this.data_view_mode(tab_id) == DataViewMode::Form && !is_redis_editor;
+    let form_mode =
+        this.data_view_mode(tab_id) == DataViewMode::Form && !is_redis_editor && !is_local_file;
     let table_area = if form_mode {
         data_form_view(
             this,
@@ -1173,7 +1183,15 @@ fn data_editor_content(
         }),
         change_sql_preview.as_ref().and_then(|preview| {
             change_sql_preview_open
-                .then(|| data_change_sql_preview_drawer(tab_id, preview, colors, cx))
+                .then(|| {
+                    data_change_sql_preview_drawer(
+                        tab_id,
+                        preview,
+                        is_local_file,
+                        colors,
+                        cx,
+                    )
+                })
         }),
         cell_detail_drawer,
         drawer_height,
@@ -1182,7 +1200,9 @@ fn data_editor_content(
         cx,
         )
     };
-    let relations_panel = this.data_relation_panels.contains(&tab_id).then(|| {
+    let relations_panel = (show_database_actions
+        && this.data_relation_panels.contains(&tab_id))
+        .then(|| {
         let edges = this.data_relation_edges.get(&tab_id).cloned();
         let logical_relationships = this.data_logical_relationships.get(&tab_id).cloned();
         let width = this.data_relation_panel_width(tab_id);
@@ -1214,7 +1234,7 @@ fn data_editor_content(
     if let Some(panel) = relations_panel {
         data_row = data_row.child(panel);
     }
-    if editor.table_info.open {
+    if show_database_actions && editor.table_info.open {
         // DDL 页签用底层编辑器渲染，需要宿主当前主题派生的编辑器配色（见 table_info_ddl_text）。
         let editor_theme = this.editor_theme_for(cx);
         data_row = data_row.child(table_info_panel(
@@ -4582,7 +4602,7 @@ fn query_result_view(
         .when_some(change_sql_preview.as_ref(), |this, preview| {
             this.when(change_sql_preview_open, |this| {
                 this.child(
-                    data_change_sql_preview_drawer(tab_id, preview, colors, cx)
+                    data_change_sql_preview_drawer(tab_id, preview, false, colors, cx)
                         .absolute()
                         .right_0()
                         .bottom(px(if detail_height > 0. { detail_height + 30. } else { 30. }))
@@ -6311,6 +6331,7 @@ fn data_editor_toolbar(
     relations_open: Option<bool>,
     table_info_open: Option<bool>,
     show_table_tools: bool,
+    show_database_actions: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -6410,8 +6431,8 @@ fn data_editor_toolbar(
                         }),
                     ),
                 ))
-                .when(show_table_tools, |this| this.child(data_editor_action(tr("app.data.toolbar.analyze"), colors)))
-                .when(show_table_tools, |this| this.child(
+                .when(show_database_actions, |this| this.child(data_editor_action(tr("app.data.toolbar.analyze"), colors)))
+                .when(show_database_actions, |this| this.child(
                     data_editor_action(tr("app.data.toolbar.import"), colors).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -6420,14 +6441,14 @@ fn data_editor_toolbar(
                         }),
                     ),
                 ))
-                .when(show_table_tools, |this| this.child(data_editor_action(tr("app.data.toolbar.export"), colors).on_mouse_down(
+                .when(show_database_actions, |this| this.child(data_editor_action(tr("app.data.toolbar.export"), colors).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         this.open_table_data_export(tab_id, cx);
                         cx.stop_propagation();
                     }),
                 )))
-                .when(show_table_tools, |this| this.child(
+                .when(show_database_actions, |this| this.child(
                     data_editor_action(tr("app.data.toolbar.generate"), colors)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -6495,10 +6516,10 @@ fn data_editor_toolbar(
                             }),
                         ),
                 ))
-                .when(show_table_tools, |this| this.when_some(view_mode, |this, mode| {
+                .when(show_database_actions, |this| this.when_some(view_mode, |this, mode| {
                     this.child(data_editor_view_switch(tab_id, mode, colors, cx))
                 }))
-                .when(show_table_tools, |this| this.when_some(relations_open, |this, active| {
+                .when(show_database_actions, |this| this.when_some(relations_open, |this, active| {
                     this.child(
                         data_editor_action_state(tr("app.data.toolbar.relations"), active, colors)
                             .id(("relations-toggle", tab_id.0))
@@ -6511,7 +6532,7 @@ fn data_editor_toolbar(
                             ),
                     )
                 }))
-                .when(show_table_tools, |this| this.when_some(table_info_open, |this, active| {
+                .when(show_database_actions, |this| this.when_some(table_info_open, |this, active| {
                     this.child(
                         data_editor_action_state(tr("app.data.toolbar.table_info"), active, colors)
                             .id(("table-info-toggle", tab_id.0))

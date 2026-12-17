@@ -5,8 +5,10 @@ fn main_root_window(cx: &mut App) -> Option<gpui::WindowHandle<Root>> {
         let Some(root) = handle.downcast::<Root>() else {
             continue;
         };
+        // 文件拖放、系统回调可能发生在窗口更新栈内；当前窗口已借出时 update 返回 Err，
+        // 不能 panic，跳过该窗口交给后续窗口或激活兜底。
         let is_main = root
-            .read_with(&*cx, |root, cx| {
+            .update(cx, |root, _, cx| {
                 navicat_main_from_root(root)
                     .is_some_and(|main| !main.read(cx).popout_window)
             })
