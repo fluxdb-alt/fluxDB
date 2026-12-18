@@ -56,12 +56,99 @@ fn ai_conversation_record_tool_audit(
 }
 
 /// 参数脱敏：保留工具与 SQL 结构，去掉疑似凭据字段后入库（审计可读，秘密不入库）。
-fn ai_conversation_redact_arguments(arguments_json: &str) -> String {
+fn ai_conversation_redact_arguments(tool_id: &str, arguments_json: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(arguments_json) else {
         return "{}".to_string();
     };
+    if tool_id == "http.create_request" {
+        ai_conversation_redact_http_create_arguments(&mut value);
+    } else if tool_id == "http.page_request" {
+        ai_conversation_redact_http_page_arguments(&mut value);
+    }
     ai_conversation_redact_value(&mut value);
     value.to_string()
+}
+
+/// HTTP 请求创建参数可能包含请求头、正文、路径参数与鉴权凭据：
+/// 历史只保留结构，所有可能含秘密的值统一替换为 `[REDACTED]`。
+fn ai_conversation_redact_http_create_arguments(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for key in ["url", "host_override"] {
+        if let Some(serde_json::Value::String(text)) = object.get_mut(key) {
+            *text = if key == "url" {
+                http_tool_redact_url(text)
+            } else {
+                "[REDACTED]".to_string()
+            };
+        }
+    }
+    for key in ["body", "headers"] {
+        if let Some(field) = object.get_mut(key) {
+            match field {
+                serde_json::Value::String(_) => *field = serde_json::Value::String("[REDACTED]".into()),
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        if let Some(entry) = item.as_object_mut()
+                            && entry.contains_key("value")
+                        {
+                            entry.insert("value".into(), serde_json::Value::String("[REDACTED]".into()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for key in ["body_fields", "path_params"] {
+        if let Some(serde_json::Value::Array(items)) = object.get_mut(key) {
+            for item in items {
+                if let Some(entry) = item.as_object_mut()
+                    && entry.contains_key("value")
+                {
+                    entry.insert("value".into(), serde_json::Value::String("[REDACTED]".into()));
+                }
+            }
+        }
+    }
+    if let Some(serde_json::Value::Object(fields)) = object.get_mut("auth_fields") {
+        for field_value in fields.values_mut() {
+            *field_value = serde_json::Value::String("[REDACTED]".into());
+        }
+    }
+}
+
+/// HTTP 面板动作参数可能包含请求头、查询/路径参数、正文与鉴权凭据：
+/// 历史只保留结构，所有可能含秘密的值统一替换为 `[REDACTED]`。
+fn ai_conversation_redact_http_page_arguments(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(serde_json::Value::String(body)) = object.get_mut("body") {
+        *body = "[REDACTED]".into();
+    }
+    for key in [
+        "headers",
+        "query_params",
+        "path_params",
+        "body_fields",
+    ] {
+        if let Some(serde_json::Value::Array(items)) = object.get_mut(key) {
+            for item in items {
+                if let Some(entry) = item.as_object_mut()
+                    && entry.contains_key("value")
+                {
+                    entry.insert("value".into(), serde_json::Value::String("[REDACTED]".into()));
+                }
+            }
+        }
+    }
+    if let Some(serde_json::Value::Object(fields)) = object.get_mut("auth_fields") {
+        for field_value in fields.values_mut() {
+            *field_value = serde_json::Value::String("[REDACTED]".into());
+        }
+    }
 }
 
 /// 递归脱敏：嵌套对象/数组里的疑似凭据同样要删掉，不能只过滤顶层键。
@@ -138,7 +225,7 @@ fn ai_conversation_record_tool_start(
             &call.tool_id,
             tool_version,
             None,
-            &ai_conversation_redact_arguments(&call.arguments_json),
+            &ai_conversation_redact_arguments(&call.tool_id, &call.arguments_json),
             target_json,
             plan_hash,
         )?;
@@ -474,7 +561,7 @@ fn ai_conversation_record_approval(
             &call.tool_id,
             tool_version,
             None,
-            &ai_conversation_redact_arguments(&call.arguments_json),
+            &ai_conversation_redact_arguments(&call.tool_id, &call.arguments_json),
             target_json,
             plan_hash,
             "waiting_approval",
@@ -546,6 +633,83 @@ mod er_proposal_notice_tests {
             started_at_ms: 0,
             finished_at_ms: 1,
         }
+    }
+
+    #[test]
+    fn http_create_arguments_redact_credentials() {
+        let raw = serde_json::json!({
+            "name": "Login",
+            "method": "POST",
+            "url": "https://example.com/api?token=query-secret",
+            "headers": [
+                {"name": "Authorization", "value": "Bearer header-secret"},
+                {"name": "X-Trace", "value": "trace-1"}
+            ],
+            "body": "{\"password\":\"body-secret\"}",
+            "body_fields": [{"name": "field", "value": "field-secret"}],
+            "path_params": [{"name": "id", "value": "path-secret"}],
+            "auth_fields": {"username": "alice", "password": "auth-secret"}
+        })
+        .to_string();
+        let redacted = ai_conversation_redact_arguments("http.create_request", &raw);
+        for secret in [
+            "query-secret",
+            "header-secret",
+            "body-secret",
+            "field-secret",
+            "path-secret",
+            "auth-secret",
+            "trace-1",
+        ] {
+            assert!(!redacted.contains(secret), "history leaked {secret}");
+        }
+        let value: serde_json::Value = serde_json::from_str(&redacted).expect("redacted json");
+        assert_eq!(value["name"], "Login");
+        assert_eq!(value["method"], "POST");
+        assert_eq!(value["headers"][0]["name"], "Authorization");
+        assert_eq!(value["headers"][0]["value"], "[REDACTED]");
+        assert_eq!(value["body_fields"][0]["value"], "[REDACTED]");
+        assert_eq!(value["path_params"][0]["value"], "[REDACTED]");
+        assert_eq!(value["auth_fields"]["username"], "[REDACTED]");
+        assert!(value["auth_fields"].get("password").is_none());
+    }
+
+    #[test]
+    fn http_page_arguments_redact_payload_and_auth_fields() {
+        let raw = serde_json::json!({
+            "request_id": "req-1",
+            "environment": "qa",
+            "path_params": [{"name": "id", "value": "path-secret"}],
+            "query_params": [{"name": "q", "value": "query-secret"}],
+            "headers": [{"name": "Authorization", "value": "Bearer header-secret"}],
+            "body": "body-secret",
+            "body_fields": [{"name": "token", "value": "field-secret"}],
+            "auth_fields": {"token": "auth-secret"},
+            "overwrite": true,
+            "execute": false
+        })
+        .to_string();
+        let redacted = ai_conversation_redact_arguments("http.page_request", &raw);
+        for secret in [
+            "path-secret",
+            "query-secret",
+            "header-secret",
+            "body-secret",
+            "field-secret",
+            "auth-secret",
+        ] {
+            assert!(!redacted.contains(secret), "history leaked {secret}");
+        }
+        let value: serde_json::Value = serde_json::from_str(&redacted).expect("redacted json");
+        assert_eq!(value["request_id"], "req-1");
+        assert_eq!(value["environment"], "qa");
+        assert_eq!(value["overwrite"], true);
+        assert_eq!(value["query_params"][0]["value"], "[REDACTED]");
+        assert_eq!(value["path_params"][0]["value"], "[REDACTED]");
+        assert_eq!(value["headers"][0]["value"], "[REDACTED]");
+        assert_eq!(value["body_fields"][0]["value"], "[REDACTED]");
+        assert!(value["auth_fields"].get("token").is_none());
+        assert_eq!(value["body"], "[REDACTED]");
     }
 
     #[test]

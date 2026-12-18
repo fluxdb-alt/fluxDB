@@ -162,6 +162,19 @@ CREATE TABLE IF NOT EXISTS ai_mcp_server_datasources (
     PRIMARY KEY(profile_id, connection_id)
 );
 
+-- 对外 MCP 的 HTTP 文件夹数据源：授权某个收藏夹子树下的已保存请求。
+-- `folder_id` 为 `__collection_root__` 表示整个集合；`write_policy` 语义同连接数据源。
+CREATE TABLE IF NOT EXISTS ai_mcp_server_http_sources (
+    profile_id TEXT NOT NULL REFERENCES ai_mcp_server_profiles(id) ON DELETE RESTRICT,
+    folder_id TEXT NOT NULL,
+    write_policy TEXT NOT NULL DEFAULT 'default'
+        CHECK (write_policy IN ('default','read_only','read_write')),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(profile_id, folder_id)
+);
+
 CREATE TABLE IF NOT EXISTS ai_agent_model_bindings (
     id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL REFERENCES ai_agents(id) ON DELETE RESTRICT,
@@ -543,4 +556,16 @@ pub const PANEL_PREFERENCES_SQL: &str = r##"CREATE TABLE IF NOT EXISTS ai_panel_
     pending_draft_json TEXT CHECK (pending_draft_json IS NULL OR json_valid(pending_draft_json)),
     revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
     updated_at_ms INTEGER NOT NULL
+);"##;
+
+/// MCP HTTP 文件夹数据源 DDL（独立导出供迁移步骤复用，避免两处漂移）。
+pub const MCP_HTTP_SOURCE_SQL: &str = r##"CREATE TABLE IF NOT EXISTS ai_mcp_server_http_sources (
+    profile_id TEXT NOT NULL REFERENCES ai_mcp_server_profiles(id) ON DELETE RESTRICT,
+    folder_id TEXT NOT NULL,
+    write_policy TEXT NOT NULL DEFAULT 'default'
+        CHECK (write_policy IN ('default','read_only','read_write')),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(profile_id, folder_id)
 );"##;

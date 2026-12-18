@@ -50,6 +50,26 @@ impl AppController {
                     Err(e) => AppEvent::AiSettingsError(e.message),
                 };
             }
+            AppCommand::SaveAiMcpHttpSource(input) => {
+                let result = self.ai_storage().and_then(|st| {
+                    save_ai_mcp_http_source(&mut self.state, &st, input, ai_chat_now())
+                });
+                return match result {
+                    Ok((folder_id, revision)) => {
+                        AppEvent::AiMcpHttpSourceSaved { folder_id, revision }
+                    }
+                    Err(e) => AppEvent::AiSettingsError(e.message),
+                };
+            }
+            AppCommand::DeleteAiMcpHttpSource { profile_id, folder_id } => {
+                let result = self.ai_storage().and_then(|st| {
+                    delete_ai_mcp_http_source(&mut self.state, &st, &profile_id, &folder_id)
+                });
+                return match result {
+                    Ok(()) => AppEvent::AiMcpHttpSourceDeleted { folder_id },
+                    Err(e) => AppEvent::AiSettingsError(e.message),
+                };
+            }
             AppCommand::SaveAiModel(input) => {
                 let storage = self.ai_storage();
                 let result = storage.and_then(|st| save_ai_model(&mut self.state, &st, &input));

@@ -283,3 +283,107 @@ pub fn delete_datasource(conn: &Connection, profile_id: &str, connection_id: i64
     .map_err(sqlite_error)?;
     Ok(())
 }
+
+/// HTTP 文件夹数据源视图（授权某个收藏夹子树，不包含凭据或请求内容）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpSourceView {
+    pub profile_id: String,
+    pub folder_id: String,
+    pub write_policy: DatasourceWritePolicy,
+    pub revision: i64,
+}
+
+/// 列出某 Profile 的 HTTP 文件夹数据源（按 folder_id 排序）。
+pub fn list_http_sources(conn: &Connection, profile_id: &str) -> Result<Vec<HttpSourceView>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT profile_id, folder_id, write_policy, revision
+               FROM ai_mcp_server_http_sources WHERE profile_id=?1 ORDER BY folder_id",
+        )
+        .map_err(sqlite_error)?;
+    let rows = stmt
+        .query_map([profile_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(sqlite_error)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (profile_id, folder_id, policy, revision) = row.map_err(sqlite_error)?;
+        out.push(HttpSourceView {
+            profile_id,
+            folder_id,
+            write_policy: DatasourceWritePolicy::parse(&policy)?,
+            revision,
+        });
+    }
+    Ok(out)
+}
+
+/// 读取单个 HTTP 文件夹数据源；不存在返回 `None`。
+pub fn load_http_source(
+    conn: &Connection,
+    profile_id: &str,
+    folder_id: &str,
+) -> Result<Option<HttpSourceView>> {
+    Ok(list_http_sources(conn, profile_id)?
+        .into_iter()
+        .find(|s| s.folder_id == folder_id))
+}
+
+/// 保存一条 HTTP 文件夹数据源（对象级 CAS；`expected_revision=None` 表示新增）。
+pub fn save_http_source(
+    conn: &Connection,
+    now_ms: i64,
+    profile_id: &str,
+    folder_id: &str,
+    policy: DatasourceWritePolicy,
+    expected_revision: Option<i64>,
+) -> Result<HttpSourceView> {
+    if profile_id.trim().is_empty() || folder_id.trim().is_empty() {
+        return Err(Error::new(
+            ErrorKind::Internal,
+            "HTTP 数据源必须归属 Profile 与文件夹",
+        ));
+    }
+    let sql = "INSERT INTO ai_mcp_server_http_sources (profile_id, folder_id, write_policy,
+            revision, created_at_ms, updated_at_ms)
+        VALUES (?1,?2,?3,1,?4,?4)
+        ON CONFLICT(profile_id, folder_id) DO UPDATE SET write_policy=excluded.write_policy,
+            revision=ai_mcp_server_http_sources.revision+1, updated_at_ms=excluded.updated_at_ms
+        WHERE ai_mcp_server_http_sources.revision=?5";
+    let changed = conn
+        .execute(
+            sql,
+            params![
+                profile_id,
+                folder_id,
+                policy.as_str(),
+                now_ms,
+                expected_revision.unwrap_or(0),
+            ],
+        )
+        .map_err(sqlite_error)?;
+    if changed == 0 {
+        return Err(Error::new(
+            ErrorKind::Internal,
+            "MCP HTTP 数据源已被其他窗口修改或已存在，请重新加载",
+        ));
+    }
+    load_http_source(conn, profile_id, folder_id)?
+        .ok_or_else(|| Error::new(ErrorKind::Internal, "MCP HTTP 数据源保存后读取失败"))
+}
+
+/// 删除一条 HTTP 文件夹数据源。
+pub fn delete_http_source(conn: &Connection, profile_id: &str, folder_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM ai_mcp_server_http_sources WHERE profile_id=?1 AND folder_id=?2",
+        params![profile_id, folder_id],
+    )
+    .map_err(sqlite_error)?;
+    Ok(())
+}

@@ -440,6 +440,8 @@ fn close_workspace_modal(
                 pending.display_name.as_deref().unwrap_or_default(),
             )
             .replace("%{details}", &details.join(", ")),
+        FirstLevelScope::Http => tr("app.confirm.close_http_message")
+            .replace("%{details}", &details.join(", ")),
         FirstLevelScope::Settings => tr("app.confirm.close_settings_message")
             .replace("%{details}", &details.join(", ")),
         FirstLevelScope::AiChat => tr("app.confirm.close_ai_chat_message")
@@ -798,6 +800,11 @@ fn dirty_tab_close_modal(
         .iter()
         .find(|tab| tab.id == tab_id)
         .is_some_and(|tab| matches!(&tab.kind, TabKind::Settings(_)));
+    let http_tab = state
+        .tabs
+        .iter()
+        .find(|tab| tab.id == tab_id)
+        .is_some_and(|tab| matches!(&tab.kind, TabKind::HttpRequest(_) | TabKind::WebSocket(_)));
     let tab_title = state
         .tabs
         .iter()
@@ -857,6 +864,8 @@ fn dirty_tab_close_modal(
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(if settings_tab {
                                 tr("app.confirm.close_unsaved_settings")
+                            } else if http_tab {
+                                tr("app.confirm.close_unsaved_http")
                             } else {
                                 tr("app.confirm.close_unsaved_query")
                             }),
@@ -891,12 +900,17 @@ fn dirty_tab_close_modal(
                         .text_color(colors.muted)
                         .child(if settings_tab {
                             tr("app.confirm.settings_unsaved_message").to_string()
+                        } else if http_tab {
+                            tr("app.confirm.http_unsaved_message")
+                                .replace("%{title}", &tab_title)
                         } else {
                             tr("app.confirm.query_unsaved_message")
                                 .replace("%{title}", &tab_title)
                         })
                         .child(if settings_tab {
                             tr("app.confirm.settings_discard_message")
+                        } else if http_tab {
+                            tr("app.confirm.http_discard_message")
                         } else {
                             tr("app.confirm.query_discard_message")
                         }),

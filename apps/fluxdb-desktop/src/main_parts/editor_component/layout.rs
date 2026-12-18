@@ -34,8 +34,6 @@ pub(crate) struct LayoutSnapshot {
     pub gutter_width: Pixels,
     pub visible_lines: Vec<VisualLineRender>,
     pub cursor_local: Option<Bounds<Pixels>>, // viewport 内局部坐标
-    #[allow(dead_code)] // 全局坐标仅滚动对齐时使用，暂未接入，保留。
-    pub cursor_global: Option<Bounds<Pixels>>, // 全局坐标
     pub line_hit_regions: Vec<LineHitRegion>,
     pub selected_range: Option<CoreRange>,
     /// 行背景装饰：(buffer_row, 状态键)。由 DecorationProvider 产出，paint 按状态键着色。
@@ -182,7 +180,6 @@ impl Editor {
             gutter_width,
             visible_lines,
             cursor_local,
-            cursor_global: None,
             line_hit_regions,
             selected_range,
             line_backgrounds,

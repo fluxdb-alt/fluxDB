@@ -25,8 +25,9 @@ use fluxdb_app::{
     CreateTablePartitionField, CreateTableState, CreateTableTab, CreateTableTrigger,
     CreateTableTriggerEvent, CreateTableTriggerField, DEFAULT_BATCH_ROWS, DataEditorState,
     DataSyncOptions, DataSyncPreview, DataSyncReport, DataSyncRequest, ErDiagramState,
-    ErLayoutResult, ForeignKeyCheckMode, LoadState, MongoCollectionState, MongoDisplayMode,
-    MongoQueryDraft, MongoSection, MongoServerPanelState, MongoServerTab, MongoWorkbenchExecution,
+    ErLayoutResult, ForeignKeyCheckMode, HttpMethod, HttpRequestState, HttpResponseState,
+    HttpTemplateSegment, LoadState, MongoCollectionState, MongoDisplayMode, MongoQueryDraft,
+    MongoSection, MongoServerPanelState, MongoServerTab, MongoWorkbenchExecution,
     MongoWorkbenchState, ObjectListState, OracleGrantKind, OracleUserAdminState,
     OracleUserAdminTab, PgDraftAttrField, PgGrantEditOp, PgGrantObjectKind, PgRoleDraftUiExt,
     PgRoleSaveStatus, PgUserAdminTab, QueryEditorState, QueryHistoryEntry, QueryHistoryKind,
@@ -46,6 +47,7 @@ use fluxdb_app::{
     create_table_provider, create_table_special_type_options, drop_table_sql_preview,
     er_neighborhood_included_tables, er_place_avoiding_overlaps, er_relation_layout,
     format_sql_text_for_dialect, mongo_query_limit, rename_table_sql_preview,
+    resolve_http_env_template_lossy, resolve_http_env_template_segments,
     truncate_table_sql_preview,
 };
 use fluxdb_core::{
@@ -54,15 +56,16 @@ use fluxdb_core::{
     ConnectionConfig, ConnectionDraft, ConnectionGroupId, ConnectionId, CreateDatabaseRequest,
     CreatePrincipalInput, DATA_TABLE_PAGE_SIZE_CHOICES, DataChangeSet, DataExportPreview, DataPage,
     DatabaseKind, DatabaseUserIdentity, Endpoint, ErGraphData, ErLoadStatus, FilterOp, FilterSpec,
-    ForeignKeyInfo, IndexInfo, InsertConflictMode, LogLevel, MongoOperation, MongoServerActivity,
-    MongoTopology, ObjectKind, ObjectPath, ObjectSummary, PgGrantTargetLists, PgObjectGrantScope,
-    PgPasswordOp, PgRelationKind, PgRole, PgRoleChange, PgRoleDraft, PgRoleMembership,
-    PgValidUntilOp, PostgresSslMode, QueryExecutionOptions, QueryExecutionSummary, RedisClient,
-    RedisHashFieldTtl, RedisServerActivity, RedisServerVersion, RedisSlowLogEntry,
-    ResultsPlacement, Row, RowIdentity, SavedQuery, ScrollbarMode, ServerActivity, ServerLockWait,
-    ServerMaintenanceAction, ServerMetric, ServerSession, Settings, SidebarOrderEntry,
-    SortDirection, SortSpec, SqlDialect as _, SqlServerPrincipalKind, TableShortcutGroup,
-    TableShortcutTarget, Theme as AppTheme, TriggerInfo, UserResourceLimits, WorkbenchHistoryItem,
+    ForeignKeyInfo, HttpEnvironment, HttpEnvironmentVariable, HttpGlobalParam, HttpGlobalParamKind,
+    IndexInfo, InsertConflictMode, LogLevel, MongoOperation, MongoServerActivity, MongoTopology,
+    ObjectKind, ObjectPath, ObjectSummary, PgGrantTargetLists, PgObjectGrantScope, PgPasswordOp,
+    PgRelationKind, PgRole, PgRoleChange, PgRoleDraft, PgRoleMembership, PgValidUntilOp,
+    PostgresSslMode, QueryExecutionOptions, QueryExecutionSummary, RedisClient, RedisHashFieldTtl,
+    RedisServerActivity, RedisServerVersion, RedisSlowLogEntry, ResultsPlacement, Row, RowIdentity,
+    SavedQuery, ScrollbarMode, ServerActivity, ServerLockWait, ServerMaintenanceAction,
+    ServerMetric, ServerSession, Settings, SidebarOrderEntry, SortDirection, SortSpec,
+    SqlDialect as _, SqlServerPrincipalKind, TableShortcutGroup, TableShortcutTarget,
+    Theme as AppTheme, TriggerInfo, UserFacingError, UserResourceLimits, WorkbenchHistoryItem,
     WorkbenchHistoryScope, WorkbenchHistoryStore, data_table_page_size_max,
     database_user_admin_provider, database_user_admin_supported_for_version, reversed_sort_specs,
     role_memberships_from_grants, sql_dialect, sqlite_attached_database_path,
@@ -87,12 +90,12 @@ use gpui::{
 };
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_component::{
-    ActiveTheme as _, Colorize as _, Disableable as _, IconName, IndexPath, Root, Sizable as _,
-    Theme as ComponentTheme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry, ThemeSet,
-    VirtualListScrollHandle, WindowExt,
+    ActiveTheme as _, Colorize as _, Disableable as _, IconName, IndexPath, Root, Selectable as _,
+    Sizable as _, Theme as ComponentTheme, ThemeConfig, ThemeConfigColors, ThemeMode,
+    ThemeRegistry, ThemeSet, VirtualListScrollHandle, WindowExt,
     alert::{Alert, AlertVariant},
     box_shadow,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _, DropdownButton},
     checkbox::Checkbox,
     color_picker::{ColorPicker, ColorPickerState},
     dialog::Dialog,
@@ -100,7 +103,10 @@ use gpui_component::{
     group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _},
     h_flex,
     highlighter::{HighlightThemeStyle, LanguageConfig, LanguageRegistry},
-    input::{Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{
+        Editor, EditorState, InlineToken, InlineTokenContext, Input, InputContent, InputEvent,
+        InputState, Textarea, TextareaState,
+    },
     popover::{Popover, PopoverState},
     progress::Progress,
     radio::Radio,
@@ -116,6 +122,7 @@ use gpui_component::{
     v_virtual_list,
 };
 use gpui_fps::fps_monitor;
+use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity};
 use lsp_types::Position;
 use serde::{Deserialize, Serialize};
 
@@ -150,6 +157,7 @@ include!("main_parts/table_delegates.rs");
 include!("main_parts/data_editor_model.rs");
 include!("main_parts/connection_state.rs");
 include!("main_parts/navicat_main_impl.rs");
+include!("main_parts/workspace_restore.rs");
 include!("main_parts/connection_dialog.rs");
 include!("main_parts/connection_dialog_query_history.rs");
 include!("main_parts/connection_dialog_fields.rs");
@@ -179,6 +187,10 @@ include!("main_parts/redis_server_panel.rs");
 include!("main_parts/mongo_server_panel.rs");
 include!("main_parts/content_views.rs");
 include!("main_parts/popout.rs");
+include!("main_parts/http_scripts.rs");
+include!("main_parts/http_code_snippet.rs");
+include!("main_parts/http_request_view.rs");
+include!("main_parts/websocket_request_view.rs");
 include!("main_parts/object_list.rs");
 include!("main_parts/query_plan_view.rs");
 include!("main_parts/mongo_collection.rs");
@@ -233,6 +245,7 @@ include!("main_parts/ai/report_charts.rs");
 include!("main_parts/ai/actions.rs");
 include!("main_parts/ai/sql_editor_edit.rs");
 include!("main_parts/ai/table_page.rs");
+include!("main_parts/ai/http_page.rs");
 include!("main_parts/ai/current_page.rs");
 include!("main_parts/ai/display.rs");
 include!("main_parts/ai/stream_actions.rs");
@@ -248,13 +261,13 @@ include!("main_parts/i18n_tests.rs");
 #[cfg(test)]
 include!("main_parts/tabs_workspace_tests.rs");
 #[cfg(test)]
-include!("main_parts/quick_open_table_tests.rs");
-#[cfg(test)]
 include!("main_parts/table_shortcut_tests.rs");
 #[cfg(test)]
 include!("main_parts/sidebar_refresh_tests.rs");
 #[cfg(test)]
 include!("main_parts/mongo_sidebar_tests.rs");
+#[cfg(test)]
+include!("main_parts/http_env_e2e_tests.rs");
 #[cfg(test)]
 include!("main_parts/object_list_tests.rs");
 #[cfg(test)]

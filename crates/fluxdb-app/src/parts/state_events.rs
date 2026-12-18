@@ -83,6 +83,15 @@ pub enum AppEvent {
     AiMcpDatasourceDeleted {
         connection_id: i64,
     },
+    /// MCP HTTP 文件夹数据源已保存。
+    AiMcpHttpSourceSaved {
+        folder_id: String,
+        revision: i64,
+    },
+    /// MCP HTTP 文件夹数据源已移除。
+    AiMcpHttpSourceDeleted {
+        folder_id: String,
+    },
     /// 会话已重命名（id、新标题、新 revision）。
     AiSessionRenamed {
         id: String,
@@ -407,6 +416,11 @@ pub enum AppEvent {
     TabCloseRequested(TabId),
     TabCloseCancelled(TabId),
     TabActivated(TabId),
+    /// HTTP 请求后台往返完成；UI 发 `FinishHttpRequest` 把结果落回标签页。
+    HttpRequestFinished {
+        tab_id: TabId,
+        result: std::result::Result<crate::HttpResponseState, UserFacingError>,
+    },
     /// 表概览后台读取完成；由 UI 发 Finish 命令落状态。
     ObjectListLoaded {
         tab_id: TabId,

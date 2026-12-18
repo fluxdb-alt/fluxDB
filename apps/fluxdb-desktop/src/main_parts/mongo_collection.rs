@@ -13,30 +13,10 @@ const MONGO_QUERY_ROW_HEIGHT: f32 = 34.;
 /// 这四格不是主入口，压扁它们才能把纵向空间留给下面的结果区。
 const MONGO_QUERY_CONTROL_HEIGHT: f32 = 32.;
 
-/// 多行编辑器恒定加在内容区上下的内边距：`Input::from_state` 的多行分支按
-/// `Size::Medium` 写死 8px，外部改不掉。查询框的高度是倒推它的（见
-/// `MONGO_QUERY_CONTROL_HEIGHT`），布局测试也按它算首行字形中心。
-#[cfg(test)]
-pub(crate) fn mongo_query_editor_padding() -> f32 {
-    8.
-}
-
 /// 编辑器自然行高：Filter 字号 12px × 编辑器固定行高倍数 1.5。
 ///
-/// 同样只用于倒推框高与校验字形居中，改字号时两边一起改。
-/// 附加条件格子用 11px，行高 [`mongo_query_option_line_height`]。
+/// 同样只用于倒推框高，改字号时两边一起改。
 const MONGO_QUERY_LINE_HEIGHT: f32 = 18.;
-
-#[cfg(test)]
-pub(crate) fn mongo_query_line_height() -> f32 {
-    MONGO_QUERY_LINE_HEIGHT
-}
-
-/// 附加条件格子的编辑器行高：11px × 1.5。
-#[cfg(test)]
-pub(crate) fn mongo_query_option_line_height() -> f32 {
-    16.5
-}
 /// Filter 的**一行**高度：交互稿 `.filter-input` 的 34px 量的是内容区，
 /// 加上上下各 1px 描边才是外框（`8 + 18 + 8 + 2`）。
 ///

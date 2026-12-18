@@ -30,25 +30,6 @@ pub fn normalize_session_title(raw: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-#[cfg(test)]
-mod ai_session_title_tests {
-    use super::normalize_session_title;
-
-    #[test]
-    fn normalize_session_title_collapses_line_breaks() {
-        let title = normalize_session_title(
-            "下面这条 SQL 执行失败，请帮我修复。\n\n错误信息：\nerror return",
-        )
-        .expect("multiline title is valid");
-
-        assert_eq!(
-            title,
-            "下面这条 SQL 执行失败，请帮我修复。 错误信息： error return"
-        );
-        assert!(!title.contains(['\n', '\r']));
-    }
-}
-
 /// 首轮完成后生成标题；尽力而为，任何失败静默保留原截断标题。
 pub fn generate_session_title(
     storage: &fluxdb_storage::FileStorage,

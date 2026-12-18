@@ -174,6 +174,22 @@ impl AppController {
             | AppCommand::OpenMongoServerPanel(..)
             | AppCommand::OpenSettings
             | AppCommand::OpenAiChatTab
+            | AppCommand::OpenHttpRequest
+            | AppCommand::RestoreWorkspace { .. }
+            | AppCommand::UpdateHttpRequest { .. }
+            | AppCommand::SetHttpRequestName { .. }
+            | AppCommand::SetHttpRequestHost { .. }
+            | AppCommand::SetHttpTransportSettings { .. }
+            | AppCommand::BeginHttpRequest { .. }
+            | AppCommand::SendHttpRequest { .. }
+            | AppCommand::FinishHttpRequest { .. }
+            | AppCommand::UpdateHttpResponseStream { .. }
+            | AppCommand::OpenWebSocket
+            | AppCommand::UpdateWebSocketDraft { .. }
+            | AppCommand::SetWebSocketName { .. }
+            | AppCommand::SetWebSocketStatus { .. }
+            | AppCommand::AppendWebSocketMessage { .. }
+            | AppCommand::ClearWebSocketMessages { .. }
             | AppCommand::OpenQueryEditorInDatabase { .. }
             | AppCommand::OpenRedisWorkbench { .. }
             | AppCommand::OpenRedisCli { .. }
@@ -2249,6 +2265,8 @@ impl AppController {
             | AppCommand::EnsureMcpControl
             | AppCommand::SaveAiMcpDatasource(_)
             | AppCommand::DeleteAiMcpDatasource { .. }
+            | AppCommand::SaveAiMcpHttpSource(_)
+            | AppCommand::DeleteAiMcpHttpSource { .. }
             | AppCommand::RefreshAiSettings
             | AppCommand::LoadMoreAiSessions
             | AppCommand::RenameAiSession { .. }

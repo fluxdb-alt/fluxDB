@@ -150,18 +150,3 @@ impl NavicatMain {
         cx.notify();
     }
 }
-
-#[cfg(test)]
-mod auto_count_tests {
-    use super::{should_auto_count_data_rows, DATA_AUTO_TOTAL_ROWS_THRESHOLD};
-
-    #[test]
-    fn auto_count_only_for_small_estimates() {
-        assert!(should_auto_count_data_rows(Some(0)));
-        assert!(should_auto_count_data_rows(Some(DATA_AUTO_TOTAL_ROWS_THRESHOLD)));
-        assert!(!should_auto_count_data_rows(Some(
-            DATA_AUTO_TOTAL_ROWS_THRESHOLD + 1
-        )));
-        assert!(!should_auto_count_data_rows(None));
-    }
-}

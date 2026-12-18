@@ -288,9 +288,22 @@ impl ConfigInspectTool {
                         fluxdb_storage::ai_platform::tool_settings::list_tool_settings,
                     )
                     .map_err(|error| error.message)?;
+                let loaded_settings = self.storage.load_settings().ok();
+                let database_enabled = loaded_settings
+                    .as_ref()
+                    .map(|settings| settings.database_enabled)
+                    .unwrap_or(true);
+                let http_enabled = loaded_settings
+                    .as_ref()
+                    .map(|settings| settings.http_enabled)
+                    .unwrap_or(true);
                 let catalog = crate::AI_AGENT_TOOL_CATALOG
                     .iter()
-                    .chain(crate::AI_MCP_ONLY_TOOL_CATALOG);
+                    .chain(crate::AI_MCP_ONLY_TOOL_CATALOG)
+                    .filter(move |spec| {
+                        (database_enabled || !crate::ai_tool_requires_database(spec.0, spec.1))
+                            && (http_enabled || !crate::ai_tool_requires_http(spec.0))
+                    });
                 let total = catalog.clone().count();
                 let items = catalog
                     .skip(offset)

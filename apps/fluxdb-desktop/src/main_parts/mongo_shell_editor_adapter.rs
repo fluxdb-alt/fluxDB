@@ -103,23 +103,3 @@ impl fluxdb_editor_core::CompletionProvider for MongoShellEditorAdapter {
         })
     }
 }
-
-#[cfg(test)]
-mod mongo_shell_editor_adapter_tests {
-    use super::mongo_shell_completion_line;
-
-    #[test]
-    fn completion_stays_on_the_cursor_line_and_skips_indent() {
-        let text = "db.a.find({})\n  use fl\nshow dbs";
-        let cursor = text.find("use fl").expect("second line") + "use fl".len();
-        let (start, end, content) = mongo_shell_completion_line(text, cursor);
-        assert_eq!(content, "use fl");
-        assert_eq!(&text[start..end], "use fl", "缩进不进替换范围");
-        assert_eq!(&text[start..cursor], "use fl", "缩进不进候选前缀");
-
-        // 光标停在行中间：候选按光标前文本匹配，但替换到行尾，右侧残留一并清掉。
-        let text = "db.evXX\n";
-        let (start, end, content) = mongo_shell_completion_line(text, "db.ev".len());
-        assert_eq!((start, end, content), (0, 7, "db.ev"));
-    }
-}

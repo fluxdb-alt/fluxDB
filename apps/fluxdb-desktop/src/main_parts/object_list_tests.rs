@@ -169,6 +169,10 @@ mod object_list_tests {
 
         let connection_row =
             selector(format!("connection-row:{}", connection_id.0));
+        click(cx, "topbar-database-module", 1);
+        wait_until(cx, "首页展开连接侧边栏", |cx| {
+            redraw_and_bounds(cx, connection_row)
+        });
         click(cx, connection_row, 2);
         wait_until(cx, "连接展开", |cx| {
             redraw_and_bounds(cx, selector("database-row:main".into()))

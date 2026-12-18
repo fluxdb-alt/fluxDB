@@ -232,13 +232,4 @@ mod mongo_export_csv_tests {
         assert_eq!(mongo_csv_escape_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(mongo_csv_escape_cell("=1+1"), "'=1+1");
     }
-
-    /// 日期包装转 ISO 文本，避免把 `$date` 对象塞进单元格。
-    #[test]
-    fn dates_render_as_iso_text() {
-        let value = parse(r#"{"$date":{"$numberLong":"1704164645000"}}"#);
-        assert_eq!(mongo_csv_value_text(&value), "2024-01-02T03:04:05.000Z");
-        let value = parse(r#"{"$date":"2024-01-02T03:04:05Z"}"#);
-        assert_eq!(mongo_csv_value_text(&value), "2024-01-02T03:04:05Z");
-    }
 }

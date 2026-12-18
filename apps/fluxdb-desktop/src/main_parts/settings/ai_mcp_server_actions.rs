@@ -125,6 +125,67 @@ impl NavicatMain {
         cx.notify();
     }
 
+    /// 就地保存某 HTTP 文件夹的写入策略；`expected_revision=None` 表示新增授权。
+    fn save_mcp_http_source_policy(
+        &mut self,
+        profile_id: &str,
+        folder_id: &str,
+        write_policy: String,
+        expected_revision: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        let input = fluxdb_app::AiMcpHttpSourceSaveInput {
+            profile_id: profile_id.to_string(),
+            folder_id: folder_id.to_string(),
+            write_policy,
+            expected_revision,
+        };
+        match self
+            .controller
+            .dispatch(AppCommand::SaveAiMcpHttpSource(input))
+        {
+            AppEvent::AiMcpHttpSourceSaved { .. } => {
+                self.show_message(
+                    tr("app.ai.mcp.policy_updated"),
+                    AppMessageKind::Success,
+                    cx,
+                );
+            }
+            AppEvent::AiSettingsError(message) => {
+                self.show_message(&message, AppMessageKind::Error, cx);
+                let _ = self.controller.dispatch(AppCommand::RefreshAiSettings);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 移除 MCP HTTP 文件夹数据源。
+    fn remove_mcp_http_source(
+        &mut self,
+        profile_id: &str,
+        folder_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match self.controller.dispatch(AppCommand::DeleteAiMcpHttpSource {
+            profile_id: profile_id.to_string(),
+            folder_id: folder_id.to_string(),
+        }) {
+            AppEvent::AiMcpHttpSourceDeleted { .. } => {
+                self.show_message(
+                    tr("app.ai.mcp.http_source_removed"),
+                    AppMessageKind::Success,
+                    cx,
+                );
+            }
+            AppEvent::AiSettingsError(message) => {
+                self.show_message(&message, AppMessageKind::Error, cx)
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// 从对外服务移除数据源。
     fn remove_mcp_datasource(
         &mut self,

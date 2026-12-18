@@ -165,10 +165,6 @@ impl NavicatMain {
         self.query_execution_sources.remove(&key);
         self._query_editor_subscriptions.remove(&key);
         self._query_execute_tasks.remove(&key);
-        self.query_find_inputs.remove(&key);
-        self.query_replace_inputs.remove(&key);
-        self._query_find_input_subscriptions.remove(&key);
-        self._query_replace_input_subscriptions.remove(&key);
         self.query_output_tabs.remove(&key);
         self.query_plan_selected_nodes.remove(&key);
         self.query_plan_view_modes.remove(&key);
@@ -806,6 +802,18 @@ impl NavicatMain {
             return;
         }
 
+        if let Some((tab_id, request)) = self.controller.state().active_tab().and_then(|tab| {
+            match &tab.kind {
+                TabKind::HttpRequest(request) => Some((tab.id, request.clone())),
+                _ => None,
+            }
+        }) {
+            let (url, headers, body) =
+                self.http_request_inputs(tab_id, &request, window, cx);
+            self.save_http_request(tab_id, &url, &headers, &body, window, cx);
+            return;
+        }
+
         if self
             .controller
             .state()
@@ -1102,6 +1110,11 @@ impl NavicatMain {
     }
 
     fn cancel_dialog(&mut self, _: &CancelDialog, window: &mut Window, cx: &mut Context<Self>) {
+        if self.http_history_clear_confirm {
+            self.http_history_clear_confirm = false;
+            cx.notify();
+            return;
+        }
         // 表快捷组：录制中先退出录制，再按一次才关闭弹窗。
         if let Some(dialog) = self.table_shortcut_dialog.as_mut() {
             if dialog.capturing {

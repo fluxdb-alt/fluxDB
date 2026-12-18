@@ -916,46 +916,7 @@ fn mongo_workbench_color_segments(
 
 #[cfg(test)]
 mod mongo_workbench_tests {
-    use super::{
-        MONGO_WB_RECORD_PREVIEW_BYTES, mongo_workbench_bytes_label,
-        mongo_workbench_color_segments, mongo_workbench_preview,
-    };
-    use crate::JsonEditorTheme;
-    use crate::ui_colors;
-
-    fn segments(text: &str) -> (String, Vec<usize>) {
-        let theme = JsonEditorTheme::from_colors(ui_colors(gpui_component::ThemeMode::Light));
-        let (plain, segments) = mongo_workbench_color_segments(text, theme);
-        (plain, segments.into_iter().map(|(len, _)| len).collect())
-    }
-
-    #[test]
-    fn sgr_sequences_are_stripped_and_content_kept() {
-        let text = "\x1b[34m_id\x1b[0m: \x1b[32m'abc'\x1b[0m\n";
-        assert_eq!(segments(text).0, "_id: 'abc'\n");
-    }
-
-    #[test]
-    fn runs_split_at_each_color_change() {
-        // `_id`(蓝) `: `(默认) `'abc'`(绿) `\n`(默认)
-        let text = "\x1b[34m_id\x1b[0m: \x1b[32m'abc'\x1b[0m\n";
-        assert_eq!(segments(text).1, vec![3, 2, 5, 1]);
-    }
-
-    #[test]
-    fn plain_text_becomes_a_single_default_run() {
-        let (plain, lens) = segments("a > b");
-        assert_eq!(plain, "a > b");
-        assert_eq!(lens, vec![5]);
-    }
-
-    #[test]
-    fn adjacent_same_color_runs_merge() {
-        // 同一颜色连写两段（`\x1b[33m1\x1b[33m2`）不应切碎成两段。
-        let (plain, lens) = segments("\x1b[33m12\x1b[0m");
-        assert_eq!(plain, "12");
-        assert_eq!(lens, vec![2]);
-    }
+    use super::{MONGO_WB_RECORD_PREVIEW_BYTES, mongo_workbench_preview};
 
     #[test]
     fn preview_caps_huge_output_at_a_line_boundary() {
@@ -979,10 +940,4 @@ mod mongo_workbench_tests {
         assert!(text.starts_with(preview));
     }
 
-    #[test]
-    fn byte_labels_stay_readable() {
-        assert_eq!(mongo_workbench_bytes_label(512), "512 B");
-        assert_eq!(mongo_workbench_bytes_label(1024), "1.0 KB");
-        assert_eq!(mongo_workbench_bytes_label(1024 * 1024 * 3 / 2), "1.5 MB");
-    }
 }

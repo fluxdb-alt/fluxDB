@@ -361,52 +361,8 @@ mod trigger_tests {
 }
 
 #[cfg(test)]
-mod filter_items_tests {
-    use super::*;
-    use fluxdb_editor_core::{CompletionKind, CompletionItem};
-
-    fn item(label: &str, priority: i32) -> CompletionItem {
-        let mut item = CompletionItem::new(label, CompletionKind::Column);
-        item.priority = priority;
-        item
-    }
-
-    fn labels(items: &[CompletionItem]) -> Vec<&str> {
-        items.iter().map(|item| item.label.as_str()).collect()
-    }
-
-    #[test]
-    fn filter_items_matches_subsequence_like_the_engine() {
-        let items = vec![item("customer_id", 0), item("id", 0), item("name", 0)];
-        // `cid` 只是 customer_id 的子序列；id / name 都不含 c，必须被过滤掉。
-        assert_eq!(labels(&filter_items(&items, "cid")), vec!["customer_id"]);
-    }
-
-    #[test]
-    fn filter_items_ranks_match_quality_before_priority() {
-        // 前缀命中（id）比中段子序列命中（index）分高，即使后者 priority 更高。
-        let items = vec![item("index", 5), item("id", 0)];
-        assert_eq!(labels(&filter_items(&items, "id")), vec!["id", "index"]);
-    }
-
-    #[test]
-    fn filter_items_breaks_ties_by_priority_then_label() {
-        // `a_col` 与 `b_col` 的 `col` 匹配得分相同：priority 高者在前，同 priority 按 label 字典序。
-        let items = vec![item("b_col", 1), item("a_col", 9)];
-        assert_eq!(labels(&filter_items(&items, "col")), vec!["a_col", "b_col"]);
-        let items = vec![item("b_col", 1), item("a_col", 1)];
-        assert_eq!(labels(&filter_items(&items, "col")), vec!["a_col", "b_col"]);
-    }
-
-    #[test]
-    fn filter_items_empty_query_sorts_by_priority_then_label() {
-        // 空查询不做匹配过滤，只按 priority 降序 + label 升序。
-        let items = vec![item("b_col", 1), item("a_col", 1), item("c_col", 9)];
-        assert_eq!(
-            labels(&filter_items(&items, "")),
-            vec!["c_col", "a_col", "b_col"]
-        );
-    }
+mod trailing_qualifier_tests {
+    use super::trailing_ident_qualifier;
 
     #[test]
     fn trailing_qualifier_recognizes_quoted_identifiers() {

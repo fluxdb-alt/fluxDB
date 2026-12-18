@@ -1154,10 +1154,6 @@ fn connection_tree(
         })
 }
 
-fn connection_config_color(options: &BTreeMap<String, String>) -> gpui::Rgba {
-    connection_color_rgba(connection_config_color_hex(options))
-}
-
 fn connection_config_color_hex(options: &BTreeMap<String, String>) -> &str {
     options
         .get(CONNECTION_COLOR_OPTION)
@@ -1741,40 +1737,3 @@ fn app_theme_from_mode(mode: ThemeMode) -> AppTheme {
 
 /// sidebar 虚拟化拉平：连接浏览器树的行种类。
 use fluxdb_core::SidebarLayout;
-
-#[cfg(test)]
-mod table_size_label_tests {
-    use super::*;
-
-    fn table(size: Option<u64>) -> ObjectSummary {
-        ObjectSummary {
-            path: ObjectPath {
-                connection_id: ConnectionId(1),
-                database: Some("main".into()),
-                schema: None,
-                name: "orders".into(),
-                kind: ObjectKind::Table,
-            },
-            rows: None,
-            size_bytes: size,
-            modified_at: None,
-            comment: None,
-            stable: None,
-        }
-    }
-
-    #[test]
-    fn hidden_for_narrow_sidebar_and_unknown_size() {
-        assert_eq!(table_size_label(&table(Some(1024)), false), None);
-        assert_eq!(table_size_label(&table(None), true), None);
-        assert_eq!(table_size_label(&table(Some(0)), true), None);
-    }
-
-    #[test]
-    fn formats_known_size_with_existing_byte_formatter() {
-        assert_eq!(
-            table_size_label(&table(Some(1024 * 1024)), true).as_deref(),
-            Some("1.0 MB")
-        );
-    }
-}

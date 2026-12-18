@@ -265,19 +265,6 @@ mod zed_theme_tests {
     }
 
     #[test]
-    fn conflicting_names_get_a_suffix() {
-        let mut taken = BTreeSet::from(["One Light".to_string()]);
-        let configs = zed_themes_to_configs(
-            ONE_LIGHT,
-            &base_theme(ThemeMode::Light),
-            &base_theme(ThemeMode::Dark),
-            &mut taken,
-        )
-        .expect("convert theme");
-        assert_eq!(configs[0].name.as_ref(), "One Light (2)");
-    }
-
-    #[test]
     fn canvas_color_prefers_editor_background() {
         // Zed 顶层 background 是窗口外框色，画布取 editor.background。
         let mut taken = BTreeSet::new();

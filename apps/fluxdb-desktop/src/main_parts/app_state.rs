@@ -117,6 +117,8 @@ enum SettingsPanelSection {
     Appearance,
     Personalization,
     System,
+    Modules,
+    HttpEnvironments,
     Data,
     ConnectionSecurity,
     DatabaseSupport,
@@ -125,6 +127,15 @@ enum SettingsPanelSection {
     AiAgents,
     AiSessions,
     About,
+}
+
+/// 设置页「全局网络配置」的四个文本输入框；实体由状态持有，避免渲染期重建。
+#[derive(Clone)]
+struct HttpNetworkInputs {
+    timeout: Entity<InputState>,
+    proxy: Entity<InputState>,
+    cert: Entity<InputState>,
+    key: Entity<InputState>,
 }
 
 struct ShortcutCaptureState {
@@ -206,8 +217,10 @@ fn new_redis_stream_entry_field_inputs(
     cx: &mut Context<NavicatMain>,
 ) -> RedisStreamEntryFieldInputs {
     RedisStreamEntryFieldInputs {
-        field_input: cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.redis.form.field"))),
-        value_input: cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.redis.form.value"))),
+        field_input: cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr("app.redis.form.field"))),
+        value_input: cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr("app.redis.form.value"))),
     }
 }
 
@@ -392,9 +405,7 @@ struct RedisAddKeyDrawerForm {
 }
 
 /// 新增 Key 的可用类型，顺序即下拉展示顺序（对齐 RedisInsight 核心类型集）。
-const REDIS_ADD_KEY_TYPES: &[&str] = &[
-    "String", "Hash", "List", "Set", "ZSet", "Stream", "JSON",
-];
+const REDIS_ADD_KEY_TYPES: &[&str] = &["String", "Hash", "List", "Set", "ZSet", "Stream", "JSON"];
 
 fn new_redis_set_member_input(
     window: &mut Window,
@@ -402,8 +413,7 @@ fn new_redis_set_member_input(
     value: Option<String>,
 ) -> Entity<InputState> {
     cx.new(|cx| {
-        let mut input =
-            InputState::new(window, cx).placeholder(tr("app.redis.form.enter_member"));
+        let mut input = InputState::new(window, cx).placeholder(tr("app.redis.form.enter_member"));
         if let Some(value) = value {
             input = input.default_value(value);
         }
@@ -1722,6 +1732,22 @@ struct SidebarResizeStart {
     width: f32,
 }
 
+/// 请求体查找浮层的拖拽起点（锚在右上角，拖左边缘改宽度）。
+#[derive(Clone, Copy, Debug)]
+struct HttpBodySearchResizeStart {
+    tab_id: TabId,
+    x: f32,
+    width: f32,
+}
+
+/// API 请求面板与响应面板之间的拖拽起点（拖分隔条改请求面板高度）。
+#[derive(Clone, Copy, Debug)]
+struct HttpRequestPanelResizeStart {
+    tab_id: TabId,
+    y: f32,
+    height: f32,
+}
+
 /// 上下分栏拖拽的目标工作台：决定松手时把尺寸写回哪个持久化设置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkbenchSplitTarget {
@@ -1812,7 +1838,6 @@ struct CreateTableCheckExpressionEditorResizeStart {
     width: f32,
     height: f32,
 }
-
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct QueryResultSortKey {
@@ -1940,7 +1965,8 @@ fn active_query_result_editor_state(editor: &QueryEditorState) -> Option<&DataEd
         .and_then(|page_index| editor.result_editors.get(&page_index))
 }
 
-type DataTableSortHandler = Arc<dyn Fn(QueryPaneKey, String, Option<DataTableSortDirection>, &mut App)>;
+type DataTableSortHandler =
+    Arc<dyn Fn(QueryPaneKey, String, Option<DataTableSortDirection>, &mut App)>;
 
 #[derive(Clone, Debug)]
 struct DataTableColumnMeta {

@@ -230,6 +230,46 @@ impl Render for NavicatMain {
             self.new_connection_inputs
                 .sync_from_form(&self.new_connection_form, window, cx);
         }
+        // 侧边栏按模块换内容：活动标签是 API 请求时显示 API 面板，其余显示连接树。
+        // 只开 API 模块时主动切到 API 面板，避免露出一个没有数据的连接树。
+        let database_enabled = state.settings.database_enabled;
+        let http_enabled = state.settings.http_enabled;
+        // 首页默认占满工作区；点顶栏数据库模块可在首页展开侧边栏。
+        let show_connection_browser = self.show_connection_browser
+            && (database_enabled || http_enabled)
+            && (!workbench_home_visible(&state) || self.home_sidebar_visible);
+        // 首页点 API 模块时没有活动标签，也要显示 API 面板。
+        let home_http_sidebar = workbench_home_visible(&state)
+            && self.home_sidebar_visible
+            && self.home_sidebar_is_http
+            && http_enabled;
+        // 设置 / AI 是全局页面，沿用进入前最后一次工作区模块的侧边栏。
+        let active_tab_kind = state.active_tab().map(|tab| &tab.kind);
+        let active_page_is_global = matches!(
+            active_tab_kind,
+            Some(TabKind::Settings(_) | TabKind::AiChat { .. })
+        );
+        let active_workspace_is_http = match active_tab_kind {
+            Some(TabKind::Settings(_) | TabKind::AiChat { .. }) => None,
+            Some(TabKind::HttpRequest(_) | TabKind::WebSocket(_)) => Some(true),
+            Some(_) => Some(false),
+            // 首页展开模块时也算一次模块切换；侧边栏未展开则保留上次模块。
+            None => (self.home_sidebar_visible && workbench_home_visible(&state))
+                .then_some(self.home_sidebar_is_http),
+        };
+        if let Some(is_http) = active_workspace_is_http {
+            self.last_workspace_sidebar_is_http = is_http;
+        }
+        let sidebar_is_http = http_enabled
+            && ((if active_page_is_global {
+                self.last_workspace_sidebar_is_http
+            } else {
+                matches!(
+                    active_tab_kind,
+                    Some(TabKind::HttpRequest(_) | TabKind::WebSocket(_))
+                )
+            }) || home_http_sidebar
+                || !database_enabled);
         let connection_browser_width =
             clamp_connection_browser_width(self.connection_browser_width);
         let first_level_groups = first_level_tab_groups(&state);
@@ -268,23 +308,24 @@ impl Render for NavicatMain {
             .as_ref()
             .map(|message| app_message_overlay(message, window, cx, colors));
         let update_dialog = self.update_ui.open.then(|| self.update_dialog(colors, cx));
-        let (sidebar_rows, sidebar_item_sizes) = if self.show_connection_browser {
-            self.sidebar_tree_rows(
-                &state,
-                &self.loading_databases,
-                &self.loaded_database_children,
-                &self.pinned_databases,
-                &self.pinned_tables,
-                &self.table_folders,
-                &self.table_folder_assignments,
-                &self.expanded_databases,
-                &self.expanded_object_groups,
-                &self.saved_queries,
-                &self.sidebar_search,
-            )
-        } else {
-            (Rc::new(Vec::new()), Rc::new(Vec::new()))
-        };
+        let (sidebar_rows, sidebar_item_sizes) =
+            if show_connection_browser && !sidebar_is_http && database_enabled {
+                self.sidebar_tree_rows(
+                    &state,
+                    &self.loading_databases,
+                    &self.loaded_database_children,
+                    &self.pinned_databases,
+                    &self.pinned_tables,
+                    &self.table_folders,
+                    &self.table_folder_assignments,
+                    &self.expanded_databases,
+                    &self.expanded_object_groups,
+                    &self.saved_queries,
+                    &self.sidebar_search,
+                )
+            } else {
+                (Rc::new(Vec::new()), Rc::new(Vec::new()))
+            };
 
         // visible=false 表示同步在后台继续跑、向导界面收起，不渲染遮罩。
         let sync_overlay = self
@@ -292,18 +333,18 @@ impl Render for NavicatMain {
             .clone()
             .filter(|state| state.visible)
             .map(|state| {
-            let connections = self.controller.connection_configs();
-            sync_wizard_modal(
-                &state,
-                &self.sync_pair_rows,
-                self.sync_field_map.as_ref(),
-                self.sync_type_map.as_ref(),
-                &self.sync_inputs,
-                &connections,
-                colors,
-                cx,
-            )
-        });
+                let connections = self.controller.connection_configs();
+                sync_wizard_modal(
+                    &state,
+                    &self.sync_pair_rows,
+                    self.sync_field_map.as_ref(),
+                    self.sync_type_map.as_ref(),
+                    &self.sync_inputs,
+                    &connections,
+                    colors,
+                    cx,
+                )
+            });
         div()
             .debug_selector(|| "fluxdb-main".into())
             .size_full()
@@ -471,24 +512,59 @@ impl Render for NavicatMain {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_hidden()
-                            .when(!self.popout_window && self.show_connection_browser, |this| {
-                                this.child(sidebar(
-                                    compact,
-                                    connection_browser_width,
-                                    &self.sidebar_tree_scroll,
-                                    sidebar_rows.clone(),
-                                    sidebar_item_sizes.clone(),
-                                    self.table_folder_rename_input.clone(),
-                                    self.rename_group_input.clone(),
-                                    self.sidebar_search_input.clone(),
-                                    &self.sidebar_search,
-                                    colors,
-                                    cx,
-                                ))
-                            })
-                            .when(!self.popout_window && !self.show_connection_browser, |this| {
-                                this.child(connection_browser_restore_button(&state, colors, cx))
-                            })
+                            .when(
+                                !self.popout_window && show_connection_browser && sidebar_is_http,
+                                |this| {
+                                    this.child(http_sidebar(
+                                        compact,
+                                        connection_browser_width,
+                                        &state,
+                                        &self.http_folders,
+                                        &self.http_saved_requests,
+                                        &self.http_examples,
+                                        self.http_example_delete_armed.as_deref(),
+                                        &self.http_folder_collapsed,
+                                        self.http_collections_open,
+                                        self.http_focus_folder.as_deref(),
+                                        &self.http_tab_saved_id,
+                                        &self.http_sidebar_filter,
+                                        &self.http_history,
+                                        self.http_history_section_open,
+                                        &self.http_history_groups_open,
+                                        self.http_rename_target.as_ref(),
+                                        self.http_saved_rename_input.clone(),
+                                        self.http_collection_input.clone(),
+                                        self.http_collection_input_open,
+                                        self.http_new_folder_parent.as_deref(),
+                                        self.http_drag_hover
+                                            .as_ref()
+                                            .map(|(id, pos)| (id.as_str(), *pos)),
+                                        colors,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .when(
+                                !self.popout_window
+                                    && show_connection_browser
+                                    && !sidebar_is_http
+                                    && database_enabled,
+                                |this| {
+                                    this.child(sidebar(
+                                        compact,
+                                        connection_browser_width,
+                                        &self.sidebar_tree_scroll,
+                                        sidebar_rows.clone(),
+                                        sidebar_item_sizes.clone(),
+                                        self.table_folder_rename_input.clone(),
+                                        self.rename_group_input.clone(),
+                                        self.sidebar_search_input.clone(),
+                                        &self.sidebar_search,
+                                        colors,
+                                        cx,
+                                    ))
+                                },
+                            )
                             .child(
                                 div()
                                     .relative()
@@ -551,9 +627,13 @@ impl Render for NavicatMain {
                     || self.data_cell_context_menu.is_some()
                     || self.data_row_context_menu.is_some()
                     || self.group_context_menu.is_some()
+                    || self.http_sidebar_menu.is_some()
                     || self.saved_query_context_menu.is_some(),
                 |this| this.child(context_menu_backdrop(cx)),
             )
+            .when_some(self.http_sidebar_menu.clone(), |this, menu| {
+                this.child(http_sidebar_context_menu(menu, colors, cx))
+            })
             .when_some(self.schema_context_menu.clone(), |this, menu| {
                 this.child(schema_context_menu(menu, colors, cx))
             })
@@ -562,42 +642,24 @@ impl Render for NavicatMain {
             })
             .when_some(self.database_context_menu.clone(), |this, menu| {
                 // Redis CLI 只对 Redis 显示；新建 schema 对支持数据库内 schema 的类型显示。
-                let is_redis = self
-                    .controller
-                    .state()
-                    .connections
-                    .iter()
-                    .any(|c| c.config.id == menu.connection_id && c.config.kind == DatabaseKind::Redis);
-                let is_postgres = self
-                    .controller
-                    .state()
-                    .connections
-                    .iter()
-                    .any(|c| c.config.id == menu.connection_id && c.config.kind.is_postgres_family());
-                let is_sqlserver = self
-                    .controller
-                    .state()
-                    .connections
-                    .iter()
-                    .any(|c| c.config.id == menu.connection_id && c.config.kind == DatabaseKind::SqlServer);
-                let is_dameng = self
-                    .controller
-                    .state()
-                    .connections
-                    .iter()
-                    .any(|c| c.config.id == menu.connection_id && c.config.kind == DatabaseKind::Dameng);
-                let is_oracle = self
-                    .controller
-                    .state()
-                    .connections
-                    .iter()
-                    .any(|c| c.config.id == menu.connection_id && c.config.kind == DatabaseKind::Oracle);
-                let is_mongo = self
-                    .controller
-                    .state()
-                    .connections
-                    .iter()
-                    .any(|c| c.config.id == menu.connection_id && c.config.kind == DatabaseKind::MongoDb);
+                let is_redis = self.controller.state().connections.iter().any(|c| {
+                    c.config.id == menu.connection_id && c.config.kind == DatabaseKind::Redis
+                });
+                let is_postgres = self.controller.state().connections.iter().any(|c| {
+                    c.config.id == menu.connection_id && c.config.kind.is_postgres_family()
+                });
+                let is_sqlserver = self.controller.state().connections.iter().any(|c| {
+                    c.config.id == menu.connection_id && c.config.kind == DatabaseKind::SqlServer
+                });
+                let is_dameng = self.controller.state().connections.iter().any(|c| {
+                    c.config.id == menu.connection_id && c.config.kind == DatabaseKind::Dameng
+                });
+                let is_oracle = self.controller.state().connections.iter().any(|c| {
+                    c.config.id == menu.connection_id && c.config.kind == DatabaseKind::Oracle
+                });
+                let is_mongo = self.controller.state().connections.iter().any(|c| {
+                    c.config.id == menu.connection_id && c.config.kind == DatabaseKind::MongoDb
+                });
                 this.child(database_context_menu(
                     menu,
                     &self.pinned_databases,
@@ -623,7 +685,12 @@ impl Render for NavicatMain {
                 ))
             })
             .when_some(self.collection_context_menu.clone(), |this, menu| {
-                this.child(collection_context_menu(menu, &self.pinned_tables, colors, cx))
+                this.child(collection_context_menu(
+                    menu,
+                    &self.pinned_tables,
+                    colors,
+                    cx,
+                ))
             })
             .when_some(self.table_group_context_menu.clone(), |this, menu| {
                 this.child(table_group_context_menu(menu, colors, cx))
@@ -698,6 +765,34 @@ impl Render for NavicatMain {
             })
             .when_some(self.pending_close_workspace.clone(), |this, pending| {
                 this.child(close_workspace_modal(pending, colors, cx))
+            })
+            .when(self.http_env_manager_open, |this| {
+                this.child(self.http_env_manager_modal(colors, window, cx))
+            })
+            .when(self.http_history_clear_confirm, |this| {
+                this.child(self.http_history_clear_modal(colors, cx))
+            })
+            .when(self.http_param_bulk_modal.is_some(), |this| {
+                this.child(self.http_param_bulk_modal(colors, window, cx))
+            })
+            .when(self.http_folder_settings_modal.is_some(), |this| {
+                this.child(self.http_folder_settings_modal(colors, window, cx))
+            })
+            .when(self.http_export_modal.is_some(), |this| {
+                this.child(self.http_export_modal(colors, window, cx))
+            })
+            .when(self.http_import_modal.is_some(), |this| {
+                this.child(self.http_import_modal(colors, cx))
+            })
+            // 导入弹框里的「管理脚本库」需要盖在导入弹框之上。
+            .when(self.http_script_library_open, |this| {
+                this.child(self.http_script_library_modal(colors, cx))
+            })
+            .when(self.http_cookie_modal.is_some(), |this| {
+                this.child(self.http_cookie_modal(colors, window, cx))
+            })
+            .when(self.http_case_dialog.is_some(), |this| {
+                this.child(self.http_case_dialog(colors, cx))
             })
             .when_some(self.pending_delete_data_row.clone(), |this, menu| {
                 this.child(delete_data_row_modal(menu, colors, cx))
@@ -1223,6 +1318,7 @@ fn render_state_snapshot(state: &AppState) -> AppState {
         ai_execution_policy: state.ai_execution_policy.clone(),
         ai_mcp_server_profiles: state.ai_mcp_server_profiles.clone(),
         ai_mcp_datasources: state.ai_mcp_datasources.clone(),
+        ai_mcp_http_sources: state.ai_mcp_http_sources.clone(),
         ai_audit_rows: state.ai_audit_rows.clone(),
         ai_audit_error: state.ai_audit_error.clone(),
         ai_sessions: state.ai_sessions.clone(),
@@ -1266,6 +1362,7 @@ fn render_tab_snapshot(tab: &TabState, keep_content: bool) -> TabState {
 
 fn render_tab_kind_snapshot(kind: &TabKind) -> TabKind {
     match kind {
+        TabKind::WebSocket(state) => TabKind::WebSocket(state.clone()),
         TabKind::AiChat { workspace } => TabKind::AiChat {
             workspace: workspace.clone(),
         },
@@ -1341,17 +1438,15 @@ fn render_tab_kind_snapshot(kind: &TabKind) -> TabKind {
         // MongoDB 命令行同理：只记连接 + 库，REPL 会话在桌面端。
         TabKind::MongoCli(cli) => TabKind::MongoCli(cli.clone()),
         // 命令工作台快照丢掉执行记录，只保留定位与草稿。
-        TabKind::MongoWorkbench(workbench) => {
-            TabKind::MongoWorkbench(MongoWorkbenchState {
-                text: String::new(),
-                executions: Vec::new(),
-                error: workbench.error.clone(),
-                saved_fingerprint: None,
-                next_execution_id: 1,
-                collapsed: std::collections::BTreeSet::new(),
-                ..workbench.clone()
-            })
-        }
+        TabKind::MongoWorkbench(workbench) => TabKind::MongoWorkbench(MongoWorkbenchState {
+            text: String::new(),
+            executions: Vec::new(),
+            error: workbench.error.clone(),
+            saved_fingerprint: None,
+            next_execution_id: 1,
+            collapsed: std::collections::BTreeSet::new(),
+            ..workbench.clone()
+        }),
         // Redis Pub/Sub 状态很轻量（仅 connection_id + database），快照直接克隆。
         TabKind::RedisPubSub(pubsub) => TabKind::RedisPubSub(pubsub.clone()),
 
@@ -1460,6 +1555,8 @@ fn render_tab_kind_snapshot(kind: &TabKind) -> TabKind {
             TabKind::MongoServerPanel(snapshot)
         }
         TabKind::Settings(settings) => TabKind::Settings(settings.clone()),
+        // HTTP 请求快照不带 URL / 请求头 / 请求体 / 响应，避免进入 AI 上下文或导出。
+        TabKind::HttpRequest(_) => TabKind::HttpRequest(HttpRequestState::new()),
     }
 }
 

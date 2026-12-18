@@ -7,6 +7,7 @@ members = [
     "crates/fluxdb-core",
     "crates/fluxdb-editor-core",
     "crates/fluxdb-er-layout",
+    "crates/fluxdb-http-script",
     "crates/fluxdb-i18n",
     "crates/fluxdb-storage",
 ]

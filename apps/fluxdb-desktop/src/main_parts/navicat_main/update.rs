@@ -260,6 +260,7 @@ impl NavicatMain {
                             version = %update.version,
                             "更新安装器已启动，应用即将退出"
                         );
+                        view.update(cx, |this, _| this.save_workspace_snapshot());
                         cx.quit();
                     }
                     Err(error) => {

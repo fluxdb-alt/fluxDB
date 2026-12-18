@@ -175,7 +175,6 @@ impl Editor {
     }
 
     /// 接受当前选中项。
-    #[allow(dead_code)] // 鼠标点击/键盘确认补全入口，暂由键盘 Enter 直接接受，保留备用。
     pub(crate) fn accept_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(item) = self.completion_items.get(self.completion_selected).cloned() {
             self.accept_completion(item, cx);

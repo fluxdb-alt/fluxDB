@@ -1215,6 +1215,8 @@ fn settings_section_label(section: SettingsPanelSection) -> SharedString {
         SettingsPanelSection::Appearance => tr("app.settings.section.appearance"),
         SettingsPanelSection::Personalization => tr("app.settings.section.personalization"),
         SettingsPanelSection::System => tr("app.settings.section.system"),
+        SettingsPanelSection::Modules => tr("app.settings.section.modules"),
+        SettingsPanelSection::HttpEnvironments => tr("app.settings.section.http_env"),
         SettingsPanelSection::Data => tr("app.settings.section.data"),
         SettingsPanelSection::ConnectionSecurity => tr("app.settings.section.connection_security"),
         SettingsPanelSection::DatabaseSupport => tr("app.settings.section.database_support"),
@@ -1235,6 +1237,8 @@ fn settings_section_description(section: SettingsPanelSection) -> SharedString {
             tr("app.settings.description.personalization")
         }
         SettingsPanelSection::System => tr("app.settings.description.system"),
+        SettingsPanelSection::Modules => tr("app.settings.description.modules"),
+        SettingsPanelSection::HttpEnvironments => tr("app.settings.description.http_env"),
         SettingsPanelSection::Data => tr("app.settings.description.data"),
         SettingsPanelSection::ConnectionSecurity => {
             tr("app.settings.description.connection_security")

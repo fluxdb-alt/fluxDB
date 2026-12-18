@@ -1,3 +1,30 @@
+/// 标签自身没有名称时，用绑定记录的名称兜底显示。
+/// 切换标签时状态可能先于名称同步，避免已保存接口退化成「API 请求」。
+fn http_tab_saved_names(app: &NavicatMain, state: &AppState) -> BTreeMap<TabId, String> {
+    state
+        .tabs
+        .iter()
+        .filter_map(|tab| {
+            let TabKind::HttpRequest(request) = &tab.kind else {
+                return None;
+            };
+            if request
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+            {
+                return None;
+            }
+            let saved_id = app.http_tab_saved_id.get(&tab.id)?;
+            let saved = app
+                .http_saved_requests
+                .iter()
+                .find(|request| &request.id == saved_id)?;
+            Some((tab.id, saved.name.clone()))
+        })
+        .collect()
+}
+
 fn tabs(
     compact: bool,
     state: &AppState,
@@ -9,6 +36,7 @@ fn tabs(
     let groups =
         order_first_level_tab_groups(first_level_tab_groups(state), &app.workspace_tab_order);
     let active_scope = active_first_level_scope(state);
+    let http_saved_names = http_tab_saved_names(app, state);
     // 仅在活动标签变化时滚动一次：新开表/查询窗口需要立刻可见，同时不干扰用户手动横向滚动。
     let scroll_to_active = app.tab_scroll_active != state.active_tab;
     app.tab_scroll_active = state.active_tab;
@@ -22,6 +50,13 @@ fn tabs(
         34.
     };
     let available_width = tab_workspace_available_width(app, window);
+    // 环境选择器固定在 API 一级分组行右端；它占一块宽度，溢出判断要扣掉。
+    // 只在真正打开着 API 请求时显示；回到首页（无活动标签）时隐藏。
+    let show_http_env = state.settings.http_enabled
+        && state
+            .active_tab()
+            .is_some_and(|tab| matches!(tab.kind, TabKind::HttpRequest(_) | TabKind::WebSocket(_)));
+    let first_level_width = available_width - if show_http_env { 182. } else { 0. };
 
     let root = div()
         .relative()
@@ -36,11 +71,11 @@ fn tabs(
     if show_first_level {
         workspace = workspace
             .child(first_level_tab_row(
+                app,
                 &groups,
                 active_scope.as_ref(),
                 app.hovered_first_level_tab.as_ref(),
-                compact,
-                available_width,
+                (compact, first_level_width),
                 &app.first_level_tab_scroll,
                 scroll_to_active,
                 colors,
@@ -55,6 +90,8 @@ fn tabs(
                 &app.tab_order,
                 &app.pinned_tabs,
                 app.hovered_tab,
+                &app.http_pending_folders,
+                &http_saved_names,
                 &app.table_tab_scroll,
                 scroll_to_active,
                 colors,
@@ -90,9 +127,11 @@ fn tabs(
         for tab in tabs {
             row = row.child(tab_view_with_context(
                 tab,
+                None,
                 state.active_tab == Some(tab.id),
                 compact,
                 true,
+                app.http_pending_folders.contains_key(&tab.id),
                 tab_table_comment(state, tab),
                 tab_connection_color_hex(state, tab),
                 app.pinned_tabs.contains(&tab.id),
@@ -108,6 +147,7 @@ fn tabs(
                 .flex()
                 .child(row.child(query_tab_blank_area(
                     database_scope(state, active_scope.as_ref()),
+                    matches!(active_scope, Some(FirstLevelScope::Http)),
                     cx,
                 )))
                 .child(tab_row_trailing_actions(
@@ -124,17 +164,19 @@ fn tabs(
 
 type WorkspaceScope = TabWorkspace;
 
-/// 一级标签的作用域：数据库工作区或全局设置。
+/// 一级标签的作用域：数据库工作区、Redis 连接、API 请求或全局页面。
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum FirstLevelScope {
     Database(WorkspaceScope),
     /// Redis 的稳定工作区边界是连接；DB 编号只作为连接内标签的上下文。
     RedisConnection(ConnectionId),
+    /// API 请求不绑定连接或库，单独成一个一级分组，二级放具体请求标签。
+    Http,
     Settings,
     AiChat,
 }
 
-/// 数据库工作区和 Redis 连接工作区有二级标签；设置和 AI 是完整的全局页面。
+/// 数据库、Redis 连接和 API 请求有二级标签；设置和 AI 是完整的全局页面。
 fn first_level_has_second_row(scope: Option<&FirstLevelScope>) -> bool {
     !matches!(scope, Some(FirstLevelScope::Settings | FirstLevelScope::AiChat))
 }
@@ -154,6 +196,9 @@ enum WorkspaceTabGroup {
         connection_color_hex: String,
         first_tab_id: TabId,
     },
+    Http {
+        first_tab_id: TabId,
+    },
     Settings {
         first_tab_id: TabId,
     },
@@ -169,6 +214,7 @@ impl WorkspaceTabGroup {
             Self::RedisConnection { connection_id, .. } => {
                 FirstLevelScope::RedisConnection(*connection_id)
             }
+            Self::Http { .. } => FirstLevelScope::Http,
             Self::Settings { .. } => FirstLevelScope::Settings,
             Self::AiChat { .. } => FirstLevelScope::AiChat,
         }
@@ -178,6 +224,7 @@ impl WorkspaceTabGroup {
         match self {
             Self::Database { first_tab_id, .. }
             | Self::RedisConnection { first_tab_id, .. }
+            | Self::Http { first_tab_id }
             | Self::Settings { first_tab_id }
             | Self::AiChat { first_tab_id } => *first_tab_id,
         }
@@ -188,6 +235,7 @@ fn first_level_tab_groups(state: &AppState) -> Vec<WorkspaceTabGroup> {
     let mut groups = Vec::new();
     let mut settings_tab_id = None;
     let mut ai_chat_tab_id = None;
+    let mut http_tab_id = None;
     for tab in &state.tabs {
         match tab_first_level_scope(tab) {
             Some(FirstLevelScope::Database(scope)) => {
@@ -247,6 +295,11 @@ fn first_level_tab_groups(state: &AppState) -> Vec<WorkspaceTabGroup> {
                     first_tab_id: tab.id,
                 });
             }
+            // API 请求全部归入同一个一级分组；二级行再按标签逐个列出。
+            Some(FirstLevelScope::Http) if http_tab_id.is_none() => {
+                http_tab_id = Some(tab.id);
+            }
+            Some(FirstLevelScope::Http) => {}
             Some(FirstLevelScope::Settings) if settings_tab_id.is_none() => {
                 settings_tab_id = Some(tab.id);
             }
@@ -257,6 +310,9 @@ fn first_level_tab_groups(state: &AppState) -> Vec<WorkspaceTabGroup> {
             Some(FirstLevelScope::AiChat) => {}
             None => {}
         }
+    }
+    if let Some(first_tab_id) = http_tab_id {
+        groups.push(WorkspaceTabGroup::Http { first_tab_id });
     }
     if let Some(first_tab_id) = settings_tab_id {
         groups.push(WorkspaceTabGroup::Settings { first_tab_id });
@@ -332,7 +388,11 @@ enum TabKindDiscriminant {
 
 fn tab_workspace_available_width(app: &NavicatMain, window: &Window) -> f32 {
     let mut width = f32::from(window.bounds().size.width);
-    if app.show_connection_browser {
+    let state = app.controller.state();
+    let sidebar_visible = app.show_connection_browser
+        && (state.settings.database_enabled || state.settings.http_enabled)
+        && (!workbench_home_visible(state) || app.home_sidebar_visible);
+    if sidebar_visible {
         width -= app.connection_browser_width;
     } else {
         width -= 32.;
@@ -654,6 +714,19 @@ fn first_level_tab_entries(
                     icon: AppIcon::Database,
                 })
             }
+            WorkspaceTabGroup::Http { first_tab_id } => {
+                let title = tr("app.tabs.http_request");
+                if !query.is_empty() && !search_matches_text(&title, &query) {
+                    return None;
+                }
+                Some(TabSwitcherEntry {
+                    id: *first_tab_id,
+                    title: title.to_string(),
+                    detail: None,
+                    active: matches!(active_scope, Some(FirstLevelScope::Http)),
+                    icon: AppIcon::Broadcast,
+                })
+            }
             WorkspaceTabGroup::Settings { first_tab_id } => {
                 let settings_title = tr("app.tabs.settings");
                 if !query.is_empty() && !search_matches_text(&settings_title, &query) {
@@ -735,6 +808,7 @@ fn tab_matches_workspace_scope(tab: &TabState, active_scope: Option<&FirstLevelS
             Some(FirstLevelScope::RedisConnection(active_connection)),
             Some(FirstLevelScope::RedisConnection(tab_connection)),
         ) => *active_connection == tab_connection,
+        (Some(FirstLevelScope::Http), Some(FirstLevelScope::Http)) => true,
         (None, None) => true,
         _ => false,
     }
@@ -758,6 +832,8 @@ fn tab_first_level_scope(tab: &TabState) -> Option<FirstLevelScope> {
         TabKind::RedisPubSub(pubsub) => {
             Some(FirstLevelScope::RedisConnection(pubsub.connection_id))
         }
+        // API 请求不依赖连接/库；必须有自己的作用域，否则会落进当前数据库的二级行。
+        TabKind::HttpRequest(_) | TabKind::WebSocket(_) => Some(FirstLevelScope::Http),
         TabKind::Settings(_) => Some(FirstLevelScope::Settings),
         // AI 是全局一级标签，不继承数据库工作区；业务页面由 context_tab 单独记录。
         TabKind::AiChat { .. } => Some(FirstLevelScope::AiChat),
@@ -772,6 +848,7 @@ fn database_scope(state: &AppState, scope: Option<&FirstLevelScope>) -> Option<W
             .active_tab()
             .and_then(TabState::workspace)
             .filter(|workspace| workspace.connection_id == *connection_id),
+        FirstLevelScope::Http => None,
         FirstLevelScope::Settings | FirstLevelScope::AiChat => None,
     }
 }
@@ -872,21 +949,31 @@ fn tab_identity_color(hex: &str, colors: UiColors) -> gpui::Rgba {
 }
 
 fn first_level_tab_row(
+    app: &NavicatMain,
     groups: &[WorkspaceTabGroup],
     active_scope: Option<&FirstLevelScope>,
     hovered_scope: Option<&FirstLevelScope>,
-    compact: bool,
-    available_width: f32,
+    // (compact, 可用宽度)：两者只用于这一行的布局与溢出判断，打包传入避免参数膨胀。
+    layout: (bool, f32),
     scroll: &ScrollHandle,
     scroll_to_active: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let (compact, available_width) = layout;
+    let state = app.controller.state();
+    let active_env = app.http_active_environment.as_deref();
     let show_switcher = tab_row_overflows(
         groups.len(),
         if compact { 172. } else { 224. },
         available_width,
     );
+    // 环境只属于 API 工作区：仅在 API 分组激活时出现，顶栏保持纯导航。
+    // 只在真正打开着 API 请求时显示；回到首页（无活动标签）时隐藏。
+    let show_http_env = state.settings.http_enabled
+        && state
+            .active_tab()
+            .is_some_and(|tab| matches!(tab.kind, TabKind::HttpRequest(_) | TabKind::WebSocket(_)));
     let mut tab_strip = div()
         .id("first-level-tab-scroll-row")
         .h_full()
@@ -929,6 +1016,23 @@ fn first_level_tab_row(
         .flex()
         .overflow_hidden()
         .child(tab_strip.child(div().flex_1()))
+        .when(show_http_env, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .pr_1()
+                    .child(http_env_controls(
+                    state,
+                    active_env,
+                    cx.entity().downgrade(),
+                    colors,
+                    cx,
+                )),
+            )
+        })
         .when(show_switcher, |this| {
             this.child(
                 div()
@@ -955,6 +1059,8 @@ fn table_tab_row(
     tab_order: &[TabId],
     pinned_tabs: &BTreeSet<TabId>,
     hovered_tab: Option<TabId>,
+    draft_tabs: &BTreeMap<TabId, Option<String>>,
+    http_saved_names: &BTreeMap<TabId, String>,
     scroll: &ScrollHandle,
     scroll_to_active: bool,
     colors: UiColors,
@@ -998,9 +1104,11 @@ fn table_tab_row(
     for tab in ordered_tabs {
         tab_strip = tab_strip.child(tab_view_with_context(
             tab,
+            http_saved_names.get(&tab.id).map(String::as_str),
             state.active_tab == Some(tab.id),
             compact,
             false,
+            draft_tabs.contains_key(&tab.id),
             tab_table_comment(state, tab),
             tab_connection_color_hex(state, tab),
             pinned_tabs.contains(&tab.id),
@@ -1025,6 +1133,7 @@ fn table_tab_row(
                 .flex()
                 .child(tab_strip.child(query_tab_blank_area(
                     database_scope(state, active_scope),
+                    matches!(active_scope, Some(FirstLevelScope::Http)),
                     cx,
                 )))
                 .child(tab_row_trailing_actions(
@@ -1036,16 +1145,25 @@ fn table_tab_row(
         )
 }
 
-fn query_tab_blank_area(scope: Option<WorkspaceScope>, cx: &mut Context<NavicatMain>) -> Div {
+fn query_tab_blank_area(
+    scope: Option<WorkspaceScope>,
+    is_http: bool,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
     div()
         .debug_selector(|| "table-tab-blank-area".into())
         .flex_1()
         .h_full()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 if event.click_count >= 2 {
-                    this.open_new_query(scope.clone(), cx);
+                    // API 作用域的空白处双击新建请求，和数据库作用域的新建查询对称。
+                    if is_http {
+                        this.open_http_request_in_folder(None, window, cx);
+                    } else {
+                        this.open_new_query(scope.clone(), cx);
+                    }
                     cx.stop_propagation();
                 }
             }),
@@ -1376,7 +1494,7 @@ fn tab_switcher_icon_color(icon: AppIcon, colors: UiColors) -> gpui::Rgba {
     match icon {
         AppIcon::Database => rgb(0xf0b400),
         AppIcon::Table => rgb(0x00c985),
-        AppIcon::Settings => colors.info,
+        AppIcon::Broadcast | AppIcon::Settings => colors.info,
         _ => colors.text,
     }
 }
@@ -1395,12 +1513,14 @@ fn first_level_tab_view(
     let title = match group {
         WorkspaceTabGroup::Database { database, .. } => database.clone(),
         WorkspaceTabGroup::RedisConnection { connection_name, .. } => connection_name.clone(),
+        WorkspaceTabGroup::Http { .. } => tr("app.tabs.http_request").to_string(),
         WorkspaceTabGroup::Settings { .. } => tr("app.tabs.settings").to_string(),
         WorkspaceTabGroup::AiChat { .. } => tr("app.tabs.ai_chat").to_string(),
     };
     let subtitle = match group {
         WorkspaceTabGroup::Database { connection_name, .. } => connection_name.clone(),
         WorkspaceTabGroup::RedisConnection { .. } => tr("app.tabs.redis").to_string(),
+        WorkspaceTabGroup::Http { .. } => tr("app.tabs.http").to_string(),
         WorkspaceTabGroup::Settings { .. } => tr("app.tabs.global").to_string(),
         WorkspaceTabGroup::AiChat { .. } => tr("app.tabs.global").to_string(),
     };
@@ -1419,6 +1539,7 @@ fn first_level_tab_view(
             AppIcon::Database,
             tab_identity_color(connection_color_hex, colors),
         ),
+        WorkspaceTabGroup::Http { .. } => (AppIcon::Broadcast, colors.info),
         WorkspaceTabGroup::Settings { .. } => (AppIcon::Settings, colors.info),
         WorkspaceTabGroup::AiChat { .. } => (AppIcon::Bot, colors.info),
     };

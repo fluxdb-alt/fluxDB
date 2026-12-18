@@ -16,9 +16,11 @@ fn settings_content(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
+    http_folders: &[fluxdb_core::HttpFolder],
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let active_section = settings_effective_section(active_section, &editor_draft);
     div()
         .flex_1()
         .bg(colors.content_bg)
@@ -32,7 +34,12 @@ fn settings_content(
                 .flex()
                 .bg(colors.panel_bg)
                 .overflow_hidden()
-                .child(settings_sidebar(active_section, colors, cx))
+                .child(settings_sidebar(
+                    active_section,
+                    &editor_draft,
+                    colors,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -75,6 +82,7 @@ fn settings_content(
                                     clients,
                                     dangerous_actions_collapsed,
                                     data_groups,
+                                    http_folders,
                                     window,
                                     cx,
                                 )),
@@ -83,8 +91,29 @@ fn settings_content(
         )
 }
 
+fn settings_section_available(section: SettingsPanelSection, settings: &Settings) -> bool {
+    match section {
+        SettingsPanelSection::Editor
+        | SettingsPanelSection::Data
+        | SettingsPanelSection::ConnectionSecurity
+        | SettingsPanelSection::DatabaseSupport => settings.database_enabled,
+        SettingsPanelSection::HttpEnvironments => settings.http_enabled,
+        _ => true,
+    }
+}
+
+fn settings_effective_section(section: SettingsPanelSection, settings: &Settings) -> SettingsPanelSection {
+    // 环境管理已改为接口页弹框，设置页不再提供该分区；旧状态统一回落到功能模块。
+    if section == SettingsPanelSection::HttpEnvironments || !settings_section_available(section, settings) {
+        SettingsPanelSection::Modules
+    } else {
+        section
+    }
+}
+
 fn settings_sidebar(
     active_section: SettingsPanelSection,
+    settings: &Settings,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Sidebar<SidebarGroup<SidebarMenuItem>> {
@@ -99,12 +128,15 @@ fn settings_sidebar(
         .py_2()
         .collapsible(false)
         .collapsed(false)
-        .children(settings_sidebar_groups(active_section, cx))
+        .children(settings_sidebar_groups(active_section, settings, cx))
 }
 
-/// 设置菜单分组：通用 / 数据与连接 / AI 助手 / 应用。
+/// 设置菜单分组：概览 / 通用 / 已启用模块分组 / AI 助手 / 应用。
+///
+/// 模块关闭时对应分组整体隐藏；数据保留，重新开启即可恢复。
 fn settings_sidebar_groups(
     active_section: SettingsPanelSection,
+    settings: &Settings,
     cx: &mut Context<NavicatMain>,
 ) -> Vec<SidebarGroup<SidebarMenuItem>> {
     let item = |section: SettingsPanelSection| {
@@ -124,29 +156,39 @@ fn settings_sidebar_groups(
             }))
     };
 
-    vec![
+    let mut groups = vec![
+        SidebarGroup::new(tr("app.settings.group.overview"))
+            .children([item(SettingsPanelSection::Modules)]),
         SidebarGroup::new(tr("app.settings.group.general")).children([
-            item(SettingsPanelSection::Editor),
-            item(SettingsPanelSection::Shortcuts),
             item(SettingsPanelSection::Appearance),
+            item(SettingsPanelSection::Shortcuts),
             item(SettingsPanelSection::Personalization),
         ]),
-        SidebarGroup::new(tr("app.settings.group.data_connections")).children([
-            item(SettingsPanelSection::Data),
-            item(SettingsPanelSection::ConnectionSecurity),
-            item(SettingsPanelSection::DatabaseSupport),
-        ]),
+    ];
+    if settings.database_enabled {
+        groups.push(
+            SidebarGroup::new(tr("app.settings.group.database_client")).children([
+                item(SettingsPanelSection::Editor),
+                item(SettingsPanelSection::Data),
+                item(SettingsPanelSection::ConnectionSecurity),
+            ]),
+        );
+    }
+    groups.push(
         SidebarGroup::new(tr("app.settings.group.ai_assistant")).children([
             item(SettingsPanelSection::AiModels),
             item(SettingsPanelSection::AiToolsMcp),
             item(SettingsPanelSection::AiAgents),
             item(SettingsPanelSection::AiSessions),
         ]),
+    );
+    groups.push(
         SidebarGroup::new(tr("app.settings.group.application")).children([
             item(SettingsPanelSection::System),
             item(SettingsPanelSection::About),
         ]),
-    ]
+    );
+    groups
 }
 
 fn settings_panel_header(
@@ -215,7 +257,7 @@ fn settings_panel_header(
                     )
                     .child(
                         Button::new("settings-editor-save")
-                                    .label(tr("app.common.save"))
+                            .label(tr("app.common.save"))
                             .small()
                             .rounded(colors.radius)
                             .primary()
@@ -251,6 +293,7 @@ fn settings_panel_header(
                 SettingsPanelSection::Shortcuts,
                 &state.settings,
                 &editor_draft,
+                false,
                 cx,
             ))
         })
@@ -261,6 +304,7 @@ fn settings_panel_header(
                     SettingsPanelSection::Personalization,
                     &state.settings,
                     &editor_draft,
+                    false,
                     cx,
                 ))
             },
@@ -270,14 +314,24 @@ fn settings_panel_header(
                 SettingsPanelSection::System,
                 &state.settings,
                 &editor_draft,
+                false,
                 cx,
             ))
+        })
+        .when(active_section == SettingsPanelSection::Modules, |this| {
+            this.child(
+                div()
+                    .text_size(ui_text_size(11.))
+                    .text_color(colors.muted)
+                    .child(tr("app.settings.modules.instant_note")),
+            )
         })
         .when(active_section == SettingsPanelSection::About, |this| {
             this.child(settings_section_header_actions(
                 SettingsPanelSection::About,
                 &state.settings,
                 &editor_draft,
+                false,
                 cx,
             ))
         })
@@ -288,6 +342,7 @@ fn settings_panel_header(
                 SettingsPanelSection::Data,
                 &state.settings,
                 &editor_draft,
+                false,
                 cx,
             ))
         })
@@ -298,6 +353,7 @@ fn settings_panel_header(
                     SettingsPanelSection::ConnectionSecurity,
                     &state.settings,
                     &editor_draft,
+                    false,
                     cx,
                 ))
             },
@@ -309,6 +365,7 @@ fn settings_panel_header(
                     SettingsPanelSection::DatabaseSupport,
                     &state.settings,
                     &editor_draft,
+                    false,
                     cx,
                 ))
             },
@@ -333,16 +390,14 @@ fn settings_panel_body(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
+    http_folders: &[fluxdb_core::HttpFolder],
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     match active_section {
-        SettingsPanelSection::Editor => settings_editor_panel(
-            editor_draft,
-            colors,
-            dangerous_actions_collapsed,
-            cx,
-        ),
+        SettingsPanelSection::Editor => {
+            settings_editor_panel(editor_draft, colors, dangerous_actions_collapsed, cx)
+        }
         SettingsPanelSection::Shortcuts => {
             settings_shortcuts_panel(&editor_draft, colors, window, cx)
         }
@@ -363,6 +418,9 @@ fn settings_panel_body(
             settings_personalization_panel(&editor_draft, colors, cx)
         }
         SettingsPanelSection::System => settings_system_panel(&editor_draft, colors, cx),
+        SettingsPanelSection::Modules | SettingsPanelSection::HttpEnvironments => {
+            settings_modules_panel(state, &editor_draft, colors, cx)
+        }
         SettingsPanelSection::Data => {
             settings_data_panel(&editor_draft, clients, data_groups, colors, window, cx)
         }
@@ -380,7 +438,7 @@ fn settings_panel_body(
             settings_ai_models_panel(state, ai_settings_panel, colors, cx)
         }
         SettingsPanelSection::AiToolsMcp => {
-            settings_ai_tools_mcp_panel(state, &ai_settings_panel, colors, cx)
+            settings_ai_tools_mcp_panel(state, &ai_settings_panel, http_folders, colors, cx)
         }
         SettingsPanelSection::AiAgents => {
             settings_ai_agents_panel(state, &ai_settings_panel, colors, cx)

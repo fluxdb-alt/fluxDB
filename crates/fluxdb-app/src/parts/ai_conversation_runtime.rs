@@ -47,6 +47,15 @@ impl AiRuntimeHandle {
                     let provider =
                         AiConversationProvider::from_storage(storage, &job.model_profile_id)?;
                     let security = ai_turn_security_context(storage, &job.turn_id)?;
+                    let loaded_settings = storage.load_settings().ok();
+                    let database_enabled = loaded_settings
+                        .as_ref()
+                        .map(|settings| settings.database_enabled)
+                        .unwrap_or(true);
+                    let http_enabled = loaded_settings
+                        .as_ref()
+                        .map(|settings| settings.http_enabled)
+                        .unwrap_or(true);
                     let turn = with_ai_storage(storage, |conn| {
                         fluxdb_storage::ai_platform::sessions::load_turn(conn, &job.turn_id)
                     })?;
@@ -155,6 +164,14 @@ impl AiRuntimeHandle {
                     add_ai_reference_tools(&mut tools, storage, job)?;
                     // 内置产品文档只读、无需授权：始终进入目录，避免模型凭记忆编操作路径。
                     add_ai_docs_tools(&mut tools)?;
+                    // HTTP 工作台模块关闭时不装配 http.* 工具；开启时仅操作已保存请求。
+                    if http_enabled {
+                        add_ai_http_tools(&mut tools, storage, HttpToolScope::unrestricted())?;
+                        // 直接操作桌面 HTTP 面板仅在内部 Agent 宿主可用；MCP 不暴露该动作。
+                        if let Some(actions) = ui_actions.as_ref() {
+                            add_ai_http_page_tool(&mut tools, storage, Arc::clone(actions))?;
+                        }
+                    }
                     // 通用产物工具始终装配；来源兼容性由实际产物能力校验。
                     add_ai_artifact_tools(
                         &mut tools,
@@ -201,6 +218,9 @@ impl AiRuntimeHandle {
                     // 放到目录冻结之前，确保 toolbox 也看不到它们。
                     if pinned.is_none() {
                         without_unbound_sql_tools(&mut tools);
+                    }
+                    if !database_enabled {
+                        remove_database_tools(&mut tools);
                     }
                     tools.without_tools(&security.disabled_tools);
                     mark_builtin_long_tail_tools(&mut tools)?;

@@ -66,6 +66,36 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     (
+        "http.search_requests",
+        "http",
+        "Search saved HTTP requests visible to the current scope",
+        false,
+    ),
+    (
+        "http.describe_request",
+        "http",
+        "Describe one saved HTTP request without exposing credentials",
+        false,
+    ),
+    (
+        "http.send_request",
+        "http",
+        "Send one saved HTTP request; non-read methods are write-risk",
+        false,
+    ),
+    (
+        "http.create_request",
+        "http",
+        "Create a saved HTTP request; supports auto-creating folders and encrypted credentials",
+        true,
+    ),
+    (
+        "http.page_request",
+        "http",
+        "Operate the desktop HTTP panel: open a saved request, switch environment, fill fields and optionally send",
+        true,
+    ),
+    (
         "plan.update",
         "common",
         "Update the public execution plan",
@@ -223,6 +253,47 @@ pub fn is_known_ai_tool(id: &str) -> bool {
         .any(|item| item.0 == id)
 }
 
+/// 数据库模块关闭时需要隐藏/拒绝的工具：SQL、关系、Redis、MongoDB，
+/// 以及依赖数据库页面或 SQL 编辑器的通用工具。
+pub fn ai_tool_requires_database(id: &str, group: &str) -> bool {
+    matches!(group, "sql" | "relationship" | "redis" | "mongo")
+        || id.starts_with("page.")
+        || id.starts_with("editor.")
+        || id.starts_with("db.")
+        || id.starts_with("redis.")
+        || id.starts_with("mongo.")
+        || matches!(id, "connections.list" | "result.read_page")
+}
+
+/// HTTP 模块关闭时需要隐藏/拒绝的工具。
+pub fn ai_tool_requires_http(id: &str) -> bool {
+    id.starts_with("http.")
+}
+
+/// 按工具 id 从内置目录取分组后判定是否依赖数据库模块。
+pub fn ai_tool_requires_database_by_id(id: &str) -> bool {
+    let group = AI_AGENT_TOOL_CATALOG
+        .iter()
+        .chain(AI_MCP_ONLY_TOOL_CATALOG)
+        .find(|item| item.0 == id)
+        .map(|item| item.1)
+        .unwrap_or("");
+    ai_tool_requires_database(id, group)
+}
+
+/// 数据库模块关闭时从工具目录移除数据库相关工具。
+///
+/// 同时移除 spec 与可执行实现，模型发现不到，也无法绕过发现直接调用。
+pub fn remove_database_tools(catalog: &mut ToolCatalog) {
+    let ids: BTreeSet<String> = catalog
+        .specs()
+        .iter()
+        .filter(|spec| ai_tool_requires_database_by_id(&spec.id))
+        .map(|spec| spec.id.clone())
+        .collect();
+    catalog.without_tools(&ids);
+}
+
 #[cfg(test)]
 mod ai_tool_management_tests {
     use super::*;
@@ -265,6 +336,51 @@ mod ai_tool_management_tests {
             .chain(standard_redis_tool_specs().expect("Redis specs"))
         {
             assert!(ids.contains(&spec.id.as_str()), "missing {}", spec.id);
+        }
+    }
+
+    #[test]
+    fn removing_database_tools_keeps_non_database_tools() {
+        let specs = [
+            "db.run",
+            "redis.scan",
+            "connections.list",
+            "result.read_page",
+            "page.find_table",
+            "editor.search",
+            "er.propose_relationships",
+            "file.read",
+            "docs.search",
+            "operation.status",
+        ]
+        .into_iter()
+        .map(|id| {
+            crate::ToolSpec::from_descriptor(&fluxdb_core::ToolDescriptor {
+                id: id.into(),
+                version: 1,
+                description: String::new(),
+                risk: fluxdb_core::ToolRisk::Read,
+                input_schema_json: r#"{"type":"object"}"#.into(),
+            })
+            .expect("spec")
+        })
+        .collect();
+        let mut catalog = crate::ToolCatalog::new(specs);
+        remove_database_tools(&mut catalog);
+        let ids: Vec<_> = catalog.specs().iter().map(|spec| spec.id.as_str()).collect();
+        for hidden in [
+            "db.run",
+            "redis.scan",
+            "connections.list",
+            "result.read_page",
+            "page.find_table",
+            "editor.search",
+            "er.propose_relationships",
+        ] {
+            assert!(!ids.contains(&hidden), "database tool should be removed: {hidden}");
+        }
+        for kept in ["file.read", "docs.search", "operation.status"] {
+            assert!(ids.contains(&kept), "non-database tool should remain: {kept}");
         }
     }
 }

@@ -110,6 +110,12 @@ fn install_close_to_tray(window: &Window, cx: &mut App) {
             .map(|main| main.read(cx).controller.state().settings.close_to_tray)
             .unwrap_or(true);
         if close_to_tray {
+            // 关闭到托盘不等于退出，但先把当前标签与草稿记下来。
+            if let Some(root) = window.root::<Root>().flatten()
+                && let Some(main) = navicat_main_from_root(&root.read(cx))
+            {
+                main.update(cx, |main, _| main.save_workspace_snapshot());
+            }
             cx.hide();
         } else {
             cx.defer(request_app_quit);

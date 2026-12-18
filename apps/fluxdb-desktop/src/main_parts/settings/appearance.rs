@@ -131,9 +131,10 @@ fn settings_section_header_actions(
     section: SettingsPanelSection,
     saved: &Settings,
     draft: &Settings,
+    extra_dirty: bool,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let dirty = settings_section_changed(section, saved, draft);
+    let dirty = extra_dirty || settings_section_changed(section, saved, draft);
     let save_selector = format!("settings-{section:?}-save");
     div()
         .flex()
@@ -144,8 +145,11 @@ fn settings_section_header_actions(
                 .label(tr("app.settings.reset_defaults"))
                 .small()
                 .rounded(ComponentTheme::global(cx).radius)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     reset_settings_section(this, section, cx);
+                    if section == SettingsPanelSection::HttpEnvironments {
+                        this.http_network_load_inputs(window, cx);
+                    }
                 })),
         )
         .child(

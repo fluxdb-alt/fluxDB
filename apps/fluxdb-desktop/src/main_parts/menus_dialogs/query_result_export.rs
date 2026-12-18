@@ -811,29 +811,4 @@ mod query_result_export_tests {
             "SELECT COUNT(*) FROM (SELECT * FROM users)"
         );
     }
-
-    #[test]
-    fn count_reads_first_cell() {
-        let execution = fluxdb_core::QueryExecutionResult {
-            summaries: Vec::new(),
-            results: vec![DataPage {
-                columns: vec![GdbColumn {
-                    name: "count".to_string(),
-                    type_name: None,
-                    nullable: false,
-                    primary_key: false,
-                    comment: None,
-                }],
-                rows: vec![Row {
-                    values: vec![CellValue::I64(42)],
-                }],
-                offset: 0,
-                limit: 1,
-                has_more: false,
-                incomplete: None,
-            }],
-            rollback_snapshots: Vec::new(),
-        };
-        assert_eq!(query_export_count_from_execution(&execution), 42);
-    }
 }

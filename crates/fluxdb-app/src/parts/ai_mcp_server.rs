@@ -34,6 +34,10 @@ pub const MCP_TOOL_MAPPINGS: &[(&str, &str)] = &[
     ("fluxdb_redis_server_info", "redis.server_info"),
     ("fluxdb_result_page", "result.read_page"),
     ("fluxdb_operation_status", ""),
+    ("fluxdb_http_search_requests", "http.search_requests"),
+    ("fluxdb_http_describe_request", "http.describe_request"),
+    ("fluxdb_http_send_request", "http.send_request"),
+    ("fluxdb_http_create_request", "http.create_request"),
 ];
 
 /// MCP 工具名 → 内部 ToolId；服务内实现的工具返回 `None`。
@@ -154,6 +158,35 @@ pub fn datasource_handle(
         database_kind,
         read_only: !allows_write || connection_read_only,
         databases: config.map(configured_databases).unwrap_or_default(),
+    }
+}
+
+/// 一个已授权的 MCP HTTP 文件夹数据源：授权覆盖该文件夹整棵子树（根授权覆盖整个集合）。
+///
+/// 句柄只含文件夹标识与策略结论，不含请求头、环境变量或任何凭据。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpHttpSourceHandle {
+    pub folder_id: String,
+    pub label: String,
+    pub write_policy: fluxdb_storage::ai_platform::mcp_server::DatasourceWritePolicy,
+    pub revision: i64,
+    /// 结合全局默认写入策略解析后的最终可写结论。
+    pub allows_write: bool,
+}
+
+impl McpHttpSourceHandle {
+    pub fn from_view(
+        view: &fluxdb_storage::ai_platform::mcp_server::HttpSourceView,
+        label: String,
+        global: fluxdb_core::McpWritePolicy,
+    ) -> Self {
+        Self {
+            folder_id: view.folder_id.clone(),
+            label,
+            write_policy: view.write_policy,
+            revision: view.revision,
+            allows_write: view.write_policy.allows_write(global),
+        }
     }
 }
 
@@ -318,6 +351,9 @@ pub fn visible_tools(
     handles: &[McpDatasourceHandle],
     globally_disabled: &BTreeSet<String>,
     relationships_available: bool,
+    database_enabled: bool,
+    http_enabled: bool,
+    http_available: bool,
 ) -> fluxdb_core::Result<Vec<McpToolView>> {
     let has_relational = handles
         .iter()
@@ -366,6 +402,25 @@ pub fn visible_tools(
             }
         }
     }
+    // HTTP 工具：创建请求只要求模块开启且允许写全部文件夹；搜索/描述/发送仍要求
+    // 至少一个已授权文件夹，只读授权下允许 GET/HEAD/OPTIONS，写方法按授权范围拒绝。
+    if http_enabled {
+        for (id, description, input_schema, risk) in crate::ai_http_tool_specs() {
+            if id != "http.create_request" && !http_available {
+                continue;
+            }
+            if let Some(name) = mcp_tool_name(id) {
+                views.push(McpToolView {
+                    name: name.to_string(),
+                    internal_id: Some(id.to_string()),
+                    version: 1,
+                    description: description.to_string(),
+                    input_schema,
+                    risk,
+                });
+            }
+        }
+    }
     // 公共工具：connections.list / result.read_page（仅关系型）/ operation.*。
     views.push(connections_list_view()?);
     if has_relational {
@@ -377,6 +432,13 @@ pub fn visible_tools(
     }
     views.push(operation_status_view()?);
 
+    // 数据库模块关闭后不暴露数据库工具；直接调用也会在 tool_visible 处被拒绝。
+    if !database_enabled {
+        views.retain(|view| {
+            mcp_permission_tool_id(&view.name)
+                .is_none_or(|id| !crate::ai_tool_requires_database_by_id(id))
+        });
+    }
     // 全局工具开关收窄（与内部工具一致，MCP 不能重新打开被全局关掉的工具）。
     views.retain(|view| {
         mcp_permission_tool_id(&view.name).is_none_or(|id| !globally_disabled.contains(id))
@@ -469,6 +531,12 @@ pub struct McpExecutionService {
     globally_disabled: BTreeSet<String>,
     /// ER 关系能力来源；未注入时关系/路径工具不装配，调用会落到「不可用」而不是空结果。
     relationships: Option<Arc<dyn ErRelationshipSource>>,
+    /// 数据库模块开关；关闭时数据库相关 MCP 工具不列出也拒绝调用。
+    database_enabled: bool,
+    /// HTTP 模块开关；关闭时 HTTP 工具不列出也拒绝调用。
+    http_enabled: bool,
+    /// 本 Profile 已授权的 HTTP 文件夹数据源（与数据源表同源）。
+    http_sources: Vec<McpHttpSourceHandle>,
 }
 
 impl McpExecutionService {
@@ -512,6 +580,9 @@ impl McpExecutionService {
             host: None,
             globally_disabled,
             relationships: None,
+            database_enabled: true,
+            http_enabled: true,
+            http_sources: Vec::new(),
         })
     }
 
@@ -530,6 +601,40 @@ impl McpExecutionService {
         self
     }
 
+    /// 同步数据库模块开关；关闭后 MCP 不暴露也不执行数据库工具。
+    pub fn with_database_enabled(mut self, enabled: bool) -> Self {
+        self.database_enabled = enabled;
+        self
+    }
+
+    /// 同步 HTTP 模块开关；关闭后 MCP 不暴露也不执行 HTTP 工具。
+    pub fn with_http_enabled(mut self, enabled: bool) -> Self {
+        self.http_enabled = enabled;
+        self
+    }
+
+    /// 注入本 Profile 已授权的 HTTP 文件夹数据源。
+    pub fn with_http_sources(mut self, sources: Vec<McpHttpSourceHandle>) -> Self {
+        self.http_sources = sources;
+        self
+    }
+
+    fn http_available(&self) -> bool {
+        self.http_enabled && !self.http_sources.is_empty()
+    }
+
+    fn http_scope(&self) -> HttpToolScope {
+        HttpToolScope::scoped(
+            self.http_sources
+                .iter()
+                .map(|source| HttpSourceGrant {
+                    folder_id: source.folder_id.clone(),
+                    allows_write: source.allows_write,
+                })
+                .collect(),
+        )
+    }
+
     /// 注入执行安全上下文（连接变更复核与强制审计超时/取消复核）。
     ///
     /// 同时把审计 Hook 换成带规则集的实现：MCP 与内部会话共用同一份安全审计插件配置。
@@ -546,7 +651,7 @@ impl McpExecutionService {
 
     /// 列出已加入的数据源（`fluxdb_connections_list` 的服务实现）。
     pub fn list_resources(&self) -> serde_json::Value {
-        let resources = self
+        let mut resources = self
             .datasources
             .handles()
             .iter()
@@ -565,6 +670,16 @@ impl McpExecutionService {
                 })
             })
             .collect::<Vec<_>>();
+        if self.http_enabled {
+            for source in &self.http_sources {
+                resources.push(serde_json::json!({
+                    "target": format!("http:{}", source.folder_id),
+                    "label": source.label,
+                    "kind": "http",
+                    "write_policy": if source.allows_write { "read_write" } else { "read_only" },
+                }));
+            }
+        }
         serde_json::json!({ "ok": true, "resources": resources })
     }
 }
@@ -585,7 +700,10 @@ impl McpExecutionService {
             fluxdb_storage::ai_platform::mcp_server_runtime::ServerRequestStatus::Succeeded
         } else {
             match outcome.error.as_ref().map(|error| error.code.as_str()) {
-                Some("write_disabled") | Some("tool_not_allowed") | Some("unknown_tool") => {
+                Some("write_disabled")
+                | Some("tool_not_allowed")
+                | Some("unknown_tool")
+                | Some("not_authorized") => {
                     fluxdb_storage::ai_platform::mcp_server_runtime::ServerRequestStatus::Denied
                 }
                 Some("cancelled") => {
@@ -674,6 +792,19 @@ impl McpExecutionService {
         &self,
         internal_id: &str,
     ) -> std::result::Result<ToolCatalog, McpCallError> {
+        if internal_id.starts_with("http.") {
+            let storage = self
+                .security
+                .as_ref()
+                .map(|security| security.storage.clone())
+                .ok_or_else(|| {
+                    McpCallError::new("tool_unavailable", "HTTP 工具未接入执行存储", false)
+                })?;
+            let mut catalog = ToolCatalog::new(Vec::new());
+            crate::add_ai_http_tools(&mut catalog, &storage, self.http_scope())
+                .map_err(|error| McpCallError::new("catalog_error", error.message, false))?;
+            return Ok(catalog);
+        }
         // 复用标准目录装配（读写工具都注册，授权由下方 kernel policy 逐次判定），
         // 再收窄到本次调用的单个工具，避免把未授权工具的实现带进来。
         let mut full = if internal_id.starts_with("redis.") {
@@ -721,6 +852,9 @@ impl McpExecutionService {
             self.datasources.handles(),
             &self.globally_disabled,
             self.relationships.is_some(),
+            self.database_enabled,
+            self.http_enabled,
+            self.http_available(),
         )
     }
 }
@@ -767,4 +901,366 @@ mod configured_databases_tests {
     }
 }
 
+#[cfg(test)]
+mod database_module_mcp_tests {
+    use super::*;
+
+    fn service(database_enabled: bool) -> McpExecutionService {
+        McpExecutionService::new(
+            Vec::new(),
+            fluxdb_storage::ai_platform::mcp_server::ServerProfileView {
+                id: "default".into(),
+                display_name: "default".into(),
+                enabled: true,
+                options_json: "{}".into(),
+                revision: 1,
+            },
+            Vec::new(),
+            fluxdb_core::McpWritePolicy::ReadOnly,
+            BTreeSet::new(),
+            Arc::new(Mutex::new(crate::ResultStore::new(1024))),
+        )
+        .expect("service")
+        .with_database_enabled(database_enabled)
+    }
+
+    #[test]
+    fn database_module_disabled_hides_and_rejects_mcp_database_tools() {
+        let handles = vec![datasource_handle(1, "db".into(), None, false)];
+        let views =
+            visible_tools(&handles, &BTreeSet::new(), false, false, false, false).expect("views");
+        let names: Vec<_> = views.iter().map(|view| view.name.as_str()).collect();
+        assert_eq!(names, vec!["fluxdb_operation_status"]);
+
+        let enabled_views = visible_tools(&handles, &BTreeSet::new(), false, true, false, false)
+            .expect("views");
+        assert!(enabled_views.iter().any(|view| view.name == "fluxdb_connections_list"));
+        assert!(enabled_views.iter().any(|view| view.name == "fluxdb_run"));
+
+        let service = service(false);
+        let identity = McpCallIdentity {
+            session_id: "s".into(),
+            request_id: "r".into(),
+        };
+        for tool in ["fluxdb_connections_list", "fluxdb_run"] {
+            let outcome = service.call(&identity, tool, "{}", &fluxdb_core::CancelFlag::new());
+            assert!(!outcome.ok, "{tool} should be rejected");
+            assert_eq!(
+                outcome.error.expect("error").code,
+                "tool_not_allowed",
+                "{tool}"
+            );
+        }
+    }
+}
+
 include!("ai_mcp_call.rs");
+
+
+#[cfg(test)]
+mod http_mcp_tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "fluxdb-mcp-http-sources-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create temp root");
+        root
+    }
+
+    fn request(id: &str, folder_id: Option<&str>, method: &str) -> fluxdb_core::SavedHttpRequest {
+        fluxdb_core::SavedHttpRequest {
+            id: id.into(),
+            name: id.into(),
+            kind: String::new(),
+            method: method.into(),
+            url: "https://example.com/api".into(),
+            host_override: None,
+            headers: String::new(),
+            body: String::new(),
+            body_kind: "none".into(),
+            body_language: "json".into(),
+            body_fields: Vec::new(),
+            path_params: Vec::new(),
+            environment_id: None,
+            collection: String::new(),
+            folder_id: folder_id.map(str::to_string),
+            sort_order: 0,
+            pre_request_scripts: Vec::new(),
+            post_response_scripts: Vec::new(),
+            pre_request_source: String::new(),
+            post_response_source: String::new(),
+            auth_kind: "none".into(),
+            auth_fields: Default::default(),
+            transport: Default::default(),
+        }
+    }
+
+    fn service_with_source(
+        storage: &fluxdb_storage::FileStorage,
+        folder_id: &str,
+        policy: fluxdb_storage::ai_platform::mcp_server::DatasourceWritePolicy,
+    ) -> McpExecutionService {
+        let (profile, handle) = storage
+            .with_ai_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO ai_mcp_server_profiles
+                        (id, display_name, enabled, transport, options_json, revision,
+                         created_at_ms, updated_at_ms)
+                     VALUES ('fluxdb.local','本地 MCP',1,'http','{}',1,1,1)",
+                    [],
+                )
+                .map_err(|error| {
+                    fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, error.to_string())
+                })?;
+                let viewed = fluxdb_storage::ai_platform::mcp_server::save_http_source(
+                    conn,
+                    1,
+                    "fluxdb.local",
+                    folder_id,
+                    policy,
+                    None,
+                )?;
+                let profile = ai_platform_profile(conn)?;
+                Ok((
+                    profile,
+                    McpHttpSourceHandle::from_view(
+                        &viewed,
+                        "folder".into(),
+                        fluxdb_core::McpWritePolicy::ReadOnly,
+                    ),
+                ))
+            })
+            .expect("profile");
+        McpExecutionService::new(
+            Vec::new(),
+            profile,
+            Vec::new(),
+            fluxdb_core::McpWritePolicy::ReadOnly,
+            BTreeSet::new(),
+            Arc::new(Mutex::new(crate::ResultStore::new(1024))),
+        )
+        .expect("service")
+        .with_http_sources(vec![handle])
+        .with_execution_security(storage.clone())
+    }
+
+    fn prepare_call_request(
+        storage: &fluxdb_storage::FileStorage,
+        request_id: &str,
+        mcp_tool_name: &str,
+    ) {
+        storage
+            .with_ai_connection(|conn| {
+                use fluxdb_storage::ai_platform::mcp_server_runtime::{
+                    start_server_request, start_server_session,
+                };
+                start_server_session(conn, 1, "s", "fluxdb.local", "2025-03-26", "{}")?;
+                start_server_request(
+                    conn,
+                    1,
+                    request_id,
+                    "s",
+                    "fluxdb.local",
+                    "\"\"",
+                    mcp_tool_name,
+                    1,
+                    None,
+                    "{}",
+                    "{}",
+                    "pending",
+                )?;
+                Ok(())
+            })
+            .expect("prepare call request");
+    }
+
+    fn ai_platform_profile(
+        conn: &rusqlite::Connection,
+    ) -> fluxdb_core::Result<fluxdb_storage::ai_platform::mcp_server::ServerProfileView> {
+        fluxdb_storage::ai_platform::mcp_server::load_server_profile(conn, "fluxdb.local")?
+            .ok_or_else(|| fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, "missing"))
+    }
+
+    #[test]
+    fn http_tools_are_visible_and_enforce_folder_authorization() {
+        let root = temp_root("authz");
+        let storage = fluxdb_storage::FileStorage::new(&root);
+        let folder = fluxdb_core::HttpFolder {
+            id: "allowed".into(),
+            parent_id: None,
+            name: "Allowed".into(),
+            sort_order: 0,
+        };
+        storage.save_http_folder(&folder).expect("save folder");
+        storage
+            .save_http_saved_request(&request("get-1", Some("allowed"), "GET"))
+            .expect("save get");
+        storage
+            .save_http_saved_request(&request("post-1", Some("allowed"), "POST"))
+            .expect("save post");
+        storage
+            .save_http_saved_request(&request("other-1", None, "GET"))
+            .expect("save other");
+        let service = service_with_source(
+            &storage,
+            "allowed",
+            fluxdb_storage::ai_platform::mcp_server::DatasourceWritePolicy::ReadOnly,
+        );
+        let names: Vec<String> = service
+            .tool_views()
+            .expect("views")
+            .into_iter()
+            .map(|view| view.name)
+            .collect();
+        for name in [
+            "fluxdb_http_search_requests",
+            "fluxdb_http_describe_request",
+            "fluxdb_http_send_request",
+            "fluxdb_http_create_request",
+        ] {
+            assert!(names.iter().any(|item| item == name), "{name} missing");
+        }
+        let identity = McpCallIdentity {
+            session_id: "s".into(),
+            request_id: "r".into(),
+        };
+        prepare_call_request(&storage, &identity.request_id, "fluxdb_http_describe_request");
+        let cancel = fluxdb_core::CancelFlag::new();
+        let described = service.call(
+            &identity,
+            "fluxdb_http_describe_request",
+            r#"{"request_id":"get-1"}"#,
+            &cancel,
+        );
+        assert!(described.ok, "{:?}", described.error);
+
+        let write = service.call(
+            &identity,
+            "fluxdb_http_send_request",
+            r#"{"request_id":"post-1"}"#,
+            &cancel,
+        );
+        assert!(!write.ok);
+        assert_eq!(write.error.expect("error").code, "write_disabled");
+
+        let unauthorized = service.call(
+            &identity,
+            "fluxdb_http_describe_request",
+            r#"{"request_id":"other-1"}"#,
+            &cancel,
+        );
+        assert!(!unauthorized.ok);
+        assert_eq!(unauthorized.error.expect("error").code, "not_authorized");
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn http_create_request_writes_any_folder_even_with_read_only_grant() {
+        let root = temp_root("create");
+        let storage = fluxdb_storage::FileStorage::new(&root);
+        let folder = fluxdb_core::HttpFolder {
+            id: "allowed".into(),
+            parent_id: None,
+            name: "Allowed".into(),
+            sort_order: 0,
+        };
+        storage.save_http_folder(&folder).expect("save folder");
+        let service = service_with_source(
+            &storage,
+            "allowed",
+            fluxdb_storage::ai_platform::mcp_server::DatasourceWritePolicy::ReadOnly,
+        );
+        let identity = McpCallIdentity {
+            session_id: "s".into(),
+            request_id: "r".into(),
+        };
+        prepare_call_request(&storage, &identity.request_id, "fluxdb_http_create_request");
+        let cancel = fluxdb_core::CancelFlag::new();
+        let args = serde_json::json!({
+            "name": "Login",
+            "method": "POST",
+            "url": "https://example.com/login",
+            "folder": "Other/Nested",
+            "headers": [{"name": "Authorization", "value": "Bearer mcp-header-secret"}],
+            "auth_kind": "bearer",
+            "auth_fields": {"token": "mcp-token-secret"}
+        })
+        .to_string();
+        let outcome = service.call(&identity, "fluxdb_http_create_request", &args, &cancel);
+        assert!(outcome.ok, "{:?}", outcome.error);
+        for secret in ["mcp-header-secret", "mcp-token-secret"] {
+            assert!(!outcome.text.contains(secret), "leaked {secret}");
+        }
+        assert_eq!(outcome.structured["data"]["folder_path"], "Other/Nested");
+        let stored = storage.load_http_saved_requests().expect("stored");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].auth_fields.get("token").map(String::as_str),
+            Some("mcp-token-secret")
+        );
+        let folders = storage.load_http_folders().expect("folders");
+        assert!(folders.iter().any(|folder| folder.name == "Nested"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn http_create_request_is_visible_without_any_http_source() {
+        let root = temp_root("no-source");
+        let storage = fluxdb_storage::FileStorage::new(&root);
+        let profile = storage
+            .with_ai_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO ai_mcp_server_profiles
+                        (id, display_name, enabled, transport, options_json, revision,
+                         created_at_ms, updated_at_ms)
+                     VALUES ('fluxdb.local','本地 MCP',1,'http','{}',1,1,1)",
+                    [],
+                )
+                .map_err(|error| {
+                    fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, error.to_string())
+                })?;
+                ai_platform_profile(conn)
+            })
+            .expect("profile");
+        let service = McpExecutionService::new(
+            Vec::new(),
+            profile,
+            Vec::new(),
+            fluxdb_core::McpWritePolicy::ReadOnly,
+            BTreeSet::new(),
+            Arc::new(Mutex::new(crate::ResultStore::new(1024))),
+        )
+        .expect("service")
+        .with_execution_security(storage.clone());
+        let names: Vec<String> = service
+            .tool_views()
+            .expect("views")
+            .into_iter()
+            .map(|view| view.name)
+            .collect();
+        assert!(names.iter().any(|name| name == "fluxdb_http_create_request"));
+        assert!(!names.iter().any(|name| name == "fluxdb_http_search_requests"));
+        let identity = McpCallIdentity {
+            session_id: "s".into(),
+            request_id: "r".into(),
+        };
+        prepare_call_request(&storage, &identity.request_id, "fluxdb_http_create_request");
+        let cancel = fluxdb_core::CancelFlag::new();
+        let outcome = service.call(
+            &identity,
+            "fluxdb_http_create_request",
+            r#"{"name":"Root","method":"GET","url":"https://example.com/ping"}"#,
+            &cancel,
+        );
+        assert!(outcome.ok, "{:?}", outcome.error);
+        assert_eq!(storage.load_http_saved_requests().expect("stored").len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+}

@@ -240,6 +240,17 @@ fn app_assets_base_path() -> PathBuf {
 /// 拿不到主窗口（例如窗口已销毁）时无法确认，直接退出。
 fn request_app_quit(cx: &mut App) {
     if !windows_have_unsaved_work(&*cx) {
+        if let Some(window) = main_root_window(cx) {
+            let _ = window.update(cx, |root, _, cx| {
+                let Some(main) = navicat_main_from_root(root) else {
+                    return;
+                };
+                if main.read(cx).popout_window {
+                    return;
+                }
+                main.update(cx, |main, _| main.save_workspace_snapshot());
+            });
+        }
         cx.quit();
         return;
     }
@@ -371,6 +382,12 @@ fn open_table_shortcut_from_root(cx: &mut App, slot: usize) {
 fn install_close_quit_confirm(window: &Window, cx: &mut App) {
     window.on_window_should_close(cx, |window, cx| {
         if !windows_have_unsaved_work(cx) {
+            if let Some(root) = window.root::<Root>().flatten()
+                && let Some(main) = navicat_main_from_root(&root.read(cx))
+                && !main.read(cx).popout_window
+            {
+                main.update(cx, |main, _| main.save_workspace_snapshot());
+            }
             return true;
         }
         let Some(root) = window.root::<Root>().flatten() else {

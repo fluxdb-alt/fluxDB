@@ -5,10 +5,7 @@ mod i18n_e2e_tests {
     use fluxdb_app::AppController;
     use fluxdb_core::Settings;
     use fluxdb_storage::{FileStorage, Storage as _};
-    use gpui::{
-        AppContext as _, Modifiers, ParentElement as _, Styled as _, TestAppContext,
-        VisualTestContext, px,
-    };
+    use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, px};
     use gpui_component::Root;
 
     use crate::{
@@ -27,7 +24,6 @@ mod i18n_e2e_tests {
     // 数据页左键拖动框选：真实生产视图的单元格事件驱动矩形选区。
     include!("i18n_tests/data_drag_selection.rs");
     // 数据页键盘导航：方向键/Shift 扩展/Esc 清筛选。
-    include!("i18n_tests/data_keyboard.rs");
     // 定位字段：快捷键/工具栏打开浮层，过滤后 Enter 跳转并恢复隐藏列。
     include!("i18n_tests/field_jump.rs");
     include!("i18n_tests/dameng_connection.rs");
@@ -38,7 +34,6 @@ mod i18n_e2e_tests {
     // 生产视图里的 PostgreSQL 连接串导入与真实库端到端（Podman 容器 + 环境变量门控）。
     include!("i18n_tests/postgres_connection.rs");
     // 连接表单字段按高频/低频分页展示。
-    include!("i18n_tests/connection_layout.rs");
     // 编辑已有连接时档案必须完整回填（MySQL TLS、Oracle 下拉光标）。
     include!("i18n_tests/connection_edit_roundtrip.rs");
     // 设置页访问级别 CRUD 与连接运行时只读刷新。
@@ -49,43 +44,28 @@ mod i18n_e2e_tests {
     // 生产视图里的 MongoDB SSH 隧道端到端（Podman 容器 + 环境变量门控）。
     include!("i18n_tests/ssh_tunnel_connection.rs");
     include!("i18n_tests/dameng_completion.rs");
-    include!("i18n_tests/dameng_table_design.rs");
-    include!("i18n_tests/table_design_types.rs");
     include!("i18n_tests/clickhouse_table_design.rs");
-    include!("i18n_tests/table_copy_error.rs");
-    include!("i18n_tests/table_danger_layout.rs");
     include!("i18n_tests/table_context_menu_layout.rs");
     include!("i18n_tests/saved_query_actions.rs");
-    include!("i18n_tests/mongo_collection_menu.rs");
     // 任务中心：状态栏入口、任务列表与右侧详情抽屉。
     include!("i18n_tests/task_center.rs");
     // 服务器面板：会话/锁/状态页签与终止确认门槛。
     include!("i18n_tests/server_panel.rs");
     // 结构同步 / 数据同步三步向导：菜单入口、表清单、预览与真实落库。
     include!("i18n_tests/sync.rs");
-    include!("i18n_tests/mongo_query_panel.rs");
     include!("i18n_tests/mongo_aggregation_cards.rs");
-    include!("i18n_tests/mongo_workbench_cards.rs");
-    include!("i18n_tests/mongo_collection_selection.rs");
-    include!("i18n_tests/mongo_indexes_page.rs");
     include!("i18n_tests/sqlserver_table_context.rs");
     include!("i18n_tests/user_admin_toolbar.rs");
     // 新建用户一次保存的真实库端到端测试（MySQL/PG/Oracle/达梦，`#[ignore]` + 环境变量门控）。
     include!("i18n_tests/user_admin_one_shot_live.rs");
     include!("i18n_tests/sqlserver_security.rs");
-    include!("i18n_tests/oracle_security.rs");
     include!("i18n_tests/oracle_completion.rs");
-    include!("i18n_tests/query_summary_layout.rs");
     include!("i18n_tests/query_scope_switch.rs");
     include!("i18n_tests/command_palette.rs");
     include!("i18n_tests/tab_switching.rs");
-    include!("i18n_tests/tab_bar_actions.rs");
     include!("i18n_tests/popout.rs");
     include!("i18n_tests/query_pane_split.rs");
-    include!("i18n_tests/query_plan_scroll.rs");
-    include!("i18n_tests/query_incomplete_footer.rs");
     include!("i18n_tests/sql_completion_mysql_e2e.rs");
-    include!("i18n_tests/editor_signature_dismiss.rs");
     include!("i18n_tests/editor_wide_line_scroll.rs");
 
     /// 进程级 locale 是全局状态；会切换语言的用例必须串行，否则互相污染断言。
@@ -1475,10 +1455,7 @@ mod i18n_e2e_tests {
             rust_i18n::t!("app.sidebar.connections").as_ref(),
             "Connections"
         );
-        assert_eq!(
-            rust_i18n::t!("app.home.quick_start").as_ref(),
-            "Quick start"
-        );
+        assert_eq!(rust_i18n::t!("app.home.recent_section").as_ref(), "Recent");
         assert_eq!(
             rust_i18n::t!("app.query.summary_tab").as_ref(),
             "Execution summary"

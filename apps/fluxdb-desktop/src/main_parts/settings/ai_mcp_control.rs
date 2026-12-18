@@ -30,19 +30,24 @@ fn ai_mcp_control_panel(
                 .on_click(cx.listener(|this, checked, _, cx| this.set_mcp_profile_enabled(*checked, cx))),
         )
         .into_any_element();
-    settings_panel_group(tr("app.ai.mcp.control_title"), colors)
-        .child(ai_policy_row(
+    let mut panel = settings_panel_group(tr("app.ai.mcp.control_title"), colors).child(
+        ai_policy_row(
             &tr("app.ai.mcp.enable_server"),
             &tr("app.ai.mcp.enable_server_detail"),
             enabled_control,
             colors,
-        ))
-        .child(ai_policy_row(
+        ),
+    );
+    // 默认写入策略约束数据库与 HTTP 数据源；两个模块都关闭时不展示。
+    if state.settings.database_enabled || state.settings.http_enabled {
+        panel = panel.child(ai_policy_row(
             &tr("app.ai.mcp.default_policy"),
             &tr("app.ai.mcp.default_policy_detail"),
             ai_mcp_global_policy_button(state, colors, cx),
             colors,
-        ))
+        ));
+    }
+    panel
 }
 
 /// 当前默认 Profile；缺失表示还没初始化（进入页签时 `EnsureMcpControl` 会补建）。
@@ -256,6 +261,7 @@ fn mcp_write_policy_label(policy: fluxdb_core::McpWritePolicy) -> SharedString {
 fn ai_mcp_panel(
     state: &AppState,
     panel: &AiSettingsPanelState,
+    http_folders: &[fluxdb_core::HttpFolder],
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -264,6 +270,11 @@ fn ai_mcp_panel(
         .flex_col()
         .gap_3()
         .child(ai_mcp_control_panel(state, panel, colors, cx))
-        .child(ai_mcp_datasources_panel(state, colors, cx))
+        .when(state.settings.database_enabled, |this| {
+            this.child(ai_mcp_datasources_panel(state, colors, cx))
+        })
+        .when(state.settings.http_enabled, |this| {
+            this.child(ai_mcp_http_sources_panel(state, http_folders, colors, cx))
+        })
         .child(ai_mcp_clients_panel(panel, colors, cx))
 }

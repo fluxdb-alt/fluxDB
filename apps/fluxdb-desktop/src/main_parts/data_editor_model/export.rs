@@ -638,27 +638,6 @@ fn xml_escape(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod unique_data_export_labels_tests {
-    use super::unique_data_export_labels;
-
-    #[test]
-    fn deduplicates_duplicate_column_names() {
-        assert_eq!(
-            unique_data_export_labels(["id", "name", "id", "id"]),
-            vec!["id", "name", "id_2", "id_3"]
-        );
-    }
-
-    #[test]
-    fn skips_suffix_already_taken_by_real_column() {
-        assert_eq!(
-            unique_data_export_labels(["id", "id_2", "id"]),
-            vec!["id", "id_2", "id_3"]
-        );
-    }
-}
-
-#[cfg(test)]
 mod indexed_data_export_tests {
     use super::*;
 

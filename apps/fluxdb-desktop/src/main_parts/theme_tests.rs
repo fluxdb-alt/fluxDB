@@ -33,4 +33,30 @@ mod theme_tests {
             "ghost 悬停文字与底色太接近（Δ={contrast:.2}），悬停会看不见"
         );
     }
+
+    /// JSON 编辑态 token 色必须真的落到 `highlight_theme` 上，否则编辑器会用
+    /// 默认 Zed 配色（string 绿、number 蓝），与查看态 `JsonEditorTheme` 错位。
+    /// key 走 tree-sitter 的 `@property`，漏掉这个 capture 时 key 会退回默认前景色。
+    #[gpui::test]
+    fn json_highlight_theme_overrides_defaults(cx: &mut TestAppContext) {
+        let color = |cx: &mut TestAppContext, name: &'static str| {
+            cx.update(|cx| {
+                ComponentTheme::global(cx)
+                    .highlight_theme
+                    .style(name)
+                    .and_then(|s| s.color)
+            })
+        };
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            apply_component_theme_colors(gpui_component::ThemeMode::Light, cx);
+        });
+        let expected = |hex: u32| -> gpui::Hsla { gpui::rgb(hex).into() };
+        assert_eq!(color(cx, "string"), Some(expected(0xc7377e)));
+        assert_eq!(color(cx, "number"), Some(expected(0x1a7f37)));
+        assert_eq!(color(cx, "property"), Some(expected(0x7d5bb0)));
+        // XML/HTML 请求体：标签与属性名各有配色，否则整段退回前景色。
+        assert_eq!(color(cx, "tag"), Some(expected(0x7d5bb0)));
+        assert_eq!(color(cx, "attribute"), Some(expected(0x0969da)));
+    }
 }

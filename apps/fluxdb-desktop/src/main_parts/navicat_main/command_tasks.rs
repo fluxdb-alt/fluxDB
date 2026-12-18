@@ -25,6 +25,29 @@ impl NavicatMain {
         })
     }
 
+    /// 在后台线程执行一段纯计算（如 HTTP 脚本站沙箱），结果回主线程交给 `finish`。
+    /// 调用方持有 Task；drop 即取消。
+    fn spawn_background_task<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        finish: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |view, cx| {
+            let value = cx.background_spawn(async move { work() }).await;
+            let _ = cx.update(|cx| {
+                let Some(view) = view.upgrade() else {
+                    tracing::debug!("后台任务完成时主视图已关闭，丢弃回写");
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    finish(this, value, cx);
+                    cx.notify();
+                });
+            });
+        })
+    }
+
     fn spawn_design_table_details(
         &mut self,
         tab_id: TabId,
