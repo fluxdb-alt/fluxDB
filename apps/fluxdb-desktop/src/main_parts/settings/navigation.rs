@@ -15,6 +15,7 @@ fn settings_content(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
+    http_folders: &[fluxdb_core::HttpFolder],
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -79,6 +80,7 @@ fn settings_content(
                                     clients,
                                     dangerous_actions_collapsed,
                                     data_groups,
+                                    http_folders,
                                     window,
                                     cx,
                                 )),
@@ -368,6 +370,7 @@ fn settings_panel_body(
     clients: [NativeClientPanelState; 2],
     dangerous_actions_collapsed: bool,
     data_groups: SettingsDataGroupsCollapsed,
+    http_folders: &[fluxdb_core::HttpFolder],
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -409,7 +412,7 @@ fn settings_panel_body(
             settings_ai_models_panel(state, ai_settings_panel, colors, cx)
         }
         SettingsPanelSection::AiToolsMcp => {
-            settings_ai_tools_mcp_panel(state, &ai_settings_panel, colors, cx)
+            settings_ai_tools_mcp_panel(state, &ai_settings_panel, http_folders, colors, cx)
         }
         SettingsPanelSection::AiAgents => {
             settings_ai_agents_panel(state, &ai_settings_panel, colors, cx)

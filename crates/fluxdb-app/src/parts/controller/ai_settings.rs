@@ -456,7 +456,7 @@ pub fn refresh_ai_settings(
         .iter()
         .map(|config| (config.id.0 as i64, config.name.clone(), config.kind))
         .collect::<Vec<_>>();
-    let (server_profiles, datasources) = with_ai_storage(&storage, |conn| {
+    let (server_profiles, datasources, http_sources) = with_ai_storage(&storage, |conn| {
         use fluxdb_storage::ai_platform::mcp_server;
 
         let profiles = mcp_server::list_server_profiles(conn)?;
@@ -469,7 +469,16 @@ pub fn refresh_ai_settings(
                     .map(|datasource| (profile.id.clone(), datasource))
             })
             .collect::<Vec<_>>();
-        Ok((profiles, datasources))
+        let http_sources = profiles
+            .iter()
+            .flat_map(|profile| {
+                mcp_server::list_http_sources(conn, &profile.id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|source| (profile.id.clone(), source))
+            })
+            .collect::<Vec<_>>();
+        Ok((profiles, datasources, http_sources))
     })?;
     state.ai_mcp_server_profiles = server_profiles
         .into_iter()
@@ -507,6 +516,21 @@ pub fn refresh_ai_settings(
                 write_policy: datasource.write_policy.as_str().to_string(),
                 revision: datasource.revision,
             }
+        })
+        .collect();
+    let http_folders = storage.load_http_folders().unwrap_or_default();
+    state.ai_mcp_http_sources = http_sources
+        .into_iter()
+        .map(|(profile_id, source)| AiMcpHttpSourceItem {
+            profile_id,
+            folder_path: if source.folder_id == HTTP_TOOL_ROOT_ID {
+                String::new()
+            } else {
+                http_tool_folder_path(&http_folders, Some(&source.folder_id))
+            },
+            folder_id: source.folder_id,
+            write_policy: source.write_policy.as_str().to_string(),
+            revision: source.revision,
         })
         .collect();
     // 审计列表：读库失败转成可见原因，不伪装成"暂无记录"（空态与错误态必须区分）。
@@ -550,6 +574,7 @@ pub fn merge_ai_settings(state: &mut AppState, loaded: &AppState) {
     state.ai_plugin_instances = loaded.ai_plugin_instances.clone();
     state.ai_mcp_server_profiles = loaded.ai_mcp_server_profiles.clone();
     state.ai_mcp_datasources = loaded.ai_mcp_datasources.clone();
+    state.ai_mcp_http_sources = loaded.ai_mcp_http_sources.clone();
     state.ai_audit_rows = loaded.ai_audit_rows.clone();
     state.ai_audit_error = loaded.ai_audit_error.clone();
     // 刷新回到首页：会话分页游标与已加载页一起被替换，"加载更多" 按新游标续读。
@@ -1295,6 +1320,87 @@ pub fn save_ai_mcp_datasource(
         None => state.ai_mcp_datasources.push(item),
     }
     Ok((saved.connection_id, saved.revision))
+}
+
+/// 新增或更新 MCP HTTP 文件夹数据源（写入策略：`default` / `read_only` / `read_write`）。
+pub fn save_ai_mcp_http_source(
+    state: &mut AppState,
+    storage: &fluxdb_storage::FileStorage,
+    input: AiMcpHttpSourceSaveInput,
+    now_ms: i64,
+) -> fluxdb_core::Result<(String, i64)> {
+    use fluxdb_storage::ai_platform::mcp_server::{DatasourceWritePolicy, save_http_source};
+
+    if input.profile_id.trim().is_empty() || input.folder_id.trim().is_empty() {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "HTTP 数据源必须归属 Profile 与文件夹",
+        ));
+    }
+    let policy = DatasourceWritePolicy::parse(&input.write_policy)?;
+    let folders = storage.load_http_folders().unwrap_or_default();
+    let folder_path = if input.folder_id == HTTP_TOOL_ROOT_ID {
+        String::new()
+    } else {
+        let path = http_tool_folder_path(&folders, Some(&input.folder_id));
+        if path.is_empty() {
+            return Err(fluxdb_core::Error::new(
+                fluxdb_core::ErrorKind::Internal,
+                "HTTP 数据源引用的文件夹不存在",
+            ));
+        }
+        path
+    };
+    let saved = with_ai_storage(&storage, |conn| {
+        if fluxdb_storage::ai_platform::mcp_server::load_server_profile(conn, &input.profile_id)?
+            .is_none()
+        {
+            return Err(fluxdb_core::Error::new(
+                fluxdb_core::ErrorKind::Internal,
+                "HTTP 数据源引用的 Server Profile 不存在",
+            ));
+        }
+        save_http_source(
+            conn,
+            now_ms,
+            &input.profile_id,
+            &input.folder_id,
+            policy,
+            input.expected_revision,
+        )
+    })?;
+    let item = AiMcpHttpSourceItem {
+        profile_id: saved.profile_id.clone(),
+        folder_id: saved.folder_id.clone(),
+        folder_path,
+        write_policy: saved.write_policy.as_str().to_string(),
+        revision: saved.revision,
+    };
+    match state
+        .ai_mcp_http_sources
+        .iter_mut()
+        .find(|source| source.profile_id == item.profile_id && source.folder_id == item.folder_id)
+    {
+        Some(slot) => *slot = item,
+        None => state.ai_mcp_http_sources.push(item),
+    }
+    Ok((saved.folder_id, saved.revision))
+}
+
+/// 删除 MCP HTTP 文件夹数据源。
+pub fn delete_ai_mcp_http_source(
+    state: &mut AppState,
+    storage: &fluxdb_storage::FileStorage,
+    profile_id: &str,
+    folder_id: &str,
+) -> fluxdb_core::Result<()> {
+    with_ai_storage(&storage, |conn| {
+        fluxdb_storage::ai_platform::mcp_server::delete_http_source(conn, profile_id, folder_id)
+    })?;
+    state
+        .ai_mcp_http_sources
+        .retain(|source| !(source.profile_id == profile_id && source.folder_id == folder_id));
+    Ok(())
 }
 
 /// 删除 MCP 数据源（从对外服务移除该连接）。

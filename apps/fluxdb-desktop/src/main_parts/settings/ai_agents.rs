@@ -304,10 +304,13 @@ fn ai_agent_editor_form(
         }
         AiAgentTab::Tools => {
             let database_enabled = state.settings.database_enabled;
+            let http_enabled = state.settings.http_enabled;
             let visible_tools: Vec<(&str, &str, &str, bool)> = AI_AGENT_TOOL_CATALOG
                 .iter()
                 .copied()
-                .filter(|(id, group, _, _)| ai_tool_visible(id, group, database_enabled))
+                .filter(|(id, group, _, _)| {
+                    ai_tool_visible(id, group, database_enabled, http_enabled)
+                })
                 .collect();
             let visible_ids: std::collections::BTreeSet<&str> =
                 visible_tools.iter().map(|(id, ..)| *id).collect();

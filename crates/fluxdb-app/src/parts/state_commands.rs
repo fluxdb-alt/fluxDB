@@ -1839,6 +1839,13 @@ pub enum AppCommand {
         profile_id: String,
         connection_id: i64,
     },
+    /// 新增或更新 MCP HTTP 文件夹数据源（对象级 CAS）。
+    SaveAiMcpHttpSource(AiMcpHttpSourceSaveInput),
+    /// 移除 MCP HTTP 文件夹数据源。
+    DeleteAiMcpHttpSource {
+        profile_id: String,
+        folder_id: String,
+    },
     RefreshMcpClients,
     SetMcpClientRegistration {
         client_key: String,

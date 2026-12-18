@@ -1334,6 +1334,27 @@
       "prefilled": "已填写筛选与排序条件，尚未查询数据。",
       "queried": "表查询已完成，结果及筛选条件保留在表页面。"
     },
+    "http_page": {
+      "risk": "HTTP 面板 / 本地界面",
+      "invalid": "HTTP 面板动作参数无效，请检查请求 ID、环境、字段名、鉴权类型和值大小。",
+      "unavailable": "HTTP 面板动作不可用，桌面窗口或已保存请求尚未就绪。",
+      "conflict": "目标 HTTP 标签有未保存修改，请先在面板处理，或明确要求覆盖。",
+      "busy": "已有 HTTP 面板操作正在进行，请等待完成。",
+      "cancelled": "HTTP 面板动作已取消，不再应用迟到结果。",
+      "timeout": "等待 HTTP 面板超时，迟到结果不会应用。",
+      "failed": "HTTP 面板动作未完成，请检查面板校验或请求错误。",
+      "prefilled": "已在 HTTP 面板填写请求内容，尚未发送。",
+      "sent": "已从 HTTP 面板发送请求，响应保留在面板中。",
+      "sent_error": "已从 HTTP 面板发送请求，但 HTTP 响应状态表示失败。",
+      "request_not_found": "找不到已保存的 HTTP 请求。",
+      "unsupported_kind": "HTTP 面板动作仅支持普通 HTTP 请求，不支持 WebSocket。",
+      "invalid_method": "已保存的 HTTP 请求方法不受支持。",
+      "scripts_unsupported": "包含前置或后置脚本的请求不支持由 HTTP 面板动作执行。",
+      "file_body_unsupported": "包含二进制或本地文件上传正文的请求不支持由 HTTP 面板动作执行。",
+      "environment_not_found": "找不到所选环境。",
+      "environment_ambiguous": "存在多个同名环境，请改用环境 ID。",
+      "send_failed": "无法从 HTTP 面板发送请求，请检查面板校验或环境设置。"
+    },
     "sql_edit": {
       "local_edit": "本地修改 / 可撤销",
       "busy": "已有 AI 任务或待发送的 SQL 修改，请先完成或取消。",
@@ -1556,7 +1577,8 @@
       "group": {
         "common": "公共",
         "artifact": "产物",
-        "relationship": "关系"
+        "relationship": "关系",
+        "http": "HTTP"
       },
       "risk": {
         "artifact": "产物 / 本地",
@@ -1615,7 +1637,12 @@
         "docs_search": "检索内置 FluxDB 产品文档",
         "docs_read": "按小节读取内置产品文档正文",
         "plan_update": "更新公开执行计划",
-        "mongo_read_documents": "有界读取已授权 MongoDB 集合页的文档快照，不重新查询数据库"
+        "mongo_read_documents": "有界读取已授权 MongoDB 集合页的文档快照，不重新查询数据库",
+        "http_search_requests": "搜索当前授权范围内已保存的 HTTP 请求（仅元数据）",
+        "http_describe_request": "查看已保存 HTTP 请求的脱敏详情与可发送性",
+        "http_send_request": "发送已保存 HTTP 请求；非只读方法属于写入风险",
+        "http_create_request": "创建已保存 HTTP 请求；可自动创建文件夹并加密保存凭据",
+        "http_page_request": "操作桌面 HTTP 面板：打开已保存请求、切换环境、填写字段并可选发送"
       }
     },
     "jev": {
@@ -1720,7 +1747,14 @@
       "client_uninstalled": "已从客户端卸载",
       "policy_updated": "数据源策略已更新",
       "datasource_removed": "数据源已移除",
-      "global_policy_saved": "全局默认策略已保存"
+      "global_policy_saved": "全局默认策略已保存",
+      "http_sources": "HTTP 请求授权",
+      "http_source_help": "按文件夹授权已保存请求；授权覆盖该文件夹及子文件夹，集合根覆盖全部请求。脚本、WebSocket 与文件上传不会通过工具发送。",
+      "no_http_source": "尚未授权任何 HTTP 文件夹，外部客户端无法访问已保存请求。",
+      "add_http_source": "新增文件夹",
+      "no_http_candidate": "没有可授权的文件夹",
+      "http_root": "集合根（全部请求）",
+      "http_source_removed": "HTTP 数据源已移除"
     },
     "policy": {
       "title": "安全策略",

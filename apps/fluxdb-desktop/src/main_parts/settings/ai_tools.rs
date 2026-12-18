@@ -11,8 +11,14 @@ enum AiToolsTab {
 
 use fluxdb_app::{AI_AGENT_TOOL_CATALOG, AI_MCP_ONLY_TOOL_CATALOG};
 
-fn ai_tool_visible(id: &str, group: &str, database_enabled: bool) -> bool {
-    database_enabled || !fluxdb_app::ai_tool_requires_database(id, group)
+fn ai_tool_visible(
+    id: &str,
+    group: &str,
+    database_enabled: bool,
+    http_enabled: bool,
+) -> bool {
+    (database_enabled || !fluxdb_app::ai_tool_requires_database(id, group))
+        && (http_enabled || !fluxdb_app::ai_tool_requires_http(id))
 }
 
 fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedString) {
@@ -22,6 +28,7 @@ fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedStrin
         "redis" => "Redis".into(),
         "mongo" => "MongoDB".into(),
         "relationship" => tr("app.ai.tools.group.relationship"),
+        "http" => tr("app.ai.tools.group.http"),
         "artifact" => tr("app.ai.tools.group.artifact"),
         _ => group.into(),
     };
@@ -41,6 +48,11 @@ fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedStrin
         "context.read" => tr("app.ai.tools.desc.context_read"),
         "docs.search" => tr("app.ai.tools.desc.docs_search"),
         "docs.read" => tr("app.ai.tools.desc.docs_read"),
+        "http.search_requests" => tr("app.ai.tools.desc.http_search_requests"),
+        "http.describe_request" => tr("app.ai.tools.desc.http_describe_request"),
+        "http.send_request" => tr("app.ai.tools.desc.http_send_request"),
+        "http.create_request" => tr("app.ai.tools.desc.http_create_request"),
+        "http.page_request" => tr("app.ai.tools.desc.http_page_request"),
         "plan.update" => tr("app.ai.tools.desc.plan_update"),
 
         "toolbox.inspect" => tr("app.ai.tools.desc.toolbox_inspect"),
@@ -199,11 +211,12 @@ fn ai_tools_catalog_panel(
         .child(ai_table_head(tr("app.ai.tools.header.enabled"), 60., colors))
         .child(div().flex_1());
     let database_enabled = state.settings.database_enabled;
+    let http_enabled = state.settings.http_enabled;
     let visible_tools: Vec<(&str, &str, &str, bool)> = AI_AGENT_TOOL_CATALOG
         .iter()
         .chain(AI_MCP_ONLY_TOOL_CATALOG)
         .copied()
-        .filter(|(id, group, _, _)| ai_tool_visible(id, group, database_enabled))
+        .filter(|(id, group, _, _)| ai_tool_visible(id, group, database_enabled, http_enabled))
         .collect();
     let mut rows = div().flex().flex_col();
     for (id, group, desc, write) in &visible_tools {
@@ -331,6 +344,8 @@ fn ai_tool_row(
             ai_pill(tr("app.ai.tools.risk.artifact"), colors.info, colors).into_any_element()
         } else if matches!(id, "page.find_table" | "page.browse_objects" | "page.open_table" | "page.query_table") {
             ai_pill(tr("app.ai.page_query.risk"), colors.info, colors).into_any_element()
+        } else if id == "http.page_request" {
+            ai_pill(tr("app.ai.http_page.risk"), colors.info, colors).into_any_element()
         } else if id == "editor.apply_edit" {
             ai_pill(tr("app.ai.sql_edit.local_edit"), colors.info, colors).into_any_element()
         } else if id == "toolbox.load" || id == "config.propose" {
@@ -1067,12 +1082,13 @@ fn ai_audit_error_state(message: &str, colors: UiColors) -> gpui::AnyElement {
 fn settings_ai_tools_mcp_panel(
     state: &AppState,
     panel: &AiSettingsPanelState,
+    http_folders: &[fluxdb_core::HttpFolder],
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let body = match panel.tools_tab {
         AiToolsTab::Tools => ai_tools_catalog_panel(state,panel, colors, cx),
-        AiToolsTab::Mcp => ai_mcp_panel(state, panel, colors, cx),
+        AiToolsTab::Mcp => ai_mcp_panel(state, panel, http_folders, colors, cx),
         AiToolsTab::Plugins => ai_plugins_panel(state, colors, cx),
         AiToolsTab::Audit => ai_audit_panel(state, panel, colors, cx),
     };

@@ -42,8 +42,36 @@ use tower_service::Service as _;
 
 use crate::{
     McpAuditFact, McpCallError, McpCallIdentity, McpCallOutcome, McpExecutionService,
-    McpRequestHost,
+    McpHttpSourceHandle, McpRequestHost,
 };
+
+/// 读取 Profile 的 HTTP 文件夹授权并装配为句柄；标签只含文件夹路径，不含凭据。
+fn load_http_sources(
+    storage: &FileStorage,
+    profile_id: &str,
+    global: fluxdb_core::McpWritePolicy,
+) -> Result<Vec<McpHttpSourceHandle>, String> {
+    let views = storage
+        .with_ai_connection(|conn| ai_platform::mcp_server::list_http_sources(conn, profile_id))
+        .map_err(|error| error.message)?;
+    let folders = storage.load_http_folders().unwrap_or_default();
+    Ok(views
+        .iter()
+        .map(|view| {
+            let label = if view.folder_id == crate::HTTP_TOOL_ROOT_ID {
+                "根目录".to_string()
+            } else {
+                let path = crate::http_tool_folder_path(&folders, Some(&view.folder_id));
+                if path.is_empty() {
+                    view.folder_id.clone()
+                } else {
+                    path
+                }
+            };
+            McpHttpSourceHandle::from_view(view, label, global)
+        })
+        .collect())
+}
 
 /// 默认本机端点端口。端口被占用时启动会明确失败，由设置页提示用户修改。
 pub const DEFAULT_MCP_HTTP_PORT: u16 = 47821;
@@ -335,10 +363,16 @@ impl ServeTarget {
             &session_id,
             None,
         )));
-        let database_enabled = storage
-            .load_settings()
+        let loaded_settings = storage.load_settings().ok();
+        let database_enabled = loaded_settings
+            .as_ref()
             .map(|settings| settings.database_enabled)
             .unwrap_or(true);
+        let http_enabled = loaded_settings
+            .as_ref()
+            .map(|settings| settings.http_enabled)
+            .unwrap_or(true);
+        let http_sources = load_http_sources(&storage, &profile.id, global_policy)?;
         let service = McpExecutionService::new(
             connections,
             profile.clone(),
@@ -348,7 +382,9 @@ impl ServeTarget {
             results,
         )
         .map_err(|e| e.message)?
-        .with_database_enabled(database_enabled);
+        .with_database_enabled(database_enabled)
+        .with_http_enabled(http_enabled)
+        .with_http_sources(http_sources);
         let host = Arc::new(StorageRequestHost {
             storage: storage.clone(),
             profile_id: profile.id.clone(),
@@ -413,11 +449,16 @@ impl ServeTarget {
                 Ok((profile, datasources, settings.mcp_default, disabled))
             })
             .map_err(|e| e.message)?;
-        let database_enabled = self
-            .storage
-            .load_settings()
+        let loaded_settings = self.storage.load_settings().ok();
+        let database_enabled = loaded_settings
+            .as_ref()
             .map(|settings| settings.database_enabled)
             .unwrap_or(true);
+        let http_enabled = loaded_settings
+            .as_ref()
+            .map(|settings| settings.http_enabled)
+            .unwrap_or(true);
+        let http_sources = load_http_sources(&self.storage, &profile.id, global_policy)?;
         McpExecutionService::new(
             self.storage.load_connections().map_err(|e| e.message)?,
             profile,
@@ -429,6 +470,8 @@ impl ServeTarget {
         .map(|service| {
             service
                 .with_database_enabled(database_enabled)
+                .with_http_enabled(http_enabled)
+                .with_http_sources(http_sources)
                 .with_request_host(Arc::new(StorageRequestHost {
                     storage: self.storage.clone(),
                     profile_id: self.profile_id.clone(),

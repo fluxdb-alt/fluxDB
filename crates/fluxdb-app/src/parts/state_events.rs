@@ -83,6 +83,15 @@ pub enum AppEvent {
     AiMcpDatasourceDeleted {
         connection_id: i64,
     },
+    /// MCP HTTP 文件夹数据源已保存。
+    AiMcpHttpSourceSaved {
+        folder_id: String,
+        revision: i64,
+    },
+    /// MCP HTTP 文件夹数据源已移除。
+    AiMcpHttpSourceDeleted {
+        folder_id: String,
+    },
     /// 会话已重命名（id、新标题、新 revision）。
     AiSessionRenamed {
         id: String,

@@ -959,8 +959,10 @@ impl NavicatMain {
             }
             AppEvent::HttpRequestFinished { tab_id, result } => {
                 if self.http_cancelled_requests.remove(tab_id) {
+                    self.cancel_ai_http_page_for_tab(*tab_id, "http_page_cancelled");
                     return;
                 }
+                self.complete_ai_http_page_result(*tab_id, result, cx);
                 if let Some(mut record) = self.http_pending_history.remove(tab_id) {
                     match result {
                         Ok(response) => {
@@ -1126,6 +1128,7 @@ impl NavicatMain {
                 }
             }
             AppEvent::TabClosed(tab_id) => {
+                self.cancel_ai_http_page_for_tab(*tab_id, "http_page_cancelled");
                 self.ai_chat_tab_closed(*tab_id, cx);
                 self.close_mongo_tab_state(*tab_id);
                 if self.hovered_tab == Some(*tab_id) {

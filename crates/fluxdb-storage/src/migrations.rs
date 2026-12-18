@@ -18,7 +18,7 @@ use fluxdb_core::{Error, ErrorKind, Result};
 use crate::sqlite::sqlite_error;
 
 /// 当前代码认识的最新结构版本。新增结构变化时 +1，并在 [`STEPS`] 末尾追加一步。
-pub const LATEST_VERSION: i64 = 5;
+pub const LATEST_VERSION: i64 = 6;
 
 /// 迁移前备份保留份数。
 const BACKUP_KEEP: usize = 3;
@@ -56,6 +56,11 @@ const STEPS: &[Migration] = &[
         version: 5,
         name: "数据同步断点续传字段",
         apply: add_sync_resume_columns,
+    },
+    Migration {
+        version: 6,
+        name: "新增 MCP HTTP 文件夹数据源表",
+        apply: create_mcp_http_source_table,
     },
 ];
 
@@ -327,6 +332,12 @@ fn relax_mcp_transport_check(tx: &Transaction<'_>) -> Result<()> {
     .map_err(sqlite_error)
 }
 
+/// 步骤 6：新增对外 MCP 的 HTTP 文件夹授权表（幂等）。
+fn create_mcp_http_source_table(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(crate::ai_platform::schema::MCP_HTTP_SOURCE_SQL)
+        .map_err(sqlite_error)
+}
+
 /// 步骤 2：不再提供独立 stdio 进程，历史 Profile 的传输标记统一为 `http`。
 ///
 /// 只改标记，不动授权与数据源；应用行为由 Profile 的启用开关决定。
@@ -468,6 +479,13 @@ mod tests {
             [],
         )
         .expect("upgraded database must accept http transport");
+        conn.execute(
+            "INSERT INTO ai_mcp_server_http_sources
+                (profile_id, folder_id, write_policy, revision, created_at_ms, updated_at_ms)
+             VALUES ('http.local','__collection_root__','read_only',1,1,1)",
+            [],
+        )
+        .expect("upgraded database must have MCP HTTP source table");
 
         // 迁移前的快照必须留存，用于回退。
         let backups: Vec<_> = fs::read_dir(&root)

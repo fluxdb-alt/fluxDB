@@ -303,6 +303,7 @@ fn content(
             ],
             this.settings_dangerous_actions_collapsed,
             this.settings_data_groups_collapsed,
+            &this.http_folders,
             window,
             cx,
         ),

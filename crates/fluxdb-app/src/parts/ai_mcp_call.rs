@@ -27,6 +27,16 @@ impl McpExecutionService {
                 false,
             ));
         }
+        if !self.http_enabled
+            && mcp_permission_tool_id(mcp_tool_name)
+                .is_some_and(crate::ai_tool_requires_http)
+        {
+            return McpCallOutcome::failure(McpCallError::new(
+                "tool_not_allowed",
+                "HTTP 模块已关闭，HTTP 工具不可用",
+                false,
+            ));
+        }
         // 1) 服务内实现的工具优先处理（connections.list / operation.status）。
         match mcp_tool_name {
             "fluxdb_connections_list" => {
@@ -63,10 +73,12 @@ impl McpExecutionService {
                 false,
             ));
         };
+        let is_http_tool = internal_id.starts_with("http.");
         // 3) 可见性不是授权：即使 tools/list 隐藏了写工具，直接调用也要拒绝。
         if !self.tool_visible(mcp_tool_name) {
             let code = if mcp_permission_tool_id(mcp_tool_name)
                 .is_some_and(|id| self.globally_disabled.contains(id))
+                || (is_http_tool && !self.http_available())
             {
                 "tool_not_allowed"
             } else {
@@ -110,7 +122,16 @@ impl McpExecutionService {
             write_allowed: false,
             admin_allowed: false,
         };
-        if !target_str.is_empty() {
+        let mut http_target_json = None;
+        if is_http_tool {
+            match self.http_call_policy(internal_id, &prepared) {
+                Ok((target, allows_write)) => {
+                    policy.write_allowed = allows_write;
+                    http_target_json = Some(target);
+                }
+                Err(error) => return McpCallOutcome::failure(error),
+            }
+        } else if !target_str.is_empty() {
             match self.datasources.resolve(target_str) {
                 Ok(handle) => {
                     policy = self.kernel_policy(target_str);
@@ -126,17 +147,22 @@ impl McpExecutionService {
         if effective_risk == fluxdb_core::ToolRisk::Write && !policy.write_allowed {
             return McpCallOutcome::failure(McpCallError::new(
                 "write_disabled",
-                "该数据源为只读或连接已标记只读，禁止写入",
+                if is_http_tool {
+                    "当前 HTTP 文件夹授权为只读，禁止发送写请求"
+                } else {
+                    "该数据源为只读或连接已标记只读，禁止写入"
+                },
                 false,
             ));
         }
         // 允许读写也不放开结构/管理类写入：DDL、GRANT、脚本/管理命令仍按内核白名单拒绝。
-        if effective_risk == fluxdb_core::ToolRisk::Write {
-            if let Err(error) = self.validate_data_write(internal_id, &prepared) {
-                return McpCallOutcome::failure(error);
-            }
+        if effective_risk == fluxdb_core::ToolRisk::Write
+            && !is_http_tool
+            && let Err(error) = self.validate_data_write(internal_id, &prepared)
+        {
+            return McpCallOutcome::failure(error);
         }
-        let target_json = target_str.to_string();
+        let target_json = http_target_json.unwrap_or_else(|| target_str.to_string());
 
         // 7) 强制审计（fail closed）+ 内核授权。
         let hash = crate::plan_hash(
@@ -367,12 +393,65 @@ impl McpExecutionService {
                 code,
                 parsed
                     .get("message")
+                    .or_else(|| parsed.get("error"))
                     .and_then(|m| m.as_str())
                     .unwrap_or("工具执行失败")
                     .to_string(),
                 false,
             ))
         }
+    }
+
+    /// HTTP 工具调用前的授权判定：确认请求存在且落入已授权文件夹子树，
+    /// 返回审计用目标标识（只含 request_id，不含 URL/凭据）与是否允许写。
+    fn http_call_policy(
+        &self,
+        internal_id: &str,
+        prepared: &crate::ValidatedArguments,
+    ) -> std::result::Result<(String, bool), McpCallError> {
+        if internal_id == "http.search_requests" {
+            return Ok(("http:search".into(), false));
+        }
+        // 创建请求允许写入任意文件夹（用户显式确认 MCP 可写所有文件夹）；
+        // 不需要已授权文件夹范围，但仍受 HTTP 模块开关与全局工具开关约束。
+        if internal_id == "http.create_request" {
+            return Ok(("http:create".into(), true));
+        }
+        let storage = self
+            .security
+            .as_ref()
+            .map(|security| security.storage.clone())
+            .ok_or_else(|| {
+                McpCallError::new("tool_unavailable", "HTTP 工具未接入执行存储", false)
+            })?;
+        let request_id = prepared
+            .as_value()
+            .get("request_id")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| McpCallError::new("invalid_arguments", "缺少 request_id", false))?;
+        let data = HttpStoreData::load(&storage).map_err(|_| {
+            McpCallError::new("storage_unavailable", "读取 HTTP 请求配置失败", false)
+        })?;
+        let saved = data
+            .requests
+            .iter()
+            .find(|saved| saved.id == request_id)
+            .ok_or_else(|| {
+                McpCallError::new("request_not_found", "找不到已保存的 HTTP 请求", false)
+            })?;
+        let allows_write = self
+            .http_scope()
+            .allows_request(saved, &data.folders)
+            .ok_or_else(|| {
+                McpCallError::new(
+                    "not_authorized",
+                    "该 HTTP 请求不在当前 MCP 已授权的文件夹范围内",
+                    false,
+                )
+            })?;
+        Ok((format!("http:{request_id}"), allows_write))
     }
 
     /// 工具在当前数据源策略与全局开关下是否可见/可调用。
@@ -409,6 +488,51 @@ impl McpExecutionService {
             }
             Ok(())
         })?;
+        let requires_http = mcp_permission_tool_id(tool).is_some_and(crate::ai_tool_requires_http);
+        if requires_http
+            && !security
+                .storage
+                .load_settings()
+                .map(|settings| settings.http_enabled)
+                .unwrap_or(false)
+        {
+            return Err(Error::new(
+                ErrorKind::Permission,
+                "HTTP 模块已关闭，请重新调用",
+            ));
+        }
+        if requires_http {
+            let current = with_ai_storage(&security.storage, |conn| {
+                fluxdb_storage::ai_platform::mcp_server::list_http_sources(conn, &self.profile.id)
+            })?;
+            let before = self
+                .http_sources
+                .iter()
+                .map(|source| {
+                    (
+                        source.folder_id.clone(),
+                        source.write_policy,
+                        source.revision,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let after = current
+                .iter()
+                .map(|source| {
+                    (
+                        source.folder_id.clone(),
+                        source.write_policy,
+                        source.revision,
+                    )
+                })
+                .collect::<Vec<_>>();
+            if before != after {
+                return Err(Error::new(
+                    ErrorKind::Permission,
+                    "HTTP 授权范围已变化，请重新调用",
+                ));
+            }
+        }
         let connections = security.storage.load_connections()?;
         for handle in self.datasources.handles() {
             let before = self.resolver.connection_config(handle.connection_id);

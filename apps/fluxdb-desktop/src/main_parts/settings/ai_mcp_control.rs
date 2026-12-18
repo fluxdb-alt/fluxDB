@@ -38,8 +38,8 @@ fn ai_mcp_control_panel(
             colors,
         ),
     );
-    // 默认写入策略只约束数据库数据源；数据库模块关闭时不展示。
-    if state.settings.database_enabled {
+    // 默认写入策略约束数据库与 HTTP 数据源；两个模块都关闭时不展示。
+    if state.settings.database_enabled || state.settings.http_enabled {
         panel = panel.child(ai_policy_row(
             &tr("app.ai.mcp.default_policy"),
             &tr("app.ai.mcp.default_policy_detail"),
@@ -261,6 +261,7 @@ fn mcp_write_policy_label(policy: fluxdb_core::McpWritePolicy) -> SharedString {
 fn ai_mcp_panel(
     state: &AppState,
     panel: &AiSettingsPanelState,
+    http_folders: &[fluxdb_core::HttpFolder],
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -271,6 +272,9 @@ fn ai_mcp_panel(
         .child(ai_mcp_control_panel(state, panel, colors, cx))
         .when(state.settings.database_enabled, |this| {
             this.child(ai_mcp_datasources_panel(state, colors, cx))
+        })
+        .when(state.settings.http_enabled, |this| {
+            this.child(ai_mcp_http_sources_panel(state, http_folders, colors, cx))
         })
         .child(ai_mcp_clients_panel(panel, colors, cx))
 }

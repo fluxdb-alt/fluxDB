@@ -41,6 +41,7 @@ pub const REQUIRED_TABLES: &[&str] = &[
     "ai_mcp_settings",
     "ai_mcp_server_profiles",
     "ai_mcp_server_datasources",
+    "ai_mcp_server_http_sources",
     "ai_agent_model_bindings",
     "ai_agent_mcp_bindings",
     "ai_runtime_settings",
@@ -79,6 +80,8 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(schema::RUNTIME_SQL)
         .map_err(crate::sqlite::sqlite_error)?;
     conn.execute_batch(schema::PANEL_PREFERENCES_SQL)
+        .map_err(crate::sqlite::sqlite_error)?;
+    conn.execute_batch(schema::MCP_HTTP_SOURCE_SQL)
         .map_err(crate::sqlite::sqlite_error)?;
     // 内置插件包/实例随应用注册（幂等）；缺失时设置页会显示为空而不是内置能力清单。
     let now_ms = std::time::SystemTime::now()

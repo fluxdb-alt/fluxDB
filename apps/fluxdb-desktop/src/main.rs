@@ -244,6 +244,7 @@ include!("main_parts/ai/report_charts.rs");
 include!("main_parts/ai/actions.rs");
 include!("main_parts/ai/sql_editor_edit.rs");
 include!("main_parts/ai/table_page.rs");
+include!("main_parts/ai/http_page.rs");
 include!("main_parts/ai/current_page.rs");
 include!("main_parts/ai/display.rs");
 include!("main_parts/ai/stream_actions.rs");

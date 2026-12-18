@@ -64,6 +64,7 @@ impl NavicatMain {
 
     /// 打开 API 模块：有 API 标签就激活最近一个，否则在首页展开 API 面板。
     fn open_http_module(&mut self, cx: &mut Context<Self>) {
+        self.refresh_http_library(cx);
         self.show_connection_browser = true;
         self.home_sidebar_is_http = true;
         let last = self

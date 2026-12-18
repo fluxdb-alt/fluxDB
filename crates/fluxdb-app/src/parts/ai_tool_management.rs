@@ -66,6 +66,36 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     (
+        "http.search_requests",
+        "http",
+        "Search saved HTTP requests visible to the current scope",
+        false,
+    ),
+    (
+        "http.describe_request",
+        "http",
+        "Describe one saved HTTP request without exposing credentials",
+        false,
+    ),
+    (
+        "http.send_request",
+        "http",
+        "Send one saved HTTP request; non-read methods are write-risk",
+        false,
+    ),
+    (
+        "http.create_request",
+        "http",
+        "Create a saved HTTP request; supports auto-creating folders and encrypted credentials",
+        true,
+    ),
+    (
+        "http.page_request",
+        "http",
+        "Operate the desktop HTTP panel: open a saved request, switch environment, fill fields and optionally send",
+        true,
+    ),
+    (
         "plan.update",
         "common",
         "Update the public execution plan",
@@ -233,6 +263,11 @@ pub fn ai_tool_requires_database(id: &str, group: &str) -> bool {
         || id.starts_with("redis.")
         || id.starts_with("mongo.")
         || matches!(id, "connections.list" | "result.read_page")
+}
+
+/// HTTP 模块关闭时需要隐藏/拒绝的工具。
+pub fn ai_tool_requires_http(id: &str) -> bool {
+    id.starts_with("http.")
 }
 
 /// 按工具 id 从内置目录取分组后判定是否依赖数据库模块。

@@ -192,7 +192,7 @@ impl NavicatMain {
                     }
                     if let (Some((id, _)), Some(resume)) = (approval, resume) {
                         match resume {
-                            Ok(job) => this.start_ai_chat_job_with(job, Some(id), cx),
+                            Ok(job) => this.start_ai_chat_job_with(job, Some(id), window, cx),
                             Err(error) => this.show_message(
                                 tr("app.ai.chat.action.resume_failed")
                                     .replace("%{message}", &error.message)
@@ -321,7 +321,7 @@ impl NavicatMain {
                         this.ai_chat.follow_reply = true;
                         this.ai_chat.new_reply = false;
                         this.ai_chat.scroll.scroll_to_bottom();
-                        this.start_ai_chat_job(job, cx);
+                        this.start_ai_chat_job(job, window, cx);
                     }
                     Err(e) => this.ai_chat.error = Some(e.message),
                 }
@@ -329,14 +329,20 @@ impl NavicatMain {
             });
         }));
     }
-    fn start_ai_chat_job(&mut self, job: fluxdb_app::AiConversationJob, cx: &mut Context<Self>) {
-        self.start_ai_chat_job_with(job, None, cx);
+    fn start_ai_chat_job(
+        &mut self,
+        job: fluxdb_app::AiConversationJob,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_ai_chat_job_with(job, None, window, cx);
     }
     /// `resume_approval` 为 Some 时表示"审批已通过，恢复执行那个被暂停的工具调用"。
     fn start_ai_chat_job_with(
         &mut self,
         job: fluxdb_app::AiConversationJob,
         resume_approval: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Ok(storage) = self.controller.ai_storage() else {
@@ -347,6 +353,9 @@ impl NavicatMain {
         self.ai_chat.running = Some(job.clone());
         self.ai_chat.table_query_ran = false;
         self.ai_chat.table_page_binding = None;
+        if let Some((request, _)) = self.ai_chat.http_page_pending.take() {
+            let _ = request.complete(Err("http_page_cancelled"));
+        }
         // 新一轮开始：丢弃上一轮遗留的流缓冲与揭示任务，避免串行内容。
         self.ai_chat.stream.reset();
         self.ai_chat.stream_reveal = None;
@@ -498,7 +507,7 @@ impl NavicatMain {
                 return;
             }
         };
-        self.ai_chat._pump = Some(cx.spawn(async move |view, cx| {
+        self.ai_chat._pump = Some(cx.spawn_in(window, async move |view, cx| {
             let mut done = false;
             let mut ui_finished = false;
             loop {
@@ -519,7 +528,7 @@ impl NavicatMain {
                 }
                 // 每帧同时消费会话回包与 UI 动作。UI 动作可能先于下一条工具回执到达，
                 // 不能等到有正文更新时才应用。
-                let result = view.update(cx, |this, cx| {
+                let result = view.update_in(cx, |this, window, cx| {
                     for update in updates {
                         done |= update.terminal;
                         this.ai_chat_consume_update(update, cx);
@@ -540,7 +549,7 @@ impl NavicatMain {
                         }
                     }
                     for action in actions {
-                        this.apply_ai_ui_action(action, cx);
+                        this.apply_ai_ui_action(action, window, cx);
                     }
                     if ui_finished {
                         this.ai_chat.ui_actions = None;
@@ -553,7 +562,7 @@ impl NavicatMain {
                     break;
                 }
                 if disconnected && !done {
-                    let _ = view.update(cx, |this, cx| {
+                    let _ = view.update_in(cx, |this, _window, cx| {
                         this.ai_chat.error =
                             Some(tr("app.ai.chat.action.channel_closed_error").to_string());
                         this.ai_chat_finish_stream();

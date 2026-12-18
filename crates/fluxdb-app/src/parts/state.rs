@@ -468,6 +468,42 @@ pub struct AiMcpDatasourceItem {
     pub revision: i64,
 }
 
+/// 保存 MCP HTTP 文件夹数据源的输入。
+///
+/// `folder_id` 为 `__collection_root__` 表示整个集合根；`write_policy` 为
+/// `default` / `read_only` / `read_write`。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiMcpHttpSourceSaveInput {
+    pub profile_id: String,
+    pub folder_id: String,
+    pub write_policy: String,
+    /// 编辑已有授权必须携带 revision 做 CAS；新增为 `None`。
+    pub expected_revision: Option<i64>,
+}
+
+impl Default for AiMcpHttpSourceSaveInput {
+    fn default() -> Self {
+        Self {
+            profile_id: String::new(),
+            folder_id: String::new(),
+            write_policy: "default".to_string(),
+            expected_revision: None,
+        }
+    }
+}
+
+/// 设置页「MCP HTTP 数据源」列表行：已授权的 HTTP 文件夹 + 写入策略。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AiMcpHttpSourceItem {
+    pub profile_id: String,
+    pub folder_id: String,
+    /// 文件夹路径（`父/子`）；集合根为空串，由展示层本地化。
+    pub folder_path: String,
+    /// `default` / `read_only` / `read_write`。
+    pub write_policy: String,
+    pub revision: i64,
+}
+
 /// 内置 Jev 的装配/可用状态（设计 §18 状态表；这是状态显示，不是一排错误 toast）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum JevStatusKind {
@@ -546,6 +582,8 @@ pub struct AppState {
     pub ai_mcp_server_profiles: Vec<AiMcpServerProfileItem>,
     /// 各 Profile 的数据源（对外可见连接 + 写入策略）；按 profile_id 归属，UI 分组展示。
     pub ai_mcp_datasources: Vec<AiMcpDatasourceItem>,
+    /// 各 Profile 的 HTTP 文件夹数据源（授权文件夹子树 + 写入策略）。
+    pub ai_mcp_http_sources: Vec<AiMcpHttpSourceItem>,
     /// 设置页「安全审计」列表：最近的审计事实（只读），判定统计由它推导。
     pub ai_audit_rows: Vec<AiAuditRow>,
     /// 审计列表是否加载失败；失败时页面给出可见原因，不伪装成"暂无记录"。
@@ -599,6 +637,7 @@ impl Default for AppState {
             ai_execution_policy: Default::default(),
             ai_mcp_server_profiles: Vec::new(),
             ai_mcp_datasources: Vec::new(),
+            ai_mcp_http_sources: Vec::new(),
             ai_audit_rows: Vec::new(),
             ai_audit_error: None,
             ai_sessions: Vec::new(),

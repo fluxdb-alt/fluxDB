@@ -4953,7 +4953,7 @@ fn http_request_content(
                     if sending {
                         this.cancel_http_request(tab_id, cx);
                     } else {
-                        this.send_http_request(
+                        let _ = this.send_http_request(
                             tab_id,
                             &send_url,
                             &send_headers,
@@ -9248,6 +9248,60 @@ fn parse_http_param_bulk(
 }
 
 impl NavicatMain {
+    /// 从存储合并外部（内部 Agent / MCP）新增或更新的 HTTP 请求与文件夹。
+    ///
+    /// 只按 id 更新或追加，不删除内存里尚未持久化的草稿；读取失败时保持现状。
+    pub(crate) fn refresh_http_library(&mut self, cx: &mut Context<Self>) {
+        let loaded_folders = match self.storage.load_http_folders() {
+            Ok(folders) => folders,
+            Err(error) => {
+                tracing::warn!(error = %error, "刷新 HTTP 文件夹失败");
+                return;
+            }
+        };
+        let loaded_requests = match self.storage.load_http_saved_requests() {
+            Ok(requests) => requests,
+            Err(error) => {
+                tracing::warn!(error = %error, "刷新 HTTP 已保存请求失败");
+                return;
+            }
+        };
+        let mut changed = false;
+        for folder in loaded_folders {
+            if let Some(existing) = self
+                .http_folders
+                .iter_mut()
+                .find(|item| item.id == folder.id)
+            {
+                if *existing != folder {
+                    *existing = folder;
+                    changed = true;
+                }
+            } else {
+                self.http_folders.push(folder);
+                changed = true;
+            }
+        }
+        for request in loaded_requests {
+            if let Some(existing) = self
+                .http_saved_requests
+                .iter_mut()
+                .find(|item| item.id == request.id)
+            {
+                if *existing != request {
+                    *existing = request;
+                    changed = true;
+                }
+            } else {
+                self.http_saved_requests.push(request);
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     /// 从「原始」文本解析请求头行；`# Key: Value` 表示表格里未启用的行。
     fn http_parse_header_rows(text: &str) -> Vec<(String, String, bool)> {
         text.lines()
@@ -17898,125 +17952,96 @@ impl NavicatMain {
         self.http_clear_dirty(tab_id, cx);
     }
 
-    /// 从加密存储里打开一条已保存请求：已有标签则激活，否则新建并回填。
-    fn open_http_saved_request(
+    /// 把已保存请求完整载入指定 HTTP 标签页（新建或显式覆盖时复用）。
+    ///
+    /// 会先覆盖 URL、请求头、正文、参数/路径/鉴权/脚本与保存绑定，再清除脏标记；
+    /// 调用方随后可在同一标签上叠加临时参数。
+    fn load_http_saved_request_into_tab(
         &mut self,
-        saved_id: &str,
+        tab_id: TabId,
+        saved: &fluxdb_core::SavedHttpRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(saved) = self
-            .http_saved_requests
-            .iter()
-            .find(|item| item.id == saved_id)
-            .cloned()
-        else {
-            return;
-        };
-        // WebSocket 记录复用同一张加密表与侧边栏，打开时走各自的工作台。
-        if saved.is_websocket() {
-            self.open_websocket_saved_request(&saved, cx);
-            return;
-        }
-        if let Some(tab_id) = self
-            .http_tab_saved_id
-            .iter()
-            .find(|(_, id)| id.as_str() == saved_id)
-            .map(|(tab_id, _)| *tab_id)
-        {
-            let blank = self
-                .controller
-                .state()
-                .tabs
-                .iter()
-                .find(|tab| tab.id == tab_id)
-                .is_some_and(|tab| {
-                    matches!(
-                        &tab.kind,
-                        TabKind::HttpRequest(request) if http_request_is_blank(request)
-                    )
-                });
-            if blank {
-                self.fill_blank_http_tab_from_saved(tab_id, &saved, cx);
-                self.save_workspace_snapshot();
-            }
-            self.dispatch(AppCommand::ActivateTab(tab_id), cx);
-            self.http_focus_folder = saved.folder_id.clone();
-            self.show_connection_browser = true;
-            cx.notify();
-            return;
-        }
-        let event = self.dispatch(AppCommand::OpenHttpRequest, cx);
-        self.apply_app_event(&event, cx);
-        let AppEvent::TabOpened(tab_id) = event else {
-            return;
-        };
-        // 先回填路径变量，首次渲染时表格输入框直接带保存的值。
-        for param in &saved.path_params {
-            self.http_path_param_values
-                .insert((tab_id, param.name.clone()), param.clone());
-        }
         let method = HttpMethod::parse(&saved.method).unwrap_or(HttpMethod::Get);
-        let update = AppCommand::UpdateHttpRequest {
-            tab_id,
-            method,
-            url: saved.url.clone(),
-            headers: saved.headers.clone(),
-            body: saved.body.clone(),
-        };
-        let event = self.dispatch(update, cx);
-        self.apply_app_event(&event, cx);
-        let event = self.dispatch(
+        self.dispatch(
+            AppCommand::UpdateHttpRequest {
+                tab_id,
+                method,
+                url: saved.url.clone(),
+                headers: saved.headers.clone(),
+                body: saved.body.clone(),
+            },
+            cx,
+        );
+        self.dispatch(
             AppCommand::SetHttpRequestName {
                 tab_id,
                 name: Some(saved.name.clone()),
             },
             cx,
         );
-        self.apply_app_event(&event, cx);
-        let event = self.dispatch(
-            AppCommand::SetHttpTransportSettings {
+        self.dispatch(
+            AppCommand::SetHttpRequestHost {
                 tab_id,
-                transport: saved.transport,
+                host_override: saved.host_override.clone(),
             },
             cx,
         );
-        self.apply_app_event(&event, cx);
+        self.dispatch(
+            AppCommand::SetHttpTransportSettings {
+                tab_id,
+                transport: saved.transport.clone(),
+            },
+            cx,
+        );
         self.http_tab_saved_id.insert(tab_id, saved.id.clone());
         self.http_focus_folder = saved.folder_id.clone();
-        // 环境是全局选择：打开请求不静默切换，脚本与请求始终使用用户当前看到的环境。
-        let mut pre_scripts = saved.pre_request_scripts.clone();
-        let mut post_scripts = saved.post_response_scripts.clone();
-        normalize_http_script_selections(&mut pre_scripts, &saved.pre_request_source);
-        normalize_http_script_selections(&mut post_scripts, &saved.post_response_source);
-        // 预建输入实体，回填保存时的文本，确保首次渲染即显示请求内容。
+
+        // 路径变量原值随记录加密保存；先清掉旧标签遗留值再回填。
+        self.http_path_param_values
+            .retain(|(owner, _), _| *owner != tab_id);
+        for param in &saved.path_params {
+            self.http_path_param_values
+                .insert((tab_id, param.name.clone()), param.clone());
+            if let Some((input, _)) = self
+                .http_path_param_inputs
+                .get(&(tab_id, param.name.clone()))
+                .cloned()
+            {
+                input.update(cx, |input, cx| {
+                    input.set_value(param.value.clone(), window, cx)
+                });
+            }
+        }
+
         let request = HttpRequestState {
             method,
-            url: saved.url,
-            host_override: saved.host_override,
-            headers: saved.headers,
+            url: saved.url.clone(),
+            host_override: saved.host_override.clone(),
+            headers: saved.headers.clone(),
             body: saved.body.clone(),
             ..HttpRequestState::new()
         };
         let (url_input, headers_input, body_input) =
             self.http_request_inputs(tab_id, &request, window, cx);
         url_input.update(cx, |input, cx| {
-            input.set_value(request.url.clone(), window, cx)
+            input.set_value(saved.url.clone(), window, cx)
         });
-        if !http_url_is_absolute(&request.url) {
+        headers_input.update(cx, |input, cx| {
+            input.set_value(saved.headers.clone(), window, cx)
+        });
+        body_input.update(cx, |editor, cx| {
+            editor.set_value(saved.body.clone(), window, cx)
+        });
+        if !http_url_is_absolute(&saved.url) {
             let host_input = self.http_host_input(tab_id, &request, window, cx);
-            let host = request
+            let host = saved
                 .host_override
                 .clone()
                 .unwrap_or_else(|| self.http_env_base_url(self.http_active_environment.as_deref()));
             host_input.update(cx, |input, cx| input.set_value(host, window, cx));
         }
-        headers_input.update(cx, |input, cx| {
-            input.set_value(request.headers.clone(), window, cx)
-        });
-        body_input.update(cx, |input, cx| {
-            input.set_value(request.body.clone(), window, cx)
-        });
         let body_kind = HttpBodyKind::parse(&saved.body_kind);
         let body_language = HttpRawLanguage::parse(&saved.body_language);
         self.http_body_kinds.insert(tab_id, body_kind);
@@ -18068,6 +18093,10 @@ impl NavicatMain {
                 input.update(cx, |input, cx| input.set_value(value, window, cx));
             }
         }
+        let mut pre_scripts = saved.pre_request_scripts.clone();
+        let mut post_scripts = saved.post_response_scripts.clone();
+        normalize_http_script_selections(&mut pre_scripts, &saved.pre_request_source);
+        normalize_http_script_selections(&mut post_scripts, &saved.post_response_source);
         self.http_pre_script_selections.insert(tab_id, pre_scripts);
         self.http_post_script_selections
             .insert(tab_id, post_scripts);
@@ -18079,12 +18108,69 @@ impl NavicatMain {
         post_editor.update(cx, |editor, cx| {
             editor.set_value(saved.post_response_source.clone(), window, cx);
         });
+        self.http_reload_param_rows(tab_id, &url_input, window, cx);
+        let header_count = Self::http_parse_header_rows(&saved.headers).len();
+        self.http_header_row_counts.insert(tab_id, header_count);
+        let _ = self.http_header_rows(tab_id, &headers_input, window, cx);
         self.http_reload_header_rows(tab_id, &headers_input, window, cx);
         self.http_clear_dirty(tab_id, cx);
-        // 打开标签时 dispatch 已按空标签写过一次快照；回填后立即覆盖，
-        // 否则异常退出后恢复出来的是空「API 请求」标签。
         self.save_workspace_snapshot();
         self.show_connection_browser = true;
+    }
+
+    /// 从加密存储里打开一条已保存请求：已有标签则激活，否则新建并回填。
+    fn open_http_saved_request(
+        &mut self,
+        saved_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(saved) = self
+            .http_saved_requests
+            .iter()
+            .find(|item| item.id == saved_id)
+            .cloned()
+        else {
+            return;
+        };
+        // WebSocket 记录复用同一张加密表与侧边栏，打开时走各自的工作台。
+        if saved.is_websocket() {
+            self.open_websocket_saved_request(&saved, cx);
+            return;
+        }
+        if let Some(tab_id) = self
+            .http_tab_saved_id
+            .iter()
+            .find(|(_, id)| id.as_str() == saved_id)
+            .map(|(tab_id, _)| *tab_id)
+        {
+            let blank = self
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .is_some_and(|tab| {
+                    matches!(
+                        &tab.kind,
+                        TabKind::HttpRequest(request) if http_request_is_blank(request)
+                    )
+                });
+            if blank {
+                self.fill_blank_http_tab_from_saved(tab_id, &saved, cx);
+                self.save_workspace_snapshot();
+            }
+            self.dispatch(AppCommand::ActivateTab(tab_id), cx);
+            self.http_focus_folder = saved.folder_id.clone();
+            self.show_connection_browser = true;
+            cx.notify();
+            return;
+        }
+        let event = self.dispatch(AppCommand::OpenHttpRequest, cx);
+        let AppEvent::TabOpened(tab_id) = event else {
+            return;
+        };
+        self.load_http_saved_request_into_tab(tab_id, &saved, window, cx);
         cx.notify();
     }
 
@@ -21446,6 +21532,7 @@ impl NavicatMain {
 
     fn cancel_http_request(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         if self.http_send_tasks.remove(&tab_id).is_none() {
+            self.cancel_ai_http_page_for_tab(tab_id, "http_page_cancelled");
             return;
         }
         if let Some(cancel) = self.http_stream_cancel.remove(&tab_id) {
@@ -21689,14 +21776,14 @@ impl NavicatMain {
         body: &Entity<EditorState>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), &'static str> {
         self.http_cancelled_requests.remove(&tab_id);
         // 参数表格没有显式「应用」按钮：发送时始终以表格为准重建查询串。
         self.http_apply_params(tab_id, url, window, cx);
         let Some((draft_url, host_override, target_url)) =
             self.http_resolve_request_target(tab_id, url, window, cx)
         else {
-            return;
+            return Err("http_page_send_failed");
         };
         // 每次发送重建控制台，前置与后置脚本共享这一次执行顺序。
         self.http_script_logs.remove(&tab_id);
@@ -21796,7 +21883,7 @@ impl NavicatMain {
                     AppMessageKind::Warning,
                     cx,
                 );
-                return;
+                return Err("http_page_send_failed");
             }
         };
         // 表单文件段按原始字节上传；文本字段和发送串使用同一套变量替换结果。
@@ -21820,7 +21907,7 @@ impl NavicatMain {
                 Ok((bytes, _)) => Some(bytes),
                 Err(message) => {
                     self.show_message(message, AppMessageKind::Error, cx);
-                    return;
+                    return Err("http_page_send_failed");
                 }
             }
         } else {
@@ -21848,7 +21935,7 @@ impl NavicatMain {
                 transport,
                 cx,
             );
-            return;
+            return Ok(());
         }
         let libraries = self.http_script_libraries();
         let script_http = http_script_http_executor(transport.clone());
@@ -21899,6 +21986,7 @@ impl NavicatMain {
                     );
                 }
                 Err(error) => {
+                    this.cancel_ai_http_page_for_tab(tab_id, "http_page_failed");
                     this.show_message(
                         tr("app.http.scripts_error").replace("%{message}", error.message()),
                         AppMessageKind::Error,
@@ -21910,6 +21998,7 @@ impl NavicatMain {
         );
         self.http_send_tasks.insert(tab_id, task);
         cx.notify();
+        Ok(())
     }
 
     /// 预请求脚本执行完毕、真正发请求前：合并脚本变量、Cookie 与全局参数，

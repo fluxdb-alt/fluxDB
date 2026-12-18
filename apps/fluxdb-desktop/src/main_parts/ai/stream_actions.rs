@@ -88,8 +88,9 @@ impl NavicatMain {
             self.ai_chat.new_reply |= !self.ai_chat.follow_reply;
         }
         if terminal {
-            // AI 可能在轮内提交了关系建议：刷新已打开 ER 标签的目录，保证可发现/确认/拒绝。
+            // AI 可能在轮内提交了关系建议或创建 HTTP 请求：刷新对应内存列表。
             self.refresh_open_er_relationships(cx);
+            self.refresh_http_library(cx);
             self.ai_chat.stream.finish();
             // 结束/失败立即冲刷最新尾片，不让 Markdown 节流留下额外的“打字动画”。
             if let Some(chunk) = self.ai_chat.stream.reveal_next()
@@ -132,6 +133,7 @@ impl NavicatMain {
     }
 
     fn ai_chat_finish_stream(&mut self) {
+        self.cancel_ai_http_page_pending("http_page_cancelled");
         self.ai_chat.stream.reset();
         self.ai_chat.running = None;
         self.ai_chat.cancel = None;

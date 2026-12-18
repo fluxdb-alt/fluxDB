@@ -69,6 +69,9 @@ struct AiChatUi {
     table_page_task: Option<Task<()>>,
     /// 正在进行中的 AI 页面查询回桥；用户接管时立即结束等待，避免工具空等到超时。
     table_page_request: Option<std::sync::Arc<fluxdb_app::AiTablePageRequest>>,
+    /// 正在执行中的 AI HTTP 面板动作（请求 + 发起标签），面板结果返回后完成回执。
+    http_page_pending:
+        Option<(std::sync::Arc<fluxdb_app::AiHttpPageRequest>, TabId)>,
     debug_open_pending: bool,
     follow_reply: bool,
     new_reply: bool,
@@ -209,6 +212,7 @@ impl AiChatUi {
             table_page_binding: None,
             table_page_task: None,
             table_page_request: None,
+            http_page_pending: None,
             #[cfg(test)]
             scripted_edit_sql: None,
             #[cfg(test)]

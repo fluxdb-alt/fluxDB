@@ -24,6 +24,7 @@ impl NavicatMain {
         if let Some(request) = self.ai_chat.table_page_request.take() {
             request.complete(Err("page_query_cancelled"));
         }
+        self.cancel_ai_http_page_pending("http_page_cancelled");
         self.ai_chat.table_page_task = None;
         self.ai_chat.table_page_binding = None;
         if self.ai_chat.open

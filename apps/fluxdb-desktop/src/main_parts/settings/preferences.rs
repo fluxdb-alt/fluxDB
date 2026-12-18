@@ -370,9 +370,17 @@ fn settings_default_editor_draft(saved: &Settings) -> Settings {
 
 impl NavicatMain {
     /// 消费 AI 的结构化动作；配置提案仍需确认，SQL 修改走独立的范围校验。
-    fn apply_ai_ui_action(&mut self, action: fluxdb_app::UiAction, cx: &mut Context<NavicatMain>) {
+    fn apply_ai_ui_action(
+        &mut self,
+        action: fluxdb_app::UiAction,
+        window: &mut Window,
+        cx: &mut Context<NavicatMain>,
+    ) {
         match action {
             fluxdb_app::UiAction::TablePage(request) => self.apply_ai_table_page(request, cx),
+            fluxdb_app::UiAction::HttpPage(request) => {
+                self.apply_ai_http_page(request, window, cx);
+            }
             fluxdb_app::UiAction::EditSqlEditor(request) => {
                 self.apply_ai_sql_editor_edit(request, cx);
             }

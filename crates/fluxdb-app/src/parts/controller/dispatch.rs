@@ -2260,6 +2260,8 @@ impl AppController {
             | AppCommand::EnsureMcpControl
             | AppCommand::SaveAiMcpDatasource(_)
             | AppCommand::DeleteAiMcpDatasource { .. }
+            | AppCommand::SaveAiMcpHttpSource(_)
+            | AppCommand::DeleteAiMcpHttpSource { .. }
             | AppCommand::RefreshAiSettings
             | AppCommand::LoadMoreAiSessions
             | AppCommand::RenameAiSession { .. }

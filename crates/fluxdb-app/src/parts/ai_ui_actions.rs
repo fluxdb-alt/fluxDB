@@ -8,6 +8,7 @@ use std::sync::mpsc;
 #[derive(Clone, Debug)]
 pub enum UiAction {
     TablePage(std::sync::Arc<crate::AiTablePageRequest>),
+    HttpPage(std::sync::Arc<crate::AiHttpPageRequest>),
     EditSqlEditor(std::sync::Arc<crate::SqlEditorEditRequest>),
     /// 提交一个待确认的持久化设置变更；用户点击“保存并应用”后才落库。
     ProposeConfig(crate::ConfigProposal),

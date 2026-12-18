@@ -1334,6 +1334,27 @@
       "prefilled": "Filters and sorting are filled in. No data query has run.",
       "queried": "Table query completed. Results and conditions remain in the table page."
     },
+    "http_page": {
+      "risk": "HTTP panel / local UI",
+      "invalid": "The HTTP panel action is invalid. Check the request id, environment, field names, auth kind and value sizes.",
+      "unavailable": "The HTTP panel action is unavailable. The desktop window or saved request is not ready.",
+      "conflict": "The target HTTP tab has unsaved changes. Handle them in the panel first, or ask to overwrite explicitly.",
+      "busy": "Another HTTP panel action is in progress. Wait for it to finish.",
+      "cancelled": "The HTTP panel action was cancelled. No late result will be applied.",
+      "timeout": "Timed out waiting for the HTTP panel. Late results will not be applied.",
+      "failed": "The HTTP panel action failed. Check the panel validation or request error.",
+      "prefilled": "Request fields are filled in the HTTP panel. It has not been sent.",
+      "sent": "Request sent from the HTTP panel. The response remains in the panel.",
+      "sent_error": "Request sent from the HTTP panel, but the HTTP response indicates an error status.",
+      "request_not_found": "The saved HTTP request was not found.",
+      "unsupported_kind": "Only regular HTTP requests are supported in the HTTP panel; WebSocket requests are not.",
+      "invalid_method": "The saved HTTP request has an unsupported method.",
+      "scripts_unsupported": "Requests with pre-request or post-response scripts are not supported by the HTTP panel action.",
+      "file_body_unsupported": "Requests with binary or local file upload bodies are not supported by the HTTP panel action.",
+      "environment_not_found": "The selected environment was not found.",
+      "environment_ambiguous": "Multiple environments have the same name. Use the environment id.",
+      "send_failed": "The request could not be sent from the HTTP panel. Check the panel validation or environment settings."
+    },
     "sql_edit": {
       "local_edit": "Local / undoable",
       "busy": "An AI task or SQL edit is already pending. Finish or cancel it first.",
@@ -1556,7 +1577,8 @@
       "group": {
         "common": "Common",
         "artifact": "Artifacts",
-        "relationship": "Relationships"
+        "relationship": "Relationships",
+        "http": "HTTP"
       },
       "risk": {
         "artifact": "Artifact / local",
@@ -1615,7 +1637,12 @@
         "docs_search": "Search bundled FluxDB product documentation",
         "docs_read": "Read a bounded section of bundled product documentation",
         "plan_update": "Update the public execution plan",
-        "mongo_read_documents": "Read bounded documents from the authorized MongoDB collection page snapshot without re-querying the database"
+        "mongo_read_documents": "Read bounded documents from the authorized MongoDB collection page snapshot without re-querying the database",
+        "http_search_requests": "Search saved HTTP requests visible to the current scope (metadata only)",
+        "http_describe_request": "Describe a saved HTTP request without exposing credentials",
+        "http_send_request": "Send a saved HTTP request; non-read methods are write-risk",
+        "http_create_request": "Create a saved HTTP request; auto-creates folders and stores credentials encrypted",
+        "http_page_request": "Operate the desktop HTTP panel: open a saved request, switch environment, fill fields and optionally send"
       }
     },
     "jev": {
@@ -1720,7 +1747,14 @@
       "client_uninstalled": "Uninstalled from the client",
       "policy_updated": "Datasource policy updated",
       "datasource_removed": "Datasource removed",
-      "global_policy_saved": "Global default policy saved"
+      "global_policy_saved": "Global default policy saved",
+      "http_sources": "HTTP Request Access",
+      "http_source_help": "Grant saved requests by folder; a grant covers the folder and its subfolders, and the collection root covers all requests. Scripts, WebSockets and file uploads are never sent through tools.",
+      "no_http_source": "No HTTP folders are authorized yet; external clients cannot access saved requests.",
+      "add_http_source": "Add folder",
+      "no_http_candidate": "No folders available to authorize",
+      "http_root": "Collection root (all requests)",
+      "http_source_removed": "HTTP source removed"
     },
     "policy": {
       "title": "Safety policy",
