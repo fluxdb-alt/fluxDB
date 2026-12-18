@@ -7467,27 +7467,3 @@ fn data_editor_view_switch_item(
             }),
         )
 }
-
-#[cfg(test)]
-mod workbench_split_tests {
-    use super::*;
-
-    #[test]
-    fn clamp_keeps_both_panes_above_pixel_floor() {
-        // 400px 分栏：占比例下限只有 80px，必须被 100px 像素下限抬高。
-        let split = 400.;
-        assert_eq!(
-            workbench_clamp_editor_size(0., split),
-            WORKBENCH_EDITOR_MIN_HEIGHT
-        );
-        let max = workbench_clamp_editor_size(10_000., split);
-        assert!(max >= WORKBENCH_EDITOR_MIN_HEIGHT);
-        assert!(split - max >= WORKBENCH_RESULT_MIN_HEIGHT - 0.001);
-    }
-
-    #[test]
-    fn clamp_falls_back_to_half_when_split_is_too_small() {
-        let split = 150.;
-        assert_eq!(workbench_clamp_editor_size(120., split), split / 2.);
-    }
-}

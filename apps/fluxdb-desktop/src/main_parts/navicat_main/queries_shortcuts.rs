@@ -165,10 +165,6 @@ impl NavicatMain {
         self.query_execution_sources.remove(&key);
         self._query_editor_subscriptions.remove(&key);
         self._query_execute_tasks.remove(&key);
-        self.query_find_inputs.remove(&key);
-        self.query_replace_inputs.remove(&key);
-        self._query_find_input_subscriptions.remove(&key);
-        self._query_replace_input_subscriptions.remove(&key);
         self.query_output_tabs.remove(&key);
         self.query_plan_selected_nodes.remove(&key);
         self.query_plan_view_modes.remove(&key);

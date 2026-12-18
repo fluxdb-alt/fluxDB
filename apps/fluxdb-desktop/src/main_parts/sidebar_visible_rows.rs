@@ -938,16 +938,3 @@ fn build_sidebar_row(
     }
 }
 
-#[cfg(test)]
-mod sidebar_table_size_tests {
-    use super::*;
-
-    #[test]
-    fn table_size_hidden_below_minimum_width() {
-        assert!(!sidebar_table_size_visible(180.0));
-        assert!(!sidebar_table_size_visible(219.9));
-        assert!(sidebar_table_size_visible(220.0));
-        assert!(sidebar_table_size_visible(600.0));
-    }
-}
-

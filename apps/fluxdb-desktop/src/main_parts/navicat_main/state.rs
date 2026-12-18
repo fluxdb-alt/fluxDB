@@ -1177,14 +1177,6 @@ struct NavicatMain {
     /// 启动后是否已完成持久化历史/保存查询的一次性异步恢复（防重复触发）。
     persisted_history_loaded: bool,
     _query_editor_subscriptions: BTreeMap<QueryPaneKey, Subscription>,
-    /// 查询页查找/替换输入框（按 tab 缓存；宿主渲染 find 面板用）。
-    #[allow(dead_code)]
-    // 查找面板（table_state::query_find_state 等）尚未接入宿主渲染，保留字段。
-    query_find_inputs: BTreeMap<QueryPaneKey, Entity<InputState>>,
-    #[allow(dead_code)] // 同上，替换输入框随查找面板一并预留。
-    query_replace_inputs: BTreeMap<QueryPaneKey, Entity<InputState>>,
-    _query_find_input_subscriptions: BTreeMap<QueryPaneKey, Subscription>,
-    _query_replace_input_subscriptions: BTreeMap<QueryPaneKey, Subscription>,
     /// workbench 命令编辑器（按 tab 缓存）。
     /// 迁移到通用 `editor_component::Editor` 后，命令输入、补全、执行全部经本实体。
     /// `pub(crate)`：供 crate 根作用域读取，用于事件订阅与生命周期管理。

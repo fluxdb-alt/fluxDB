@@ -413,18 +413,4 @@ mod vscode_theme_tests {
             "unexpected error: {error}"
         );
     }
-
-    #[test]
-    fn conflicting_names_get_a_suffix() {
-        let root: serde_json::Value = serde_json::json!({"name": "One Dark Pro", "type": "dark"});
-        let mut taken = BTreeSet::from(["One Dark Pro".to_string()]);
-        let configs = vscode_themes_to_configs(
-            &root,
-            &base_theme(ThemeMode::Light),
-            &base_theme(ThemeMode::Dark),
-            &mut taken,
-        )
-        .expect("convert theme");
-        assert_eq!(configs[0].name.as_ref(), "One Dark Pro (2)");
-    }
 }

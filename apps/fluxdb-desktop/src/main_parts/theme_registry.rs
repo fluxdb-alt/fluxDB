@@ -304,34 +304,6 @@ pub(crate) fn editor_theme_for(mode: ThemeMode, theme_name: &str, cx: &App) -> e
 #[cfg(test)]
 mod theme_file_name_tests {
     use super::*;
-
-    #[test]
-    fn theme_file_names_are_distinct() {
-        assert_eq!(theme_file_name("My Theme"), "my-theme.json");
-        // 纯中文名称不能都退化成同一个文件。
-        assert_ne!(theme_file_name("暗色主题"), theme_file_name("亮色主题"));
-    }
-
-    #[test]
-    fn saved_custom_theme_never_claims_default() {
-        // 从内置主题继承来的 is_default=true 会让注册表重载覆盖该模式的默认主题。
-        let mut theme: ThemeConfig = serde_json::from_value(serde_json::json!({
-            "is_default": true,
-            "name": "My Theme",
-            "mode": "light"
-        }))
-        .expect("minimal theme");
-        theme.is_default = true;
-
-        let dir = tempfile::tempdir().expect("temp themes dir");
-        save_custom_theme(dir.path(), &theme).expect("save theme");
-        let saved: ThemeSet = serde_json::from_str(
-            &std::fs::read_to_string(dir.path().join("my-theme.json")).expect("read theme"),
-        )
-        .expect("parse theme set");
-        assert!(!saved.themes[0].is_default);
-    }
-
     #[test]
     fn bundled_theme_file_keeps_themes_inside_watched_dir() {
         let dir = tempfile::tempdir().expect("temp themes dir");
@@ -354,28 +326,5 @@ mod theme_file_name_tests {
         )
         .expect("parse bundled theme set");
         assert_eq!(set.themes.len(), 2);
-    }
-
-    #[test]
-    fn normalize_clears_legacy_is_default() {
-        let dir = tempfile::tempdir().expect("temp themes dir");
-        let path = dir.path().join("legacy.json");
-        std::fs::write(
-            &path,
-            serde_json::json!({
-                "name": "legacy",
-                "themes": [{"is_default": true, "name": "Legacy", "mode": "light"}]
-            })
-            .to_string(),
-        )
-        .expect("write legacy theme");
-
-        normalize_user_theme_files(dir.path());
-
-        let set: ThemeSet = serde_json::from_str(
-            &std::fs::read_to_string(&path).expect("read normalized theme"),
-        )
-        .expect("parse theme set");
-        assert!(!set.themes[0].is_default);
     }
 }

@@ -191,40 +191,6 @@ fn mysql_completion_connection() -> (fluxdb_core::ConnectionConfig, fluxdb_core:
     )
 }
 
-/// 诊断用：绕过编辑器/浮层，直接看 app 补全引擎对同一批输入的候选。
-/// 用于区分「补全引擎没结果」与「编辑器/浮层没显示」。
-#[test]
-fn mysql_sql_completion_engine_diagnostic() {
-    use fluxdb_app::{AppCommand, AppController};
-
-    let (config, connection_id) = mysql_completion_connection();
-    let mut controller = AppController::new();
-    controller.dispatch(AppCommand::ReplaceConnections(vec![config]));
-    for case in MYSQL_COMPLETION_CASES {
-        let (text, cursor) = mysql_case_text_and_cursor(case);
-        let result = controller.query_completions_for_text(
-            connection_id,
-            Some("completion_lab".into()),
-            None,
-            text,
-            cursor,
-            true,
-        );
-        match result {
-            Ok(result) => eprintln!(
-                "case {} labels={:?}",
-                case.id,
-                result
-                    .items
-                    .iter()
-                    .map(|item| item.label.as_str())
-                    .collect::<Vec<_>>()
-            ),
-            Err(error) => eprintln!("case {} error={error}", case.id),
-        }
-    }
-}
-
 #[gpui::test]
 fn mysql_sql_completion_candidates_appear(cx: &mut TestAppContext) {
     use fluxdb_app::{AppCommand, AppEvent};

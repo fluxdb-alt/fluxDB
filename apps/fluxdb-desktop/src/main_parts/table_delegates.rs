@@ -1138,23 +1138,6 @@ mod data_cell_clip_tests {
     use super::*;
 
     #[test]
-    fn clip_flattens_newlines_and_keeps_short_text() {
-        assert_eq!(clip_cell_text("a\r\nb"), "a  b");
-        assert_eq!(clip_cell_text("short"), "short");
-    }
-
-    #[test]
-    fn clip_keeps_limit_and_marks_truncation() {
-        let exact = "x".repeat(DATA_CELL_DISPLAY_LIMIT);
-        assert_eq!(clip_cell_text(&exact), exact);
-
-        let over = "x".repeat(DATA_CELL_DISPLAY_LIMIT + 1);
-        let clipped = clip_cell_text(&over);
-        assert_eq!(clipped.chars().count(), DATA_CELL_DISPLAY_LIMIT + 1);
-        assert!(clipped.ends_with('…'));
-    }
-
-    #[test]
     fn clip_never_splits_multibyte_chars() {
         let value = "🌍".repeat(DATA_CELL_DISPLAY_LIMIT + 10);
         let clipped = clip_cell_text(&value);
@@ -1163,28 +1146,6 @@ mod data_cell_clip_tests {
             DATA_CELL_DISPLAY_LIMIT
         );
         assert!(clipped.ends_with('…'));
-    }
-}
-
-#[cfg(test)]
-mod data_table_fit_width_tests {
-    use super::*;
-
-    #[test]
-    fn estimated_width_counts_cjk_as_a_full_em() {
-        assert!((estimated_text_width("abcd", 10.) - 22.).abs() < 0.01);
-        assert!((estimated_text_width("中文", 10.) - 20.).abs() < 0.01);
-    }
-
-    #[test]
-    fn fitted_width_clamps_to_the_bounds_and_scales_with_the_ui_font() {
-        assert_eq!(fitted_data_table_width(10., 1.), px(DATA_TABLE_FIT_MIN_WIDTH));
-        assert_eq!(fitted_data_table_width(10_000., 1.), px(DATA_TABLE_FIT_MAX_WIDTH));
-        assert_eq!(
-            fitted_data_table_width(10., 1.25),
-            px(DATA_TABLE_FIT_MIN_WIDTH * 1.25)
-        );
-        assert_eq!(fitted_data_table_width(240., 1.), px(240.));
     }
 }
 

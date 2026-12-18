@@ -156,16 +156,6 @@ impl MongoQueryBuilder {
         Some(group)
     }
 
-    /// 只给单测用：按路径取条件，避免测试自己再走一遍树。
-    #[cfg(test)]
-    fn condition(&self, path: &[usize]) -> Option<&MongoBuilderCondition> {
-        let (index, parent) = path.split_last()?;
-        match self.group(parent)?.children.get(*index)? {
-            MongoBuilderNode::Condition(condition) => Some(condition),
-            MongoBuilderNode::Group(_) => None,
-        }
-    }
-
     fn condition_mut(&mut self, path: &[usize]) -> Option<&mut MongoBuilderCondition> {
         let (index, parent) = path.split_last()?;
         match self.group_mut(parent)?.children.get_mut(*index)? {

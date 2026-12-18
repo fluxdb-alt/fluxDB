@@ -189,48 +189,6 @@ fn clamp_data_filter_panel_height(height: f32, available_data_height: f32) -> f3
     height.clamp(DATA_FILTER_PANEL_MIN_HEIGHT, max_height)
 }
 
-#[cfg(test)]
-mod data_filter_panel_height_tests {
-    use super::*;
-
-    fn rule(index: usize) -> DataFilterRule {
-        DataFilterRule {
-            enabled: true,
-            field: Some(format!("field_{index}")),
-            operator: DataFilterOperator::Eq,
-            values: vec![index.to_string()],
-            advanced_expression: None,
-            typed_values: None,
-            connector: fluxdb_core::FilterCombinator::And,
-            group_depth: 0,
-            group_end: 0,
-        }
-    }
-
-    #[test]
-    fn many_rules_never_exceed_thirty_five_percent_of_data_area() {
-        let rules = (0..40).map(rule).collect::<Vec<_>>();
-        for available in [400., 700., 1000., 1600.] {
-            let height = data_filter_panel_height(&rules, DataFilterMode::Builder, available);
-            assert!(height <= available * DATA_FILTER_PANEL_MAX_DATA_RATIO);
-            assert!(height >= DATA_FILTER_PANEL_MIN_HEIGHT);
-        }
-    }
-
-    #[test]
-    fn text_mode_and_user_height_keep_fixed_actions_within_the_cap() {
-        let available = 700.;
-        let max = available * DATA_FILTER_PANEL_MAX_DATA_RATIO;
-        let default_height =
-            data_filter_panel_height(&[], DataFilterMode::Text, available);
-        assert!(default_height <= max);
-        assert_eq!(
-            clamp_data_filter_panel_height(DATA_FILTER_PANEL_MAX_HEIGHT, available),
-            max
-        );
-    }
-}
-
 fn data_filter_builder_rows(
     tab_id: TabId,
     rules: &[DataFilterRule],

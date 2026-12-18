@@ -95,9 +95,6 @@ struct ContentWidthCache {
 struct FindMatchesCache {
     version: u64,
     query: String,
-    match_case: bool,
-    whole_word: bool,
-    regex: bool,
     matches: Arc<Vec<CoreRange>>,
 }
 
@@ -277,7 +274,6 @@ pub(crate) fn register_editor_shortcuts(cx: &mut App) {
 /// （纯编辑），由接入层（SQL 适配器）注入具体实现。
 // `syntax` / `hover` / `signature` / `inline_hint` / `execution` 为接入层插槽；
 // CodeLens 与 decorations 由布局/渲染阶段消费。
-#[allow(dead_code)]
 pub(crate) struct Providers {
     /// 按 `EditorProfile::language_id` 解析 language/syntax；显式 provider 优先。
     pub language_registry: Option<Arc<LanguageRegistry>>,
@@ -361,43 +357,11 @@ pub(crate) struct FindState {
     /// 当前查找词。
     pub query: String,
     /// 替换词。
-    #[allow(dead_code)] // 查找替换面板尚未接入宿主渲染，字段保留以待接线。
     pub replace_text: String,
-    /// 是否区分大小写。
-    pub match_case: bool,
-    /// 是否整词匹配。
-    pub whole_word: bool,
-    /// 是否正则匹配。
-    pub regex: bool,
     /// 光标所在是否命中查找词（供面板高亮）。
     pub found: bool,
-    /// 从当前光标向后/向前查找时使用的“已消费”标记，避免在同一位置无限循环。
-    #[allow(dead_code)] // 同上，查找替换流程暂未接入宿主。
-    search_start: usize,
     /// 最近一次命中区间（字节），供替换使用。
     pub current_match: Option<CoreRange>,
-}
-
-/// 查找选项种类。
-#[allow(dead_code)] // 查找选项面板暂未接入，保留枚举与查找面板能力。
-pub(crate) enum FindOption {
-    MatchCase,
-    WholeWord,
-    Regex,
-}
-
-/// 判断 [start, end) 区间两侧是否都是词边界（用于整词匹配）。
-fn is_word_boundary(text: &str, start: usize, end: usize) -> bool {
-    let bytes = text.as_bytes();
-    let is_word = |i: usize| -> bool {
-        bytes
-            .get(i)
-            .map(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            .unwrap_or(false)
-    };
-    let left_ok = start == 0 || !is_word(start - 1);
-    let right_ok = end >= bytes.len() || !is_word(end);
-    left_ok && right_ok
 }
 
 impl Default for FindState {
@@ -406,11 +370,7 @@ impl Default for FindState {
             open: false,
             query: String::new(),
             replace_text: String::new(),
-            match_case: false,
-            whole_word: false,
-            regex: false,
             found: false,
-            search_start: 0,
             current_match: None,
         }
     }
@@ -581,7 +541,6 @@ pub(crate) struct Editor {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) scroll_handle: ScrollHandle,
     pub(crate) cursor_visible: bool,
-    #[allow(dead_code)] // 鼠标框选交互在 input.rs 实现，尚未接入宿主渲染。
     pub(crate) selecting_with_mouse: bool,
     /// 鼠标按下的框选单元（双击=词、三击=行、单击=字符）。
     pub(crate) mouse_select_mode: MouseSelectMode,
@@ -598,7 +557,6 @@ pub(crate) struct Editor {
     pub(crate) wrap_width_utf16: usize,
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
-    #[allow(dead_code)] // 制表符宽度用于软换行列宽计算，当前固定按 4 列处理。
     pub(crate) tab_width: usize,
     /// 用户折叠的稳定状态（DM-106）：绑定到内容区间（AnchorRange）而非行号，
     /// 编辑后经 `relocate` 重定位；不再依赖行号集合猜测。
@@ -995,7 +953,6 @@ impl Editor {
             |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.find_state.query = input.read(cx).value().to_string();
-                    this.find_state.search_start = 0;
                     this.find_state.current_match = None;
                     this.find_state.found = false;
                     cx.notify();
@@ -1066,13 +1023,11 @@ impl Editor {
     }
 
     /// 是否聚焦。
-    #[allow(dead_code)] // 接入层公开 API，宿主暂未调用，保留供聚焦态判断使用。
     pub(crate) fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }
 
     /// 聚焦编辑器。
-    #[allow(dead_code)] // 接入层公开 API，宿主暂用 focus_handle 直连，保留备用。
     pub(crate) fn focus(&mut self, _window: &mut Window) {
         self.cursor_visible = true;
     }
@@ -2886,36 +2841,6 @@ impl Editor {
         cx.notify();
     }
 
-    /// 设置查找词，并复位上一次命中的位置。
-    pub(crate) fn set_find_query(&mut self, query: &str, cx: &mut Context<Self>) {
-        self.find_state.query = query.to_string();
-        self.find_state.search_start = 0;
-        self.find_state.current_match = None;
-        cx.notify();
-    }
-
-    /// 设置替换词。
-    pub(crate) fn set_find_replace_text(&mut self, replace: &str, cx: &mut Context<Self>) {
-        self.find_state.replace_text = replace.to_string();
-        cx.notify();
-    }
-
-    /// 设置查找选项（match_case / whole_word / regex）。
-    #[allow(dead_code)] // 查找选项面板未接入，随 FindOption 一并预留。
-    pub(crate) fn set_find_option(
-        &mut self,
-        option: FindOption,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
-        match option {
-            FindOption::MatchCase => self.find_state.match_case = enabled,
-            FindOption::WholeWord => self.find_state.whole_word = enabled,
-            FindOption::Regex => self.find_state.regex = enabled,
-        }
-        cx.notify();
-    }
-
     /// 查找下一个匹配：从当前光标位置向后搜索。
     pub(crate) fn find_next(&mut self, cx: &mut Context<Self>) {
         if self.find_state.query.is_empty() {
@@ -2978,7 +2903,6 @@ impl Editor {
     }
 
     /// 替换当前命中（如果存在）并继续查找下一个。
-    #[allow(dead_code)] // 查找替换流程未接入宿主，保留该编辑能力。
     pub(crate) fn find_replace_current(&mut self, cx: &mut Context<Self>) {
         if let Some(m) = self.find_state.current_match {
             if m.start <= self.buffer.len() && m.end <= self.buffer.len() {
@@ -2988,11 +2912,10 @@ impl Editor {
                 self.apply_edit(&replace, new_cursor, new_cursor, true, cx);
             }
         }
-        self.new_find_next_after_edit(cx);
+        self.find_next(cx);
     }
 
     /// 替换全部匹配。
-    #[allow(dead_code)] // 查找替换流程未接入宿主，保留该编辑能力。
     pub(crate) fn find_replace_all(&mut self, cx: &mut Context<Self>) {
         let text = self.buffer.to_string();
         let query = self.find_state.query.clone();
@@ -3029,22 +2952,11 @@ impl Editor {
         cx.notify();
     }
 
-    /// 编辑后把查找起点复位，使下一次“查找下一个”从当前光标处开始。
-    #[allow(dead_code)] // 随查找替换流程一并预留。
-    fn new_find_next_after_edit(&mut self, cx: &mut Context<Self>) {
-        self.find_state.search_start = self.cursor_offset();
-        self.find_next(cx);
-    }
-
-    /// 查找所有匹配区间（字节）。正则/整词/大小写由 find_state 控制。
+    /// 查找所有匹配区间（字节）。
     fn find_matches_cached(&self, text: &str, query: &str) -> Vec<CoreRange> {
         let key_matches = self.find_matches_cache.borrow();
         if let Some(cache) = key_matches.as_ref().filter(|cache| {
-            cache.version == self.buffer.version()
-                && cache.query == query
-                && cache.match_case == self.find_state.match_case
-                && cache.whole_word == self.find_state.whole_word
-                && cache.regex == self.find_state.regex
+            cache.version == self.buffer.version() && cache.query == query
         }) {
             return (*cache.matches).clone();
         }
@@ -3053,9 +2965,6 @@ impl Editor {
         *self.find_matches_cache.borrow_mut() = Some(FindMatchesCache {
             version: self.buffer.version(),
             query: query.to_string(),
-            match_case: self.find_state.match_case,
-            whole_word: self.find_state.whole_word,
-            regex: self.find_state.regex,
             matches: Arc::new(matches.clone()),
         });
         matches
@@ -3066,54 +2975,20 @@ impl Editor {
         if query.is_empty() {
             return matches;
         }
-        // 正则模式：以邮箱字面量转义失败时不崩溃，简单实现仅支持普通文本。
-        if self.find_state.regex {
-            return self.find_matches_regex(text, query);
-        }
-        let needle = if self.find_state.match_case {
-            query.to_string()
-        } else {
-            query.to_lowercase()
-        };
-        let hay = if self.find_state.match_case {
-            text.to_string()
-        } else {
-            text.to_lowercase()
-        };
+        let needle = query.to_lowercase();
+        let hay = text.to_lowercase();
         let needle_bytes = needle.as_bytes();
         let hay_bytes = hay.as_bytes();
         let mut start = 0usize;
         while start + needle_bytes.len() <= hay_bytes.len() {
             if &hay_bytes[start..start + needle_bytes.len()] == needle_bytes {
-                let word_ok = !self.find_state.whole_word
-                    || is_word_boundary(text, start, start + needle_bytes.len());
-                if word_ok {
-                    matches.push(CoreRange::new(start, start + needle_bytes.len()));
-                }
+                matches.push(CoreRange::new(start, start + needle_bytes.len()));
                 start += needle_bytes.len();
             } else {
                 start += 1;
             }
         }
         matches
-    }
-
-    /// 正则查找；匹配结果直接使用 regex crate 的 UTF-8 byte offsets。
-    fn find_matches_regex(&self, text: &str, _query: &str) -> Vec<CoreRange> {
-        let Ok(regex) = regex::RegexBuilder::new(self.find_state.query.as_str())
-            .case_insensitive(!self.find_state.match_case)
-            .build()
-        else {
-            return Vec::new();
-        };
-        regex
-            .find_iter(text)
-            .filter_map(|m| {
-                (!self.find_state.whole_word
-                    || is_word_boundary(text, m.start(), m.end()))
-                    .then_some(CoreRange::new(m.start(), m.end()))
-            })
-            .collect()
     }
 
     /// 查找面板是否打开。

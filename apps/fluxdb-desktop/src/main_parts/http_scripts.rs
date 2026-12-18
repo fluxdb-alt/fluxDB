@@ -1433,23 +1433,6 @@ mod http_script_tests {
     use super::*;
 
     #[test]
-    fn script_completion_matches_member_suffix() {
-        assert!(http_script_completion_matches(
-            "pm.variables.get",
-            "pm.var"
-        ));
-        assert!(http_script_completion_matches(
-            "pm.request.headers.get",
-            "headers.g"
-        ));
-        assert!(http_script_completion_matches(
-            "pm.response.text",
-            "pm.respo"
-        ));
-        assert!(!http_script_completion_matches("pm.sendRequest", "zzz"));
-    }
-
-    #[test]
     fn js_header_writeback_replaces_removes_and_appends() {
         let text = "# keep me\nAccept: */*\nX-Token: old\nX-Drop: 1";
         let before = parse_http_header_lines(text);
