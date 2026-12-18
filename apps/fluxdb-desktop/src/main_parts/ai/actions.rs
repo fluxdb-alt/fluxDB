@@ -1,5 +1,13 @@
 impl NavicatMain {
     fn open_ai_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.ai_unsupported").as_ref(),
+                AppMessageKind::Info,
+                cx,
+            );
+            return;
+        }
         self.ai_chat.open = true;
         self.ai_chat.history = false;
         self.ai_chat.follow_reply = true;

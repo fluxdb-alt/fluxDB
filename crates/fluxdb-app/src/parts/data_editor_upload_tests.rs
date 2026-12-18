@@ -65,6 +65,8 @@ fn editor(type_name: &str) -> DataEditorState {
             name: "blobs".into(),
             kind: fluxdb_core::ObjectKind::Table,
         },
+        local_file: None,
+        local_file_stamp: None,
         page: Some(page.clone()),
         original_page: Some(page),
         pagination: Pagination {

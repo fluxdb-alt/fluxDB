@@ -13,6 +13,14 @@ enum SqlFileOpenSource {
 impl NavicatMain {
     /// 工具栏「打开本地 SQL 文件」：沿用当前查询页签的连接/库/schema。
     fn choose_local_sql_file(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         if self.query_files.loading {
             return;
         }
@@ -40,23 +48,40 @@ impl NavicatMain {
         );
     }
 
-    /// 系统入口（拖拽 / 文件关联 / 第二实例转发）：连接优先。
-    ///
-    /// 当前页签有工作区作用域时沿用；否则用首个连接及默认库；
-    /// 没有任何连接时明确提示，不静默丢弃。
+    /// 系统入口（拖拽 / 文件关联 / 第二实例转发）：`.sql` 走当前连接，本地数据文件走 DuckDB。
     fn open_sql_file_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let mut seen = BTreeSet::new();
-        let paths: Vec<PathBuf> = paths
-            .into_iter()
-            .filter(|path| fluxdb_app::is_sql_file_path(path))
-            .filter(|path| seen.insert(path.clone()))
-            .collect();
-        if paths.is_empty() {
+        if self.popout_window {
             self.show_message(
-                tr("app.query.error.only_sql_files").as_ref(),
+                tr("app.popout.single_tab_only").as_ref(),
                 AppMessageKind::Warning,
                 cx,
             );
+            return;
+        }
+        let mut seen = BTreeSet::new();
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| seen.insert(path.clone()))
+            .collect();
+        let (data_paths, sql_paths): (Vec<_>, Vec<_>) = paths
+            .into_iter()
+            .partition(|path| fluxdb_app::is_data_file_path(path));
+        let sql_paths = sql_paths
+            .into_iter()
+            .filter(|path| fluxdb_app::is_sql_file_path(path))
+            .collect::<Vec<_>>();
+        if sql_paths.is_empty() && data_paths.is_empty() {
+            self.show_message(
+                tr("app.query.error.only_supported_files").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
+        if !data_paths.is_empty() {
+            self.open_data_file_paths(data_paths, cx);
+        }
+        if sql_paths.is_empty() {
             return;
         }
         let Some(scope) = self.sql_file_open_scope() else {
@@ -70,7 +95,96 @@ impl NavicatMain {
         };
         // 双击/转发过来时主窗口可能被其他应用遮住，先激活再打开页签。
         activate_main_window(cx);
-        self.start_sql_file_open(SqlFileOpenSource::Paths(paths), scope, false, cx);
+        self.start_sql_file_open(SqlFileOpenSource::Paths(sql_paths), scope, false, cx);
+    }
+
+    /// 本地 CSV/Parquet/JSON/Excel 用 DuckDB 只读函数打开为数据表页；复用同一内存连接。
+    fn open_data_file_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut valid_paths = Vec::with_capacity(paths.len());
+        for path in paths {
+            match fluxdb_app::data_file_query(&path) {
+                Ok(_) => valid_paths.push(path),
+                Err(error) => self.show_message(error.message, AppMessageKind::Error, cx),
+            }
+        }
+        if valid_paths.is_empty() {
+            return;
+        }
+        activate_main_window(cx);
+        let connection_id = match self
+            .controller
+            .state()
+            .connections
+            .iter()
+            .find(|connection| {
+                connection.config.kind == DatabaseKind::DuckDb
+                    && matches!(
+                        &connection.config.endpoint,
+                        Endpoint::DuckDbFile { path } if path == Path::new(":memory:")
+                    )
+            })
+            .map(|connection| connection.config.id)
+        {
+            Some(id) => id,
+            None => {
+                let draft = ConnectionDraft {
+                    name: tr("app.connection.local_files_name").to_string(),
+                    kind: DatabaseKind::DuckDb,
+                    endpoint: Endpoint::DuckDbFile {
+                        path: PathBuf::from(":memory:"),
+                    },
+                    options: std::collections::BTreeMap::new(),
+                    redis_profile: None,
+                    mysql_profile: None,
+                    postgres_profile: None,
+                    dameng_profile: None,
+                    mongo_profile: None,
+                    sqlserver_profile: None,
+                    oracle_profile: None,
+                };
+                let previous = self.controller.clone();
+                let event = self
+                    .controller
+                    .dispatch(AppCommand::CreateConnection(draft));
+                if let Err(error) = self
+                    .storage
+                    .save_connections(&self.controller.connection_configs())
+                {
+                    self.controller = previous;
+                    self.show_message(
+                        tr("app.connection.error.save_failed")
+                            .replace("%{error}", &error.to_string()),
+                        AppMessageKind::Error,
+                        cx,
+                    );
+                    cx.notify();
+                    return;
+                }
+                self.persist_sidebar_layout();
+                match event {
+                    AppEvent::ConnectionCreated(config) => config.id,
+                    _ => return,
+                }
+            }
+        };
+        let mut opened_any = false;
+        for path in valid_paths {
+            opened_any = true;
+            self.dispatch(
+                AppCommand::OpenLocalDataFile {
+                    connection_id,
+                    path,
+                },
+                cx,
+            );
+        }
+        if opened_any {
+            self.show_message(
+                tr("app.query.toast.data_file_opened").as_ref(),
+                AppMessageKind::Success,
+                cx,
+            );
+        }
     }
 
     fn sql_file_open_scope(&self) -> Option<(ConnectionId, Option<String>, Option<String>)> {

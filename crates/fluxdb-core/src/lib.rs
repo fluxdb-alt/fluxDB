@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 include!("parts/error.rs");
 include!("parts/secrets.rs");
 include!("parts/ssh_profile.rs");
+include!("parts/access_level.rs");
 include!("parts/connection.rs");
 include!("parts/server_activity.rs");
 include!("parts/redis_server.rs");

@@ -125,7 +125,6 @@ mod query_execution_stack_tests {
                 kind: DatabaseKind::Sqlite,
                 endpoint: fluxdb_core::Endpoint::SqliteFile {
                     path: ":memory:".into(),
-                    read_only: false,
                 },
                 options: BTreeMap::new(),
                 mysql_profile: None,

@@ -129,7 +129,8 @@
     "undo": "Undo",
     "confirm": "Confirm",
     "create": "Create",
-    "message_separator": ": "
+    "message_separator": ": ",
+    "edit": "Edit"
   },
   "placeholder": {
     "auto_generate": "Leave empty to generate automatically",
@@ -190,7 +191,9 @@
     "choice_value": "Value",
     "sort_fields": "<Field> ASC, <Field> DESC",
     "line_height_example": "14",
-    "maxlen": "MAXLEN"
+    "maxlen": "MAXLEN",
+    "access_level_name": "Level name",
+    "access_level_color": "#RRGGBB"
   },
   "context": {
     "backup": "Backup",
@@ -201,6 +204,7 @@
     "close_all_tabs": "Close all tabs",
     "close_other_tabs": "Close other tabs",
     "close_tab": "Close tab",
+    "open_in_new_window": "Open in new window",
     "copied_cell": "Cell copied",
     "copied_field_name": "Field name copied",
     "copy": "Copy",
@@ -289,6 +293,7 @@
     "sync_run_log": "Data sync run log"
   },
   "confirm": {
+    "apply_local_file_changes_summary": "About to save %{changes} changes back to the local file.",
     "apply_changes_summary": "About to submit %{changes} changes and run %{statements} SQL statements.",
     "apply_changes_title": "Commit changes",
     "close_connection_title": "Disconnect",
@@ -645,7 +650,6 @@
     "title": "Row %{row} details"
   },
   "er": {
-    "add_selected_to_group": "Add selected tables to group",
     "all_groups": "All (%{count})",
     "apply_matched_layout": "Apply matched table layout (does not modify the database)",
     "arrange_by_relations": "Arrange by relationships (keep manual positions)",
@@ -655,7 +659,6 @@
     "clipboard_empty": "Clipboard has no ER JSON to import",
     "connection": "Connection",
     "connection_mismatch_preview_only": "Connection mismatch: preview only",
-    "delete_empty_group": "Delete empty group",
     "depth_label": "Expand depth",
     "empty_database": "This database has no tables",
     "export_dbml_desc": "Table + Ref (interchange format)",
@@ -672,7 +675,26 @@
     "fit_scope": "Fit current scope",
     "group_chip": "%{name} (%{count})",
     "group_label": "Group",
-    "group_placeholder": "Business group name",
+    "group_active": "Active",
+    "group_add_table": "Add",
+    "group_create": "Create",
+    "group_create_hint_empty": "After creating, add tables on the right",
+    "group_create_hint_selected": "Also adds the selected table: %{table}",
+    "group_custom_section": "Custom groups",
+    "group_delete_tooltip": "Delete group",
+    "group_deleted": "Deleted group \"%{name}\"",
+    "group_dialog_desc": "Group tables you view together; only changes what this ER view shows",
+    "group_dialog_title": "Manage groups",
+    "group_empty": "No custom groups yet",
+    "group_manage": "Manage groups",
+    "group_new_section": "New group",
+    "group_pick_target": "Select or create a group on the left, then manage its tables",
+    "group_placeholder": "New group name",
+    "group_remove_table": "Remove",
+    "group_search_hint": "Search by table name to add it to the group",
+    "group_selected_badge": "Selected on canvas",
+    "group_table_search_placeholder": "Search table name or schema to add or remove...",
+    "group_tables_no_match": "No matching tables",
     "hops": "%{count} hops",
     "import_added_tables": "%{count} tables added",
     "import_database_mismatch": "Imported database \"%{imported}\" does not match current database \"%{current}\"; nothing was imported",
@@ -695,7 +717,6 @@
     "relations_loading": "Loading relationships...",
     "relations_ready": "Relationships are ready; arrange by relationships",
     "relationships_tooltip": "Local logical relationships",
-    "remove_selected": "Remove selected",
     "reset_pins": "Reset manual positions and arrange",
     "retry_relations": "Retry relationships",
     "search_matches": "%{count} matches",
@@ -706,7 +727,11 @@
     "undo_layout": "Restore layout before the last arrangement",
     "updated_at": "Updated %{time}",
     "zoom_in": "Zoom in (+)",
-    "zoom_out": "Zoom out (-)"
+    "zoom_out": "Zoom out (-)",
+    "group_tables_count": "%{count} tables",
+    "group_tab_all": "All tables (%{count})",
+    "group_tab_members": "In group (%{count})",
+    "group_members_empty": "No tables in this group yet — add from All tables"
   },
   "er_export": {
     "coordinate_out_of_range": "Table %{name} coordinates are out of range",
@@ -750,15 +775,13 @@
   },
   "er_view": {
     "group_name_invalid": "Enter a business group name of 1-64 characters",
+    "group_exists": "Group \"%{name}\" already exists",
     "import_applied": "Applied layout for %{count} same-name tables; database structure and relationships were not modified",
     "import_no_matching_tables": "The imported file has no same-name table layout to apply",
     "import_save_failed": "Failed to save the imported layout; the canvas has been restored",
-    "import_scope_mismatch": "Imported file connection or database does not match (legacy files without connection identity are preview-only)",
-    "select_group_table_first": "Select a table in the group first",
-    "select_table_first": "Select a table on the canvas first"
+    "import_scope_mismatch": "Imported file connection or database does not match (legacy files without connection identity are preview-only)"
   },
   "er_relationship": {
-    "close_new": "Close new relationship",
     "close_panel": "Close relationship panel",
     "confirm": "Confirm",
     "confirm_delete": "Confirm delete",
@@ -786,7 +809,11 @@
     "origin_database_constraint": "Database constraint",
     "origin_user": "User",
     "origin_sql_observation": "JOIN observation",
-    "origin_agent": "AI suggestion"
+    "origin_agent": "AI suggestion",
+    "edit_title": "Edit local logical relationship",
+    "back_to_list": "Back to list",
+    "count": "%{count} relationships",
+    "pairs_more": "%{count} more pairs"
   },
   "er_form": {
     "add_condition": "Add condition",
@@ -845,7 +872,12 @@
     "error_unknown_operator": "Unknown filter operator",
     "error_filter_literal": "Filter value cannot be empty",
     "error_missing_column": "The relationship column no longer exists; choose a column from the current table",
-    "error_missing_relationship": "The relationship no longer exists; refresh the list"
+    "error_missing_relationship": "The relationship no longer exists; refresh the list",
+    "cardinality_field": "Cardinality",
+    "pair_label": "Column pair %{index}",
+    "condition_label": "Condition %{index}",
+    "remove_condition": "Remove this condition",
+    "save": "Save changes"
   },
   "pg_role": {
     "delete_role": "Delete role",
@@ -2216,6 +2248,14 @@
     "restore": "Restore",
     "close": "Close"
   },
+  "popout": {
+    "window_title": "%{title} — FluxDB",
+    "busy_blocked": "Wait for the current query or data operation to finish before opening in a new window.",
+    "single_tab_only": "This window only hosts one tab. Use the main window to open new tabs or settings.",
+    "connection_save_unsupported": "Saving to a connection is unavailable in a standalone window. Save as a SQL file instead.",
+    "open_failed": "Failed to open a new window: %{error}",
+    "ai_unsupported": "AI chat is available in the main window."
+  },
   "exit": {
     "title": "Quit FluxDB",
     "message": "Are you sure you want to quit? Unsaved changes may be lost.",
@@ -2223,6 +2263,7 @@
   },
   "connection": {
     "optional": "Optional",
+    "local_files_name": "Local Files",
     "edit_title": "Edit connection",
     "new_title": "New connection",
     "search_kind": "Search database types",
@@ -2243,9 +2284,6 @@
     "uri": {
       "placeholder": "Paste a connection string to fill the form: mysql://root:******@127.0.0.1:3306/app",
       "parse_action": "Fill from string"
-    },
-    "read_only": {
-      "hint": "When enabled, writes, schema changes, imports and table edits through this connection are rejected; queries, exports and copies are unaffected."
     },
     "tab": {
       "connection": "Connection",
@@ -2277,7 +2315,7 @@
       "auth_mechanism": "Authentication",
       "params": "Parameters",
       "file_path": "File path",
-      "read_only": "Read-only connection"
+      "access_level": "Access level"
     },
     "method": {
       "form": "Form",
@@ -2291,6 +2329,7 @@
       "sqlite_picker": "Could not choose the SQLite file: %{error}",
       "file_picker": "Could not choose the file: %{error}",
       "name_required": "Enter a connection name",
+      "duckdb_path_required": "Choose or enter a DuckDB database file path or :memory:",
       "sqlite_path_required": "Choose or enter a SQLite file path",
       "host_required": "Enter a host",
       "redis_uri_required": "Enter a Redis connection string first",
@@ -2298,7 +2337,8 @@
       "create_first": "Create a connection first",
       "mongo_uri_required": "Enter a MongoDB connection string",
       "mongo_uri_parse": "Failed to parse the MongoDB connection string",
-      "uri_parse": "Invalid connection string, for example mysql://user:pass@127.0.0.1:3306/app"
+      "uri_parse": "Invalid connection string, for example mysql://user:pass@127.0.0.1:3306/app",
+      "access_level_required": "Select a valid access level"
     },
     "tls": {
       "title": "Transport Layer Security (TLS)",
@@ -2447,6 +2487,20 @@
       "init_sql_placeholder": "SET NAMES utf8mb4",
       "init_sql_hint": "Runs after connecting; separate statements with semicolons"
     },
+    "duckdb": {
+      "ducklake_catalog": "DuckLake catalog",
+      "ducklake_catalog_placeholder": "meta.ducklake or postgres:dbname=lake",
+      "ducklake_catalog_hint": "Optional. Metadata file or catalog URI; attaches as \"lake\" and switches to it on connect.",
+      "ducklake_data_path": "DuckLake data path",
+      "ducklake_data_path_placeholder": "s3://bucket/lake/ (optional)",
+      "ducklake_data_path_hint": "Optional. Overrides the data path stored in the catalog.",
+      "init_sql": "Init SQL",
+      "init_sql_placeholder": "SET threads = 4; LOAD httpfs;",
+      "init_sql_hint": "Optional. Runs once when the DuckDB instance first opens; separate statements with semicolons.",
+      "query_timeout": "Query timeout (seconds)",
+      "query_timeout_placeholder": "0",
+      "query_timeout_hint": "0 means no limit. Running statements are interrupted when the timeout is exceeded."
+    },
     "redis": {
       "sentinel_master": "Primary name",
       "sentinel_endpoints": "Node list",
@@ -2477,7 +2531,8 @@
       "password": "Password"
     },
     "picker": {
-      "sqlite": "Select a SQLite database file"
+      "sqlite": "Select a SQLite database file",
+      "duckdb": "Select a DuckDB database file"
     },
     "toast": {
       "redis_imported": "Redis connection string imported",
@@ -2507,6 +2562,12 @@
       "auth_x509": "MONGODB-X509",
       "uri": "Connection string / URI",
       "import_action": "Import"
+    },
+    "access_level": {
+      "none": "None",
+      "read_only": "Read only",
+      "read_write": "Read/write",
+      "full": "Full access"
     }
   },
   "home": {
@@ -2568,6 +2629,10 @@
     "total": "%{count} total"
   },
   "data": {
+    "local_file": {
+      "pending_preview": "Local file: %{path}\nUpdates: %{updates} rows\nInserts: %{inserts} rows\nDeletes: %{deletes} rows\nUnchanged rows are kept as-is.",
+      "pending_title": "Pending file changes"
+    },
     "loading": "Loading data...",
     "empty": "No data",
     "submitting": "Submitting changes...",
@@ -3078,7 +3143,7 @@
       "json_array": "Enter a JSON array",
       "submit": "Submit failed",
       "file_picker": "File selection failed",
-      "only_sql_files": "Only .sql files can be opened",
+      "only_supported_files": "Drop .sql or local data files (.csv, .tsv, .txt, .parquet, .json, .jsonl, .ndjson, .xlsx, .xlsm, .xls, .ods)",
       "no_connection_sql_file": "Create and connect to a database before opening an SQL file."
     },
     "delete": {
@@ -3086,6 +3151,7 @@
       "message": "Delete query \"%{name}\"? This cannot be undone."
     },
     "toast": {
+      "data_file_opened": "Opened local data file in DuckDB",
       "stop_requested": "Stop requested",
       "saved_local": "SQL saved locally",
       "saved_to_connection": "SQL saved to the connection",
@@ -3894,6 +3960,8 @@
     "save_or_apply_detail": "Save the query or apply pending data changes",
     "close_current_tab": "Close current tab",
     "close_current_tab_detail": "Close the current tab",
+    "open_in_new_window": "Open in new window",
+    "open_in_new_window_detail": "Pop the current data or SQL editor tab into a new window",
     "toggle_connection_browser": "Toggle connection sidebar",
     "toggle_connection_browser_detail": "Show or hide the connection browser",
     "execute_or_apply": "Run / Apply",
@@ -4569,7 +4637,7 @@
       "ai_tools_mcp": "Built-in capabilities and MCP configuration",
       "ai_agents": "Configure each agent's prompt, model, and plugin capabilities",
       "ai_sessions": "Open normally to resume the last session; create a new draft explicitly",
-      "database_support": "Current built-in connectors and database capability status",
+      "database_support": "Current built-in connectors and database capability status; disabled databases are hidden from new connections",
       "about": "Application information and configuration notes"
     },
     "status": {
@@ -4578,10 +4646,12 @@
       "disabled": "Disabled",
       "developing": "In development",
       "supported": "Supported",
+      "disabled": "Disabled",
       "unsupported": "Not supported"
     },
     "message": {
       "saved": "Settings saved",
+      "database_support_reset": "Database support defaults restored. Save to apply.",
       "editor_reset": "Editor defaults restored. Save to apply.",
       "editor_saved": "Editor settings saved",
       "invalid_line_height": "Line height must be a number from 13 to 28",
@@ -4593,7 +4663,8 @@
       "data_reset": "Data defaults restored. Save to apply.",
       "appearance_reset": "Appearance defaults restored. Save to apply.",
       "personalization_reset": "Personalization defaults restored. Save to apply.",
-      "word_wrap_updated": "Word wrapping updated"
+      "word_wrap_updated": "Word wrapping updated",
+      "connection_security_reset": "Default access levels restored; save to apply"
     },
     "personalization": {
       "group": {
@@ -4823,14 +4894,21 @@
       }
     },
     "connection_security": {
-      "group": {
-        "connection": "Connection",
-        "security": "Security"
-      },
-      "timeout": "Connection timeout",
-      "timeout_detail": "Default timeout for connection tests and database access",
-      "sensitive_storage": "Sensitive-data storage",
-      "sensitive_storage_detail": "Connection passwords are stored as AES ciphertext in SQLite, never as plaintext"
+      "access_levels": "Connection access levels",
+      "access_levels_detail": "Read-only rejects all writes; read-write allows regular data changes; full access allows schema and admin operations",
+      "add_level": "Add access level",
+      "editor_new": "New access level",
+      "editor_edit": "Edit access level",
+      "level_name": "Name",
+      "level_color": "Color and presets",
+      "level_write_access": "Write access",
+      "write_blocked": "Writes blocked",
+      "write_allowed": "Regular data writes allowed",
+      "write_full": "All writes allowed",
+      "level_name_required": "Enter a level name",
+      "level_color_invalid": "Color must be in #RRGGBB format",
+      "level_in_use": "This level is still used by connections and cannot be deleted",
+      "level_last": "Keep at least one access level"
     },
     "database_support": {
       "title": "Built-in connection capabilities",
@@ -4842,6 +4920,8 @@
       "mariadb_detail": "Supports connection tests, object browsing, data viewing, SQL execution, table structure, and user management; works with mariadb-dump / mariadb clients",
       "sqlite_source": "Built-in SQLx SQLite connector",
       "sqlite_detail": "Supports local file connections, object browsing, data viewing, SQL execution, and table structure",
+      "duckdb_source": "Built-in DuckDB connector",
+      "duckdb_detail": "Opens local CSV/TSV/TXT, Parquet, JSON/NDJSON and Excel files directly in DuckDB; supports SQL execution and object browsing",
       "postgres_source": "Built-in tokio-postgres connector",
       "postgres_detail": "Supports connection tests, object browsing, data viewing, SQL execution, table structure, and user management",
       "kingbase_source": "Reuses the PostgreSQL connector (PG compatibility mode)",
@@ -5776,6 +5856,22 @@
     "status_hint": "Double-click a table to open its data"
   },
   "backend_error": {
+    "local_file_edit_unsupported": "This local file type cannot be edited; only CSV, TSV, TXT, and JSON are supported",
+    "local_file_json_parse": "Failed to parse the JSON file; changes cannot be saved",
+    "local_file_json_shape": "Only a JSON array of objects or one object per line can be edited",
+    "local_file_json_nested": "Nested JSON fields must contain valid JSON",
+    "local_file_json_single_object": "A single-object JSON file does not support inserting or deleting records",
+    "local_file_non_finite": "Local data files cannot store non-finite floating-point values",
+    "local_file_changed": "The local file was modified by another program; refresh and try again",
+    "local_file_structure_changed": "The local data file structure changed; refresh and try again",
+    "local_file_not_utf8": "The local data file is not UTF-8 text and cannot be saved",
+    "local_file_binary": "The local data file contains binary content and cannot be saved",
+    "local_file_no_columns": "The local data file has no usable columns and cannot be saved",
+    "local_file_not_regular": "The local data file does not exist or is not a regular file",
+    "local_file_not_loaded": "The local data file is not loaded yet; refresh and try again",
+    "local_file_binary_write_unsupported": "Local data files cannot store binary or oversized fields",
+    "local_file_stream_unsupported": "Local data files do not support streaming large-field writes",
+    "local_file_type_unsupported": "Unsupported data file type",
     "sqlserver_connection_task_failed": "SQL Server connection task terminated unexpectedly",
     "user_admin_tab_missing": "User & permissions tab no longer exists",
     "connection_missing": "Connection not found",
@@ -5915,6 +6011,7 @@
     "connection_not_authorized_turn": "The connection is not in this turn's authorized set; not executed",
     "connection_changed_not_executed": "The connection configuration changed or the connection was deleted; not executed",
     "connection_read_only_not_executed": "The connection is read-only; not executed",
+    "connection_access_level_denied": "The current access level does not allow this write operation; not executed",
     "unknown_write_unverifiable": "Unable to verify the unknown write status",
     "unknown_write_blocked": "This connection has an unverified unknown write; further modifications are blocked",
     "approval_policy_changed": "The policy changed or the call was cancelled during approval; not executed",
@@ -7237,6 +7334,8 @@
     "cell_content_expired": "The large-field content has expired (result closed or paged); run the query again",
     "cell_content_store_missing": "Large-field content storage is not initialized; full content cannot be read or written",
     "tmpl_305": "Upload failed: %{0} is %{1}, which holds at most %{2}; the current file is %{3}",
+    "tmpl_306": "Failed to save the local data file: %{0}",
+    "tmpl_307": "Failed to read local data file information: %{0}",
     "upload_cell_unsupported": "This cell does not accept upload replacement; use a text or binary large field",
     "upload_file_not_utf8": "The file is not valid UTF-8 text and cannot be written into a text field",
     "streamed_text_not_utf8": "The pending content is not valid UTF-8; the commit was cancelled",

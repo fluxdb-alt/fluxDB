@@ -17,6 +17,18 @@ fn should_clear_completion_cache(command: &AppCommand) -> bool {
     )
 }
 
+fn ensure_local_file_editable(editor: &DataEditorState) -> fluxdb_core::Result<()> {
+    if let Some(path) = &editor.local_file
+        && !is_editable_data_file_path(path)
+    {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "当前本地文件类型不支持编辑，仅支持 CSV、TSV、TXT、JSON",
+        ));
+    }
+    Ok(())
+}
+
 fn edit_data_cell(
     editor: &mut DataEditorState,
     row: usize,
@@ -39,6 +51,7 @@ fn edit_data_cell_value(
     column: usize,
     value: CellUpdateValue,
 ) -> fluxdb_core::Result<()> {
+    ensure_local_file_editable(editor)?;
     let insert_index = inserted_row_change_index(editor, row);
     let identity = if insert_index.is_none() { Some(original_editor_row_identity(editor, row)?) } else { None };
     let page = editor
@@ -129,6 +142,7 @@ fn update_binary_cell(
     payload: UploadPayload,
     streamed_supported: bool,
 ) -> fluxdb_core::Result<()> {
+    ensure_local_file_editable(editor)?;
     let kind = ensure_upload_cell(editor, row, column)?;
     let value = match payload {
         UploadPayload::SetNull => CellUpdateValue::Value(CellValue::Null),
@@ -360,6 +374,7 @@ fn insert_data_row(
     editor: &mut DataEditorState,
     after_row: Option<usize>,
 ) -> fluxdb_core::Result<()> {
+    ensure_local_file_editable(editor)?;
     let page = editor
         .page
         .as_mut()
@@ -391,6 +406,7 @@ fn clone_data_row(
     row: usize,
     after_row: Option<usize>,
 ) -> fluxdb_core::Result<()> {
+    ensure_local_file_editable(editor)?;
     let page = editor
         .page
         .as_mut()
@@ -471,6 +487,7 @@ fn page_contains_identity(page: &DataPage, identity: &RowIdentity) -> bool {
 }
 
 fn delete_data_row(editor: &mut DataEditorState, row: usize) -> fluxdb_core::Result<()> {
+    ensure_local_file_editable(editor)?;
     let identity = original_editor_row_identity(editor, row)?;
     let page = editor
         .page
@@ -496,6 +513,7 @@ fn delete_data_row(editor: &mut DataEditorState, row: usize) -> fluxdb_core::Res
 }
 
 fn save_cell_detail_edit(editor: &mut DataEditorState) -> fluxdb_core::Result<()> {
+    ensure_local_file_editable(editor)?;
     let active_cell = editor
         .cell_detail_panel
         .active_cell

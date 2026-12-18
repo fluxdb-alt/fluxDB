@@ -1123,7 +1123,7 @@ pub fn preview_generation_sql(
     let mut sql = String::new();
     if mode == TableImportMode::Truncate {
         // 与导入管线一致：SQLite 没有 TRUNCATE，用 DELETE 替代。
-        let keyword = if kind == DatabaseKind::Sqlite {
+        let keyword = if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
             "DELETE FROM"
         } else {
             "TRUNCATE TABLE"
@@ -1162,6 +1162,7 @@ fn sql_preview_dialect(
             Some(|name| PostgresDialect.quote_identifier(name))
         }
         DatabaseKind::Sqlite => Some(|name| SqliteDialect.quote_identifier(name)),
+        DatabaseKind::DuckDb => Some(|name| DuckDbDialect.quote_identifier(name)),
         DatabaseKind::Dameng => Some(|name| DamengDialect.quote_identifier(name)),
         DatabaseKind::SqlServer => Some(|name| SqlServerDialect.quote_identifier(name)),
         DatabaseKind::Oracle => Some(|name| OracleDialect.quote_identifier(name)),
@@ -1187,7 +1188,7 @@ fn sql_preview_table(kind: DatabaseKind, object: &ObjectPath) -> Result<String> 
             }
             _ => Ok(table),
         },
-        DatabaseKind::Sqlite => Ok(table),
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => Ok(table),
         DatabaseKind::Postgres | DatabaseKind::Kingbase => Ok(format!(
             "{}.{}",
             quote(object.schema.as_deref().unwrap_or("public")),

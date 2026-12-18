@@ -537,7 +537,11 @@ impl McpExecutionService {
         for handle in self.datasources.handles() {
             let before = self.resolver.connection_config(handle.connection_id);
             let after = connections.iter().find(|c| c.id == handle.connection_id);
-            if before.as_ref() != after {
+            if !after.is_some_and(|after| {
+                before
+                    .as_ref()
+                    .is_some_and(|before| before.persisted_eq(after))
+            }) {
                 return Err(Error::new(
                     ErrorKind::Permission,
                     "连接配置已变化，请重新调用",

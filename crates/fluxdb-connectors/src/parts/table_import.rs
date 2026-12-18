@@ -29,7 +29,7 @@ pub fn table_data_import(kind: DatabaseKind) -> fluxdb_core::Result<Box<dyn Tabl
         DatabaseKind::Oracle => Ok(Box::new(OracleTableImport)),
         // ClickHouse 没有绑定参数与事务；导入用逐批字面量 INSERT，失败时如实报告已写行数。
         DatabaseKind::ClickHouse => Ok(Box::new(ClickHouseTableImport)),
-        DatabaseKind::Redis | DatabaseKind::MongoDb => Err(Error::new(
+        DatabaseKind::Redis | DatabaseKind::MongoDb | DatabaseKind::DuckDb => Err(Error::new(
             ErrorKind::Unsupported,
             "当前连接类型没有可导入的表数据",
         )),
@@ -1352,6 +1352,8 @@ fn import_qualified_table(
         }
         DatabaseKind::Sqlite => Ok(fluxdb_core::SqliteDialect
             .quote_identifier(&request.object.name)),
+        DatabaseKind::DuckDb => Ok(fluxdb_core::DuckDbDialect
+            .quote_identifier(&request.object.name)),
         DatabaseKind::Dameng => {
             let schema = request
                 .object
@@ -1445,6 +1447,7 @@ fn import_quote_identifier(kind: DatabaseKind, identifier: &str) -> String {
             fluxdb_core::PostgresDialect.quote_identifier(identifier)
         }
         DatabaseKind::Sqlite => fluxdb_core::SqliteDialect.quote_identifier(identifier),
+        DatabaseKind::DuckDb => fluxdb_core::DuckDbDialect.quote_identifier(identifier),
         DatabaseKind::Dameng => fluxdb_core::DamengDialect.quote_identifier(identifier),
         DatabaseKind::SqlServer => fluxdb_core::SqlServerDialect.quote_identifier(identifier),
         DatabaseKind::Oracle => fluxdb_core::OracleDialect.quote_identifier(identifier),
@@ -1730,7 +1733,6 @@ mod table_import_tests {
                 kind: crate::DatabaseKind::Sqlite,
                 endpoint: crate::Endpoint::SqliteFile {
                     path: path.clone(),
-                    read_only: true,
                 },
                 options: std::collections::BTreeMap::new(),
                 redis_profile: None,

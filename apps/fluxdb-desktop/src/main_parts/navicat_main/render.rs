@@ -10,10 +10,32 @@ impl Render for NavicatMain {
                 self.tab_switcher_scroll_pending = false;
             }
         }
-        let window_title = tr("app.window_title");
+        let window_title = if self.popout_window {
+            let title = self
+                .controller
+                .state()
+                .active_tab()
+                .map(localized_tab_title)
+                .unwrap_or_else(|| tr("app.window_title").to_string());
+            tr("app.popout.window_title")
+                .to_string()
+                .replace("%{title}", &title)
+        } else {
+            tr("app.window_title").to_string()
+        };
         if window.window_title() != window_title {
             window.set_window_title(&window_title);
         }
+        if self.popout_window
+            && self.controller.state().tabs.is_empty()
+            && !self.popout_close_scheduled
+        {
+            self.popout_close_scheduled = true;
+            let window_handle = window.window_handle();
+            cx.spawn(async move |_, cx| close_popout_window(window_handle, cx))
+                .detach();
+        }
+        if !self.popout_window {
         if self.update_auto_check_pending {
             self.update_auto_check_pending = false;
             self.start_update_check(false, cx);
@@ -112,6 +134,7 @@ impl Render for NavicatMain {
             self.open_ai_chat(window, cx);
         }
         self.ai_chat_process(window, cx);
+        }
         let width = window.viewport_size().width;
         let compact = width < px(760.);
         let app_state = self.controller.state();
@@ -141,6 +164,18 @@ impl Render for NavicatMain {
             _ => None,
         });
         let colors = ui_colors_from_theme(self.theme_mode, cx);
+        let topbar_element = if self.popout_window {
+            popout_titlebar(&state, window, colors, cx).into_any_element()
+        } else {
+            topbar(
+                &state,
+                self.show_connection_browser,
+                window,
+                colors,
+                cx,
+            )
+            .into_any_element()
+        };
         // 任务中心关闭时不构建快照，避免每帧复制各任务日志。
         let task_center_rows = if self.task_center.open {
             self.task_center_rows()
@@ -244,13 +279,22 @@ impl Render for NavicatMain {
         let query_history_detail = self.query_history_detail.clone();
         let pending_apply_preview = self.pending_apply_data_changes.and_then(|tab_id| {
             self.data_change_preview_for_tab(tab_id)
-                .map(|(page, changes)| {
-                    let db_kind = self.connection_database_kind(changes.object.connection_id);
+                .map(|(page, changes, local_file)| {
+                    let is_local_file = local_file.is_some();
+                    let preview = match local_file.as_deref() {
+                        Some(path) => Self::local_file_change_preview(path, &changes),
+                        None => {
+                            let db_kind = self
+                                .connection_database_kind(changes.object.connection_id);
+                            data_change_sql_preview(&page, &changes, db_kind)
+                        }
+                    };
                     (
                         tab_id,
                         data_change_item_count(&changes),
                         data_change_statement_count(&changes),
-                        data_change_sql_preview(&page, &changes, db_kind),
+                        preview,
+                        is_local_file,
                     )
                 })
         });
@@ -310,7 +354,7 @@ impl Render for NavicatMain {
             .flex_col()
             .track_focus(&self.focus_handle)
             .key_context("NavicatMain")
-            // 系统拖入的本地文件：只处理 `.sql`，其余类型由 open_sql_file_paths 给出提示。
+            // 系统拖入的本地文件：`.sql` 走当前连接，数据文件用 DuckDB 直开。
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.open_sql_file_paths(paths.paths().to_vec(), cx);
             }))
@@ -322,6 +366,7 @@ impl Render for NavicatMain {
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::save_or_apply))
             .on_action(cx.listener(Self::close_current_tab))
+            .on_action(cx.listener(Self::open_in_new_window))
             .on_action(cx.listener(Self::toggle_connection_browser))
             .on_action(cx.listener(Self::execute_or_apply))
             .on_action(cx.listener(Self::split_query_pane_columns))
@@ -449,13 +494,7 @@ impl Render for NavicatMain {
                     });
                 },
             ))
-            .child(topbar(
-                &state,
-                self.show_connection_browser,
-                window,
-                colors,
-                cx,
-            ))
+            .child(topbar_element)
             // 工作区只分配工具栏与状态栏之间的剩余高度，内容不得反向撑大窗口布局。
             .child(
                 div()
@@ -473,37 +512,43 @@ impl Render for NavicatMain {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_hidden()
-                            .when(show_connection_browser && sidebar_is_http, |this| {
-                                this.child(http_sidebar(
-                                    compact,
-                                    connection_browser_width,
-                                    &state,
-                                    &self.http_folders,
-                                    &self.http_saved_requests,
-                                    &self.http_examples,
-                                    self.http_example_delete_armed.as_deref(),
-                                    &self.http_folder_collapsed,
-                                    self.http_collections_open,
-                                    self.http_focus_folder.as_deref(),
-                                    &self.http_tab_saved_id,
-                                    &self.http_sidebar_filter,
-                                    &self.http_history,
-                                    self.http_history_section_open,
-                                    &self.http_history_groups_open,
-                                    self.http_rename_target.as_ref(),
-                                    self.http_saved_rename_input.clone(),
-                                    self.http_collection_input.clone(),
-                                    self.http_collection_input_open,
-                                    self.http_new_folder_parent.as_deref(),
-                                    self.http_drag_hover
-                                        .as_ref()
-                                        .map(|(id, pos)| (id.as_str(), *pos)),
-                                    colors,
-                                    cx,
-                                ))
-                            })
                             .when(
-                                show_connection_browser && !sidebar_is_http && database_enabled,
+                                !self.popout_window && show_connection_browser && sidebar_is_http,
+                                |this| {
+                                    this.child(http_sidebar(
+                                        compact,
+                                        connection_browser_width,
+                                        &state,
+                                        &self.http_folders,
+                                        &self.http_saved_requests,
+                                        &self.http_examples,
+                                        self.http_example_delete_armed.as_deref(),
+                                        &self.http_folder_collapsed,
+                                        self.http_collections_open,
+                                        self.http_focus_folder.as_deref(),
+                                        &self.http_tab_saved_id,
+                                        &self.http_sidebar_filter,
+                                        &self.http_history,
+                                        self.http_history_section_open,
+                                        &self.http_history_groups_open,
+                                        self.http_rename_target.as_ref(),
+                                        self.http_saved_rename_input.clone(),
+                                        self.http_collection_input.clone(),
+                                        self.http_collection_input_open,
+                                        self.http_new_folder_parent.as_deref(),
+                                        self.http_drag_hover
+                                            .as_ref()
+                                            .map(|(id, pos)| (id.as_str(), *pos)),
+                                        colors,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .when(
+                                !self.popout_window
+                                    && show_connection_browser
+                                    && !sidebar_is_http
+                                    && database_enabled,
                                 |this| {
                                     this.child(sidebar(
                                         compact,
@@ -528,7 +573,9 @@ impl Render for NavicatMain {
                                     .h_full()
                                     .flex()
                                     .flex_col()
-                                    .child(tabs(compact, &state, self, window, colors, cx))
+                                    .when(!self.popout_window, |this| {
+                                        this.child(tabs(compact, &state, self, window, colors, cx))
+                                    })
                                     .child(
                                         content(&state, self, window, colors, cx)
                                             .debug_selector(|| "workspace-page".into()),
@@ -1202,6 +1249,7 @@ impl Render for NavicatMain {
                     self.new_connection_tab,
                     &self.new_connection_form,
                     &self.new_connection_inputs,
+                    &state.settings,
                     self.editing_connection_id.is_some(),
                     self._test_connection_task.is_some(),
                     self.saving_connection,
@@ -1327,6 +1375,8 @@ fn render_tab_kind_snapshot(kind: &TabKind) -> TabKind {
         }),
         TabKind::DataEditor(editor) => TabKind::DataEditor(DataEditorState {
             object: editor.object.clone(),
+            local_file: editor.local_file.clone(),
+            local_file_stamp: editor.local_file_stamp.clone(),
             page: None,
             original_page: None,
             pagination: editor.pagination,

@@ -55,6 +55,10 @@ fn shortcut_text(definition: &ShortcutDefinition) -> (SharedString, SharedString
             tr("app.shortcuts.close_current_tab"),
             tr("app.shortcuts.close_current_tab_detail"),
         ),
+        "app.open_in_new_window" => (
+            tr("app.shortcuts.open_in_new_window"),
+            tr("app.shortcuts.open_in_new_window_detail"),
+        ),
         "app.toggle_connection_browser" => (
             tr("app.shortcuts.toggle_connection_browser"),
             tr("app.shortcuts.toggle_connection_browser_detail"),

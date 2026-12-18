@@ -26,6 +26,7 @@ impl AppController {
                 AppEvent::ConnectionsLoaded(connections)
             }
             AppCommand::ReplaceConnections(connections) => {
+                let connections = self.resolve_connections(connections);
                 self.next_connection_id = connections
                     .iter()
                     .map(|connection| connection.id.0)
@@ -62,7 +63,8 @@ impl AppController {
             }
             AppCommand::CreateConnection(draft) => {
                 let connection_id = ConnectionId(self.next_connection_id);
-                let config = draft.into_config(connection_id);
+                let mut config = draft.into_config(connection_id);
+                config.resolve_access_level(&self.state.settings.access_levels);
                 self.next_connection_id += 1;
                 self.state.connections.push(ConnectionState {
                     config: config.clone(),
@@ -77,7 +79,8 @@ impl AppController {
                     .move_connection_to_top_level(config.id);
                 AppEvent::ConnectionCreated(config)
             }
-            AppCommand::UpdateConnection(config) => {
+            AppCommand::UpdateConnection(mut config) => {
+                config.resolve_access_level(&self.state.settings.access_levels);
                 let endpoint_changed = {
                     let Some(connection) = self
                         .state
@@ -94,6 +97,7 @@ impl AppController {
                     // 配置已变更：旧会话按旧档案建立，一律释放（含仅改密码/TLS 的情况）。
                     fluxdb_connectors::pg_close_connection_sessions(config.id);
                     fluxdb_connectors::sqlserver_close_connection_sessions(config.id);
+                    fluxdb_connectors::duckdb_close_connection_sessions(config.id);
                     fluxdb_connectors::mongo_close_connection_client(config.id);
                     settle_closed_query_history(&mut self.state.query_history, config.id, None);
                     if endpoint_changed {
@@ -309,6 +313,7 @@ impl AppController {
                 // 不再挂到空闲 TTL（设计 §3.3）。
                 fluxdb_connectors::pg_close_connection_sessions(connection_id);
                 fluxdb_connectors::sqlserver_close_connection_sessions(connection_id);
+                fluxdb_connectors::duckdb_close_connection_sessions(connection_id);
                 fluxdb_connectors::mongo_close_connection_client(connection_id);
                 settle_closed_query_history(&mut self.state.query_history, connection_id, None);
                 // 断开后这些标签页的结果页里外置的大字段内容没有消费者，随之释放配额。
@@ -394,6 +399,7 @@ impl AppController {
             AppCommand::DeleteConnection(connection_id) => {
                 fluxdb_connectors::pg_close_connection_sessions(connection_id);
                 fluxdb_connectors::sqlserver_close_connection_sessions(connection_id);
+                fluxdb_connectors::duckdb_close_connection_sessions(connection_id);
                 fluxdb_connectors::mongo_close_connection_client(connection_id);
                 settle_closed_query_history(&mut self.state.query_history, connection_id, None);
                 let original_len = self.state.connections.len();
@@ -670,5 +676,16 @@ impl AppController {
             // 私有入口仅由 dispatch 的对应变体分组调用。
             _ => unreachable!("仅连接、数据库与连接树操作命令进入此分发器"),
         }
+    }
+
+    /// 按当前访问级别定义解析生效只读标记；所有进入控制器的连接配置都从这里过一遍。
+    fn resolve_connections(&self, connections: Vec<ConnectionConfig>) -> Vec<ConnectionConfig> {
+        connections
+            .into_iter()
+            .map(|mut config| {
+                config.resolve_access_level(&self.state.settings.access_levels);
+                config
+            })
+            .collect()
     }
 }

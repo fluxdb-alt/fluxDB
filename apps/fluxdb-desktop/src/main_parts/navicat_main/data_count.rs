@@ -77,13 +77,15 @@ impl NavicatMain {
         if self._data_total_count_tasks.contains_key(&tab_id) {
             return;
         }
-        let Some(object) = self
+        let Some((object, local_file)) = self
             .controller
             .state()
             .tabs
             .iter()
             .find_map(|tab| match &tab.kind {
-                TabKind::DataEditor(editor) if tab.id == tab_id => Some(editor.object.clone()),
+                TabKind::DataEditor(editor) if tab.id == tab_id => {
+                    Some((editor.object.clone(), editor.local_file.clone()))
+                }
                 _ => None,
             })
         else {
@@ -106,10 +108,17 @@ impl NavicatMain {
         };
         self.data_total_rows.remove(&tab_id);
         let controller = self.controller.clone();
+        let connection_id = object.connection_id;
         let task = cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_spawn(async move { controller.count_data_rows(&object, &expression) })
-                .await;
+            let result = if let Some(path) = local_file {
+                cx.background_spawn(async move {
+                    controller.count_local_file_rows(connection_id, &path, &expression)
+                })
+                .await
+            } else {
+                cx.background_spawn(async move { controller.count_data_rows(&object, &expression) })
+                    .await
+            };
             cx.update(|cx| {
                 let Some(view) = view.upgrade() else {
                     return;

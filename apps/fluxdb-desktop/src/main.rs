@@ -51,11 +51,11 @@ use fluxdb_app::{
     truncate_table_sql_preview,
 };
 use fluxdb_core::{
-    CellUpdate, CellValue, Column as GdbColumn, CommandBulk, CommandExecutionItem,
-    CommandExecutionStatus, CommandReply, CommandWorkbenchExecution, ConnectionConfig,
-    ConnectionDraft, ConnectionGroupId, ConnectionId, CreateDatabaseRequest, CreatePrincipalInput,
-    DATA_TABLE_PAGE_SIZE_CHOICES, DataChangeSet, DataExportPreview, DataPage, DatabaseKind,
-    DatabaseUserIdentity, Endpoint, ErGraphData, ErLoadStatus, FilterOp, FilterSpec,
+    AccessLevel, AccessWriteAccess, CellUpdate, CellValue, Column as GdbColumn, CommandBulk,
+    CommandExecutionItem, CommandExecutionStatus, CommandReply, CommandWorkbenchExecution,
+    ConnectionConfig, ConnectionDraft, ConnectionGroupId, ConnectionId, CreateDatabaseRequest,
+    CreatePrincipalInput, DATA_TABLE_PAGE_SIZE_CHOICES, DataChangeSet, DataExportPreview, DataPage,
+    DatabaseKind, DatabaseUserIdentity, Endpoint, ErGraphData, ErLoadStatus, FilterOp, FilterSpec,
     ForeignKeyInfo, HttpEnvironment, HttpEnvironmentVariable, HttpGlobalParam, HttpGlobalParamKind,
     IndexInfo, InsertConflictMode, LogLevel, MongoOperation, MongoServerActivity, MongoTopology,
     ObjectKind, ObjectPath, ObjectSummary, PgGrantTargetLists, PgObjectGrantScope, PgPasswordOp,
@@ -186,6 +186,7 @@ include!("main_parts/server_panel_widgets.rs");
 include!("main_parts/redis_server_panel.rs");
 include!("main_parts/mongo_server_panel.rs");
 include!("main_parts/content_views.rs");
+include!("main_parts/popout.rs");
 include!("main_parts/http_scripts.rs");
 include!("main_parts/http_code_snippet.rs");
 include!("main_parts/http_request_view.rs");

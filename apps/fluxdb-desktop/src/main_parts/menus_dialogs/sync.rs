@@ -2261,7 +2261,7 @@ fn default_sync_database(controller: &AppController, connection_id: ConnectionId
     else {
         return String::new();
     };
-    if connection.config.kind == DatabaseKind::Sqlite {
+    if matches!(connection.config.kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         return "main".to_string();
     }
     connection
@@ -2270,7 +2270,7 @@ fn default_sync_database(controller: &AppController, connection_id: ConnectionId
         .find_map(|object| object.path.database.clone())
         .or_else(|| match &connection.config.endpoint {
             Endpoint::Tcp { database, .. } => database.clone(),
-            Endpoint::SqliteFile { .. } => Some("main".to_string()),
+            Endpoint::SqliteFile { .. } | Endpoint::DuckDbFile { .. } => Some("main".to_string()),
             Endpoint::Uri { .. } => None,
         })
         .unwrap_or_default()

@@ -83,7 +83,7 @@ pub(crate) fn execute_change_sql(
     path: &ObjectPath,
     text: &str,
 ) -> fluxdb_core::Result<()> {
-    crate::ensure_read_only_allows(config, WriteIntent::Mutation)?;
+    crate::ensure_read_only_allows(config, WriteIntent::AdminMutation)?;
     let result = connector_for(config)?.execute(&QueryRequest {
         connection_id: config.id,
         database: path.database.clone(),
@@ -198,6 +198,7 @@ fn kind_label(kind: DatabaseKind) -> &'static str {
         DatabaseKind::Postgres => "PostgreSQL",
         DatabaseKind::Kingbase => "Kingbase",
         DatabaseKind::Sqlite => "SQLite",
+        DatabaseKind::DuckDb => "DuckDB",
         DatabaseKind::SqlServer => "SQL Server",
         DatabaseKind::Oracle => "Oracle",
         DatabaseKind::Dameng => "达梦",

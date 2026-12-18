@@ -50,6 +50,11 @@ fn tab_context_menu(
     } else {
         tr("app.context.pin").to_string()
     };
+    let menu_tab = state.tabs.iter().find(|tab| tab.id == menu.tab_id);
+    let is_data_tab = menu_tab.is_some_and(|tab| matches!(tab.kind, TabKind::DataEditor(_)));
+    let can_popout = menu_tab.is_some_and(|tab| {
+        matches!(tab.kind, TabKind::DataEditor(_) | TabKind::QueryEditor(_))
+    });
 
     div()
         .absolute()
@@ -82,7 +87,7 @@ fn tab_context_menu(
             tr("app.context.copy_table_name").to_string(),
             "copy",
             false,
-            Some(TabMenuAction::CopyTableName),
+            is_data_tab.then_some(TabMenuAction::CopyTableName),
             menu.tab_id,
             colors,
             cx,
@@ -93,6 +98,16 @@ fn tab_context_menu(
             "pin",
             false,
             Some(TabMenuAction::Pin),
+            menu.tab_id,
+            colors,
+            cx,
+        ))
+        .child(connection_menu_separator(colors))
+        .child(tab_menu_item(
+            tr("app.context.open_in_new_window").to_string(),
+            "popout",
+            false,
+            can_popout.then_some(TabMenuAction::PopOut),
             menu.tab_id,
             colors,
             cx,

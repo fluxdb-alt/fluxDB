@@ -71,6 +71,17 @@ const REDIS_REJECTED: &[&str] = &[
 pub const REDIS_SUBSCRIBE_COMMANDS: &[&str] = &["subscribe", "psubscribe", "ssubscribe"];
 
 
+/// 是否为可写档位允许的常规数据写入命令。
+///
+/// 只覆盖明确的数据写命令；脚本、管理与危险命令仍须完全访问档位。
+pub fn redis_command_is_data_write(argv: &[String]) -> bool {
+    let Some(command) = argv.first().map(|value| value.to_ascii_lowercase()) else {
+        return false;
+    };
+    !REDIS_REJECTED.contains(&command.as_str())
+        && REDIS_REQUIRES_AUTHORIZATION.contains(&command.as_str())
+}
+
 /// 按 argv 分类一条 Redis 命令。
 ///
 /// `argv` 是**未拼接**的参数列表（第一条是命令名）；不做 shell/CLI 文本解析。

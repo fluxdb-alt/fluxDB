@@ -96,6 +96,14 @@ impl NavicatMain {
     /// 除视图内快捷键外，应用级监听也会调用这里：窗口没有焦点（刚启动、点击侧边栏）
     /// 时视图的 `on_action` 不在焦点路径上，不能只依赖视图分发。
     fn open_quick_open_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         let Some((connection_id, database)) = self.quick_open_table_scope() else {
             self.show_message(
                 tr("app.quick_open_table.no_scope").as_ref(),

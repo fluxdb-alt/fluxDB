@@ -36,6 +36,10 @@ mod i18n_e2e_tests {
     // 连接表单字段按高频/低频分页展示。
     // 编辑已有连接时档案必须完整回填（MySQL TLS、Oracle 下拉光标）。
     include!("i18n_tests/connection_edit_roundtrip.rs");
+    // 设置页访问级别 CRUD 与连接运行时只读刷新。
+    include!("i18n_tests/settings_access_levels.rs");
+    // 设置页数据库支持开关隐藏新建连接中的数据库类型。
+    include!("i18n_tests/settings_database_support.rs");
     include!("i18n_tests/sqlserver_connection.rs");
     // 生产视图里的 MongoDB SSH 隧道端到端（Podman 容器 + 环境变量门控）。
     include!("i18n_tests/ssh_tunnel_connection.rs");
@@ -59,6 +63,7 @@ mod i18n_e2e_tests {
     include!("i18n_tests/query_scope_switch.rs");
     include!("i18n_tests/command_palette.rs");
     include!("i18n_tests/tab_switching.rs");
+    include!("i18n_tests/popout.rs");
     include!("i18n_tests/query_pane_split.rs");
     include!("i18n_tests/sql_completion_mysql_e2e.rs");
     include!("i18n_tests/editor_wide_line_scroll.rs");
@@ -199,7 +204,6 @@ mod i18n_e2e_tests {
                 kind: fluxdb_core::DatabaseKind::Sqlite,
                 endpoint: fluxdb_core::Endpoint::SqliteFile {
                     path: temp.path().join("db.sqlite"),
-                    read_only: true,
                 },
                 options: Default::default(),
                 redis_profile: None,

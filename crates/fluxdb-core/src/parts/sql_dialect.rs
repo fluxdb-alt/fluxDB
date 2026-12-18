@@ -61,6 +61,10 @@ pub struct ClickHouseDialect;
 #[derive(Clone, Copy, Debug)]
 pub struct SqliteDialect;
 
+/// DuckDB 方言：标识符双引号；对象名 `"database"."table"`，分页 `LIMIT/OFFSET`。
+#[derive(Clone, Copy, Debug)]
+pub struct DuckDbDialect;
+
 /// 达梦 DM8 方言：标识符双引号，对象名 `"schema"."table"`，分页 `LIMIT/OFFSET`。
 #[derive(Clone, Copy, Debug)]
 pub struct DamengDialect;
@@ -148,6 +152,25 @@ impl SqlDialect for SqliteDialect {
     fn qualified_object_name(&self, path: &ObjectPath) -> String {
         let mut parts = Vec::with_capacity(2);
         if let Some(database) = path.database.as_deref() {
+            parts.push(self.quote_identifier(database));
+        }
+        parts.push(self.quote_identifier(&path.name));
+        parts.join(".")
+    }
+
+    fn render_limit_offset(&self, limit: u64, offset: u64) -> String {
+        render_limit_offset(limit, offset)
+    }
+}
+
+impl SqlDialect for DuckDbDialect {
+    fn quote_identifier(&self, value: &str) -> String {
+        quote_identifier_with_delimiter(value, '"')
+    }
+
+    fn qualified_object_name(&self, path: &ObjectPath) -> String {
+        let mut parts = Vec::with_capacity(2);
+        if let Some(database) = path.database.as_deref().filter(|database| !database.is_empty()) {
             parts.push(self.quote_identifier(database));
         }
         parts.push(self.quote_identifier(&path.name));
@@ -262,6 +285,7 @@ pub fn sql_dialect(kind: DatabaseKind) -> &'static dyn SqlDialect {
         DatabaseKind::SqlServer => &SqlServerDialect,
         DatabaseKind::Oracle => &OracleDialect,
         DatabaseKind::Sqlite => &SqliteDialect,
+        DatabaseKind::DuckDb => &DuckDbDialect,
         DatabaseKind::ClickHouse => &ClickHouseDialect,
         DatabaseKind::MySql
         | DatabaseKind::TiDb

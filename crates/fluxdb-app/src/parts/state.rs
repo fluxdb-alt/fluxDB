@@ -2242,6 +2242,10 @@ pub struct ObjectListState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataEditorState {
     pub object: ObjectPath,
+    /// 本地数据文件来源：Some 时数据页展示文件内容，不读写骨架表元数据。
+    pub local_file: Option<PathBuf>,
+    /// 最近一次加载/保存本地文件时的版本标记；保存前用于拒绝覆盖外部修改。
+    pub local_file_stamp: Option<LocalFileStamp>,
     pub page: Option<DataPage>,
     pub original_page: Option<DataPage>,
     pub pagination: Pagination,
@@ -2260,6 +2264,10 @@ pub struct DataEditorState {
 }
 
 impl DataEditorState {
+    pub fn is_local_file(&self) -> bool {
+        self.local_file.is_some()
+    }
+
     /// 开始一次新的表页加载，返回本次令牌。
     pub fn begin_load(&mut self) -> u64 {
         self.load_generation = self.load_generation.wrapping_add(1);
@@ -2299,6 +2307,8 @@ pub struct DataApplyResult {
     pub page: DataPage,
     /// 写入回执，用于历史记录与补偿显示。
     pub outcome: AppliedChangeOutcome,
+    /// 本地文件保存后的新版本标记；普通数据库提交为 None。
+    pub local_file_stamp: Option<LocalFileStamp>,
 }
 
 impl Default for TableInfoState {

@@ -163,7 +163,7 @@ pub(crate) fn neutral_type(source: DatabaseKind, type_text: &str) -> NeutralType
     match source {
         kind if kind.is_mysql_family() => mysql_neutral(&parsed, &args),
         kind if kind.is_postgres_family() => postgres_neutral(&parsed, &args),
-        DatabaseKind::Sqlite => sqlite_neutral(&parsed, &args),
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => sqlite_neutral(&parsed, &args),
         DatabaseKind::SqlServer => sqlserver_neutral(&parsed, &args),
         DatabaseKind::Oracle => oracle_neutral(&parsed, &args),
         DatabaseKind::Dameng => dameng_neutral(&parsed, &args),
@@ -524,7 +524,9 @@ fn render_type(target: DatabaseKind, neutral: &NeutralType, original: &str) -> M
     let text = match target {
         kind if kind.is_mysql_family() => render_mysql(neutral, original, &mut warnings),
         kind if kind.is_postgres_family() => render_postgres(neutral, original, &mut warnings),
-        DatabaseKind::Sqlite => render_sqlite(neutral, original, &mut warnings),
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => {
+            render_sqlite(neutral, original, &mut warnings)
+        }
         DatabaseKind::SqlServer => render_sqlserver(neutral, original, &mut warnings),
         DatabaseKind::Oracle => render_oracle(neutral, original, &mut warnings),
         DatabaseKind::Dameng => render_dameng(neutral, original, &mut warnings),

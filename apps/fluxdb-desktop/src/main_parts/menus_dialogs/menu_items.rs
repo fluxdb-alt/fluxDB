@@ -125,6 +125,7 @@ fn menu_icon(icon: &'static str, destructive: bool, colors: UiColors) -> gpui::A
         "broadcast" => Some(AppIcon::Broadcast),
         "database" => Some(AppIcon::Database),
         "pin" => Some(AppIcon::Pin),
+        "popout" => Some(AppIcon::Maximize),
         "query" | "terminal" => Some(AppIcon::Query),
         "users" => Some(AppIcon::Users),
         "file-sql" => Some(AppIcon::FileSql),
@@ -147,6 +148,7 @@ fn menu_icon(icon: &'static str, destructive: bool, colors: UiColors) -> gpui::A
         "collection" => Some(AppIcon::List),
         "schema" => Some(AppIcon::Schema),
         "up-down" => Some(AppIcon::ArrowUpDown),
+        "key" => Some(AppIcon::Key),
         _ => None,
     };
 
@@ -177,6 +179,9 @@ fn tab_menu_item(
             "tab-menu-item",
             menu_item_hash(ConnectionId(tab_id.0), icon, &label),
         ))
+        .when(matches!(action, Some(TabMenuAction::PopOut)), |this| {
+            this.debug_selector(|| "tab-menu-popout".into())
+        })
         .h(px(36.))
         .rounded(colors.radius_lg)
         .px_1p5()
@@ -198,8 +203,8 @@ fn tab_menu_item(
         .when_some(action, |this, action| {
             this.on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.handle_tab_menu_action(action, tab_id, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.handle_tab_menu_action(action, tab_id, window, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -244,6 +249,7 @@ fn tab_menu_icon(
     let mapped_icon = match icon {
         "copy" => Some(AppIcon::Copy),
         "pin" => Some(AppIcon::Pin),
+        "popout" => Some(AppIcon::Maximize),
         "x" => Some(AppIcon::Close),
         _ => None,
     };

@@ -21,6 +21,9 @@ pub enum DatabaseKind {
     /// SQL 表面接近 MySQL（反引号标识符、`LIMIT/OFFSET`），但不是 MySQL 协议族；
     /// 更新/删除是异步 mutation，行编辑与结构变更必须按能力单独判定。
     ClickHouse,
+    /// DuckDB：嵌入式分析引擎，无服务端，直接打开本地数据库文件或内存库，
+    /// 并可通过表函数直读 CSV/Parquet/JSON/Excel。
+    DuckDb,
 }
 
 impl DatabaseKind {
@@ -57,6 +60,7 @@ impl DatabaseKind {
                 | DatabaseKind::Dameng
                 | DatabaseKind::SqlServer
                 | DatabaseKind::Oracle
+                | DatabaseKind::DuckDb
         )
     }
 
@@ -167,15 +171,83 @@ pub struct ConnectionConfig {
 }
 
 impl ConnectionConfig {
-    /// 连接是否被标记为只读：SQLite 走 endpoint 标记，其它类型走显式 `options["read_only"]`。
+    /// 连接当前生效的写权限档位。
     ///
-    /// 连接器与业务层共用这一判定，避免各层对只读的定义漂移。
+    /// 由访问级别解析出的运行时标记判定。已绑定级别但尚未解析的配置按只读失败关闭；
+    /// 未绑定级别的原始配置（测试/内部构造）保持完全访问。旧配置只有只读布尔标记时
+    /// `false` 视为完全访问，保持历史行为。
+    pub fn write_access(&self) -> AccessWriteAccess {
+        self.options
+            .get(ACCESS_LEVEL_WRITE_ACCESS_OPTION)
+            .and_then(|value| AccessWriteAccess::from_option_value(value))
+            .or_else(|| {
+                self.options
+                    .get(ACCESS_LEVEL_READ_ONLY_OPTION)
+                    .map(|value| match value.as_str() {
+                        "true" => AccessWriteAccess::ReadOnly,
+                        "false" => AccessWriteAccess::Full,
+                        _ => AccessWriteAccess::ReadOnly,
+                    })
+            })
+            .unwrap_or_else(|| {
+                if self.options.contains_key(ACCESS_LEVEL_OPTION) {
+                    AccessWriteAccess::ReadOnly
+                } else {
+                    AccessWriteAccess::Full
+                }
+            })
+    }
+
+    /// 连接当前是否只读。
     pub fn is_read_only(&self) -> bool {
-        matches!(self.endpoint, Endpoint::SqliteFile { read_only: true, .. })
-            || self
+        self.write_access().is_read_only()
+    }
+
+    /// 按当前访问级别定义刷新运行时档位标记。
+    ///
+    /// 绑定到未知级别的连接按只读失败关闭。调用方负责在保存前剥离运行时键。
+    pub fn resolve_access_level(&mut self, levels: &[AccessLevel]) {
+        let Some(level_id) = self.options.get(ACCESS_LEVEL_OPTION).cloned() else {
+            self.options.remove(ACCESS_LEVEL_READ_ONLY_OPTION);
+            self.options.remove(ACCESS_LEVEL_WRITE_ACCESS_OPTION);
+            self.options.remove(LEGACY_ACCESS_LEVEL_UNLOCK_UNTIL_OPTION);
+            return;
+        };
+        let level = levels.iter().find(|level| level.id == level_id);
+        let write_access = level
+            .map(|level| level.write_access)
+            .unwrap_or(AccessWriteAccess::ReadOnly);
+        self.options.insert(
+            ACCESS_LEVEL_WRITE_ACCESS_OPTION.to_string(),
+            write_access.as_option_value().to_string(),
+        );
+        self.options.insert(
+            ACCESS_LEVEL_READ_ONLY_OPTION.to_string(),
+            if write_access.is_read_only() {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        );
+        // 历史定时解锁运行时标记一律清理，避免遗留状态影响判定。
+        self.options.remove(LEGACY_ACCESS_LEVEL_UNLOCK_UNTIL_OPTION);
+    }
+
+    pub fn access_level_id(&self) -> Option<&str> {
+        self.options.get(ACCESS_LEVEL_OPTION).map(String::as_str)
+    }
+
+    /// 忽略运行时只读标记后比较连接配置，用于持久化快照校验。
+    pub fn persisted_eq(&self, other: &Self) -> bool {
+        let strip = |config: &Self| {
+            let mut normalized = config.clone();
+            normalized
                 .options
-                .get("read_only")
-                .is_some_and(|value| value == "true")
+                .retain(|key, _| !is_runtime_access_option(key));
+            normalized
+        };
+        strip(self) == strip(other)
     }
 
     /// 若携带 Redis 档案，则把档案归一化进扁平的 `endpoint` / `options`，
@@ -596,6 +668,15 @@ impl ConnectionDraft {
 
 pub const SQLITE_ATTACHED_DATABASE_OPTION_PREFIX: &str = "sqlite.attach.";
 
+/// DuckDB 连接级启动配置：实例首次打开时执行一次初始化 SQL。
+pub const DUCKDB_INIT_SQL_OPTION: &str = "duckdb_init_sql";
+/// 可选 DuckLake 元数据目录（本地 catalog 文件或 postgres 连接串）。
+pub const DUCKDB_DUCKLAKE_CATALOG_OPTION: &str = "duckdb_ducklake_catalog";
+/// DuckLake 数据路径覆盖（可选；为空时使用 catalog 内记录的数据路径）。
+pub const DUCKDB_DUCKLAKE_DATA_PATH_OPTION: &str = "duckdb_ducklake_data_path";
+/// 单条 DuckDB 语句查询超时（秒，0 或缺省表示不设限）。
+pub const DUCKDB_QUERY_TIMEOUT_SECS_OPTION: &str = "duckdb_query_timeout_secs";
+
 pub fn sqlite_attached_database_option_key(database: &str) -> String {
     format!("{SQLITE_ATTACHED_DATABASE_OPTION_PREFIX}{database}")
 }
@@ -642,7 +723,10 @@ pub enum Endpoint {
     },
     SqliteFile {
         path: PathBuf,
-        read_only: bool,
+    },
+    /// DuckDB 本地数据库文件；路径为 `:memory:` 时使用内存库。
+    DuckDbFile {
+        path: PathBuf,
     },
     Uri {
         uri: String,

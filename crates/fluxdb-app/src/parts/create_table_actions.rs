@@ -260,7 +260,7 @@ fn table_action_sql_provider(database_kind: DatabaseKind) -> &'static dyn TableA
         DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
             &MYSQL_TABLE_ACTION_SQL_PROVIDER
         }
-        DatabaseKind::Sqlite => &SQLITE_TABLE_ACTION_SQL_PROVIDER,
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => &SQLITE_TABLE_ACTION_SQL_PROVIDER,
         DatabaseKind::SqlServer => &SQLSERVER_TABLE_ACTION_SQL_PROVIDER,
         DatabaseKind::Postgres | DatabaseKind::Kingbase => {
             &POSTGRES_TABLE_ACTION_SQL_PROVIDER

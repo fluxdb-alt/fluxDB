@@ -1,10 +1,11 @@
 fn sqlite_connection_options(config: &ConnectionConfig) -> fluxdb_core::Result<SqliteConnectOptions> {
-    let Endpoint::SqliteFile { path, read_only } = &config.endpoint else {
+    let Endpoint::SqliteFile { path } = &config.endpoint else {
         return Err(Error::new(
             ErrorKind::Connection,
             "SQLite 连接需要数据库文件路径",
         ));
     };
+    let read_only = config.is_read_only();
 
     if path.as_os_str().is_empty() {
         return Err(Error::new(ErrorKind::Connection, "SQLite 文件路径不能为空"));
@@ -14,7 +15,7 @@ fn sqlite_connection_options(config: &ConnectionConfig) -> fluxdb_core::Result<S
         return Ok(SqliteConnectOptions::new().in_memory(true));
     }
 
-    if *read_only && !path.exists() {
+    if read_only && !path.exists() {
         return Err(Error::new(
             ErrorKind::Connection,
             "SQLite 只读连接要求文件已存在",
@@ -33,8 +34,8 @@ fn sqlite_connection_options(config: &ConnectionConfig) -> fluxdb_core::Result<S
 
     Ok(SqliteConnectOptions::new()
         .filename(path)
-        .read_only(*read_only)
-        .create_if_missing(!*read_only))
+        .read_only(read_only)
+        .create_if_missing(!read_only))
 }
 
 async fn sqlite_connect(config: &ConnectionConfig) -> fluxdb_core::Result<sqlx::SqliteConnection> {
@@ -161,7 +162,7 @@ fn sqlite_create_database(
     if request.name.trim().is_empty() {
         return Err(Error::new(ErrorKind::Query, "数据库名称不能为空"));
     }
-    if matches!(&config.endpoint, Endpoint::SqliteFile { read_only: true, .. }) {
+    if config.is_read_only() {
         return Err(Error::new(ErrorKind::Permission, "只读 SQLite 连接不支持新建数据库"));
     }
 
@@ -1526,7 +1527,7 @@ mod sqlite_generated_column_tests {
             id: ConnectionId(1),
             name: "test".into(),
             kind: DatabaseKind::Sqlite,
-            endpoint: Endpoint::SqliteFile { path: path.clone(), read_only: false },
+            endpoint: Endpoint::SqliteFile { path: path.clone()},
             options: BTreeMap::new(),
             redis_profile: None,
             mysql_profile: None,

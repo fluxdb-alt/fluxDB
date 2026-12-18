@@ -55,7 +55,8 @@ type ByteRange = std::ops::Range<usize>;
 ///
 /// 自动包装优先取结构化输出，供可视化计划解析：
 /// MySQL 家族 `EXPLAIN FORMAT=JSON`、PostgreSQL 家族 `EXPLAIN (FORMAT JSON)`、
-/// SQLite `EXPLAIN QUERY PLAN`。用户手写的 `EXPLAIN` 原样执行，不二次包装。
+/// DuckDB `EXPLAIN (FORMAT JSON)`、SQLite `EXPLAIN QUERY PLAN`。
+/// 用户手写的 `EXPLAIN` 原样执行，不二次包装。
 pub(crate) fn explain_sql_text(statement: &str, kind: DatabaseKind) -> Option<String> {
     if fluxdb_app::policy_for(kind)?.explain_mode() != fluxdb_app::ExplainMode::Prefix {
         return None;
@@ -67,6 +68,7 @@ pub(crate) fn explain_sql_text(statement: &str, kind: DatabaseKind) -> Option<St
         "select" | "with" => Some(match kind {
             kind if kind.is_mysql_family() => format!("EXPLAIN FORMAT=JSON {text}"),
             kind if kind.is_postgres_family() => format!("EXPLAIN (FORMAT JSON) {text}"),
+            DatabaseKind::DuckDb => format!("EXPLAIN (FORMAT JSON) {text}"),
             DatabaseKind::Sqlite => format!("EXPLAIN QUERY PLAN {text}"),
             _ => format!("EXPLAIN {text}"),
         }),
@@ -378,6 +380,10 @@ mod statement_multibyte_safety_tests {
         );
         assert_eq!(
             explain_sql_text("SELECT 1", DatabaseKind::Postgres).as_deref(),
+            Some("EXPLAIN (FORMAT JSON) SELECT 1")
+        );
+        assert_eq!(
+            explain_sql_text("SELECT 1", DatabaseKind::DuckDb).as_deref(),
             Some("EXPLAIN (FORMAT JSON) SELECT 1")
         );
         assert_eq!(

@@ -312,6 +312,74 @@ impl ConnectionFormSpec for SqliteFormSpec {
     }
 }
 
+/// DuckDB 在文件路径之外支持 DuckLake 与实例启动 SQL；启动项保存在扁平 options。
+struct DuckDbFormSpec;
+
+impl ConnectionFormSpec for DuckDbFormSpec {
+    fn connection_fields(&self) -> &'static [ConnectionField] {
+        &[
+            ConnectionField::Name,
+            ConnectionField::SqlitePath,
+            ConnectionField::DuckDbDuckLakeCatalog,
+            ConnectionField::DuckDbDuckLakeDataPath,
+            ConnectionField::DuckDbInitSql,
+            ConnectionField::DuckDbQueryTimeout,
+        ]
+    }
+
+    fn build_into(&self, form: &NewConnectionForm, draft: &mut ConnectionDraft) {
+        for (key, value) in [
+            (
+                fluxdb_core::DUCKDB_DUCKLAKE_CATALOG_OPTION,
+                form.duckdb_ducklake_catalog.trim(),
+            ),
+            (
+                fluxdb_core::DUCKDB_DUCKLAKE_DATA_PATH_OPTION,
+                form.duckdb_ducklake_data_path.trim(),
+            ),
+            (
+                fluxdb_core::DUCKDB_INIT_SQL_OPTION,
+                form.duckdb_init_sql.trim(),
+            ),
+        ] {
+            if !value.is_empty() {
+                draft.options.insert(key.to_string(), value.to_string());
+            }
+        }
+        if let Ok(seconds) = form.duckdb_query_timeout_secs.trim().parse::<u32>()
+            && seconds > 0
+        {
+            draft.options.insert(
+                fluxdb_core::DUCKDB_QUERY_TIMEOUT_SECS_OPTION.to_string(),
+                seconds.to_string(),
+            );
+        }
+    }
+
+    fn apply_to_form(&self, config: &ConnectionConfig, form: &mut NewConnectionForm) {
+        form.duckdb_ducklake_catalog = config
+            .options
+            .get(fluxdb_core::DUCKDB_DUCKLAKE_CATALOG_OPTION)
+            .cloned()
+            .unwrap_or_default();
+        form.duckdb_ducklake_data_path = config
+            .options
+            .get(fluxdb_core::DUCKDB_DUCKLAKE_DATA_PATH_OPTION)
+            .cloned()
+            .unwrap_or_default();
+        form.duckdb_init_sql = config
+            .options
+            .get(fluxdb_core::DUCKDB_INIT_SQL_OPTION)
+            .cloned()
+            .unwrap_or_default();
+        form.duckdb_query_timeout_secs = config
+            .options
+            .get(fluxdb_core::DUCKDB_QUERY_TIMEOUT_SECS_OPTION)
+            .cloned()
+            .unwrap_or_else(|| "0".to_string());
+    }
+}
+
 static MYSQL_FORM_SPEC: MysqlFormSpec = MysqlFormSpec;
 static POSTGRES_FORM_SPEC: PostgresFormSpec = PostgresFormSpec;
 static REDIS_FORM_SPEC: RedisFormSpec = RedisFormSpec;
@@ -320,6 +388,7 @@ static SQLSERVER_FORM_SPEC: SqlServerFormSpec = SqlServerFormSpec;
 static MONGO_FORM_SPEC: MongoFormSpec = MongoFormSpec;
 static ORACLE_FORM_SPEC: OracleFormSpec = OracleFormSpec;
 static SQLITE_FORM_SPEC: SqliteFormSpec = SqliteFormSpec;
+static DUCKDB_FORM_SPEC: DuckDbFormSpec = DuckDbFormSpec;
 static CLICKHOUSE_FORM_SPEC: ClickHouseFormSpec = ClickHouseFormSpec;
 
 /// 按数据库类型取表单实现；MySQL 家族共用一份。
@@ -334,5 +403,6 @@ pub(crate) fn connection_form_spec(kind: DatabaseKind) -> &'static dyn Connectio
         DatabaseKind::Oracle => &ORACLE_FORM_SPEC,
         DatabaseKind::ClickHouse => &CLICKHOUSE_FORM_SPEC,
         DatabaseKind::Sqlite => &SQLITE_FORM_SPEC,
+        DatabaseKind::DuckDb => &DUCKDB_FORM_SPEC,
     }
 }

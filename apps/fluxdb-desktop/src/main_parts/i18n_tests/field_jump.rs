@@ -28,7 +28,6 @@ fn field_jump_locates_and_reveals_hidden_column(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("field_jump.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

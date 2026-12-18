@@ -255,7 +255,9 @@ fn first_level_tab_groups(state: &AppState) -> Vec<WorkspaceTabGroup> {
                     .connections
                     .iter()
                     .find(|connection| connection.config.id == scope.connection_id)
-                    .map(|connection| connection_config_color_hex(&connection.config.options).to_string())
+                    .map(|connection| {
+                        connection_title_color_hex(&state.settings, &connection.config).to_string()
+                    })
                     .unwrap_or_else(|| DEFAULT_CONNECTION_COLOR.to_string());
                 groups.push(WorkspaceTabGroup::Database {
                     connection_name: connection_name(state, scope.connection_id),
@@ -282,7 +284,9 @@ fn first_level_tab_groups(state: &AppState) -> Vec<WorkspaceTabGroup> {
                     .connections
                     .iter()
                     .find(|connection| connection.config.id == connection_id)
-                    .map(|connection| connection_config_color_hex(&connection.config.options).to_string())
+                    .map(|connection| {
+                        connection_title_color_hex(&state.settings, &connection.config).to_string()
+                    })
                     .unwrap_or_else(|| DEFAULT_CONNECTION_COLOR.to_string());
                 groups.push(WorkspaceTabGroup::RedisConnection {
                     connection_id,
@@ -921,7 +925,7 @@ fn connection_name(state: &AppState, connection_id: ConnectionId) -> String {
 fn connection_default_database(config: &ConnectionConfig) -> Option<String> {
     match &config.endpoint {
         Endpoint::Tcp { database, .. } => database.clone(),
-        Endpoint::SqliteFile { .. } => Some("main".to_string()),
+        Endpoint::SqliteFile { .. } | Endpoint::DuckDbFile { .. } => Some("main".to_string()),
         Endpoint::Uri { .. } => None,
     }
 }
@@ -932,7 +936,7 @@ fn tab_connection_color_hex<'a>(state: &'a AppState, tab: &TabState) -> Option<&
         .connections
         .iter()
         .find(|connection| connection.config.id == scope.connection_id)
-        .map(|connection| connection_config_color_hex(&connection.config.options))
+        .map(|connection| connection_title_color_hex(&state.settings, &connection.config))
 }
 
 /// 连接色只用于页签身份标记；近黑色在暗色主题里改用中性前景，避免细线消失。

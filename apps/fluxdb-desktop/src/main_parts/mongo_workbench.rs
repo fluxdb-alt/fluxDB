@@ -70,7 +70,9 @@ fn mongo_workbench_content(
         .connections
         .iter()
         .find(|connection| connection.config.id == workbench.connection_id)
-        .map(|connection| connection_config_color_hex(&connection.config.options))
+        .map(|connection| {
+            connection_title_color_hex(&this.controller.state().settings, &connection.config)
+        })
         .map(connection_color_rgba)
         .unwrap_or_else(|| connection_color_rgba(DEFAULT_CONNECTION_COLOR));
     // 编辑器高度来自持久化占比（与 Redis 同一套夹取规则：上下都有像素下限）。

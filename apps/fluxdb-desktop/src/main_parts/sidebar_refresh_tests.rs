@@ -8,7 +8,6 @@ mod sidebar_refresh_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: Endpoint::SqliteFile {
                 path: PathBuf::from(":memory:"),
-                read_only: false,
             },
             options: Default::default(),
             redis_profile: None,
@@ -119,5 +118,19 @@ mod sidebar_refresh_tests {
             &[],
             &missing
         ));
+    }
+
+    #[test]
+    fn duckdb_hides_unsupported_groups() {
+        let groups = ObjectGroup::for_kind(DatabaseKind::DuckDb);
+        assert_eq!(
+            groups,
+            &[
+                ObjectGroup::Tables,
+                ObjectGroup::Views,
+                ObjectGroup::Queries,
+                ObjectGroup::ErDiagram,
+            ]
+        );
     }
 }

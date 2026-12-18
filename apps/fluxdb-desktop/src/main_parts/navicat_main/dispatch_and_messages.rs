@@ -1,5 +1,13 @@
 impl NavicatMain {
     pub(crate) fn dispatch(&mut self, command: AppCommand, cx: &mut Context<Self>) -> AppEvent {
+        if self.popout_window && is_popout_blocked_command(&command) {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return AppEvent::TabActivated(self.controller.state().active_tab.unwrap_or(TabId(0)));
+        }
         self.capture_ai_chat_tab_source(&command);
         self.sync_settings_tab_dirty();
         if matches!(&command, AppCommand::ConfirmCloseDirtyTab(tab_id) if self.is_settings_tab(*tab_id))
@@ -32,11 +40,11 @@ impl NavicatMain {
             .iter()
             .map(|tab| tab.id)
             .collect::<Vec<_>>();
-        if current_tabs != previous_tabs {
+        if !self.popout_window && current_tabs != previous_tabs {
             // 标签结构变化立即落盘；草稿文本在退出时统一保存。
             self.save_workspace_snapshot();
         }
-        if self.controller.state().query_history != previous_query_history {
+        if !self.popout_window && self.controller.state().query_history != previous_query_history {
             let _ = self.storage.save_query_history(
                 &self
                     .controller
@@ -47,7 +55,7 @@ impl NavicatMain {
                     .collect::<Vec<_>>(),
             );
         }
-        if self.controller.state().redis_workbench_history != previous_redis_history {
+        if !self.popout_window && self.controller.state().redis_workbench_history != previous_redis_history {
             let _ = self.storage.save_redis_workbench_history(
                 &self
                     .controller
@@ -112,6 +120,10 @@ impl NavicatMain {
     /// 完成后经 `cx.notify()` 补显。
     fn load_persisted_history_in_background(&mut self, cx: &mut Context<Self>) {
         if self.persisted_history_loaded {
+            return;
+        }
+        if self.popout_window {
+            self.persisted_history_loaded = true;
             return;
         }
         self.persisted_history_loaded = true;
@@ -1500,7 +1512,14 @@ impl NavicatMain {
                 self.er_search_sel.remove(tab_id);
                 self.er_group.remove(tab_id);
                 self.er_custom_groups.remove(tab_id);
+                self.er_group_positions.remove(tab_id);
                 self.er_group_inputs.remove(tab_id);
+                self.er_group_dialog_open.remove(tab_id);
+                self.er_group_dialog_focus.remove(tab_id);
+                self.er_group_table_inputs.remove(tab_id);
+                self.er_group_table_subs.remove(tab_id);
+                self.er_group_table_query.remove(tab_id);
+                self.er_group_members_only.remove(tab_id);
                 self.er_group_built.remove(tab_id);
                 self.er_canvas.borrow_mut().er_minimap_rect.remove(tab_id);
                 self.er_export_open.remove(tab_id);

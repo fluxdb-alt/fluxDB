@@ -163,7 +163,10 @@ fn tab_view_with_context(
         TabKind::DataEditor(editor) => Some(editor.object.name.clone()),
         _ => None,
     };
-    let is_table_tab = table_name.is_some();
+    let supports_context_menu = matches!(
+        tab.kind,
+        TabKind::DataEditor(_) | TabKind::QueryEditor(_)
+    );
     let pane_count = match &tab.kind {
         TabKind::QueryEditor(editor) => editor.pane_count(),
         _ => 1,
@@ -249,7 +252,7 @@ fn tab_view_with_context(
             this.drop_tab_after(drag.tab_id, tab_id, cx);
             cx.stop_propagation();
         }))
-        .when(is_table_tab, |this| {
+        .when(supports_context_menu, |this| {
             this.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -476,11 +479,13 @@ fn tab_title(tab: &TabState, show_database_context: bool) -> String {
     let prefix = if tab.dirty { "* " } else { "" };
     let title = localized_tab_title(tab);
     match &tab.kind {
-        TabKind::DataEditor(editor) if show_database_context => format!(
-            "{prefix}{}@{}",
-            title,
-            editor.object.database.as_deref().unwrap_or("main")
-        ),
+        TabKind::DataEditor(editor) if show_database_context && editor.local_file.is_none() => {
+            format!(
+                "{prefix}{}@{}",
+                title,
+                editor.object.database.as_deref().unwrap_or("main")
+            )
+        }
         _ => format!("{prefix}{title}"),
     }
 }
@@ -850,6 +855,7 @@ fn sidebar(
                         .cursor_pointer()
                         .hover(move |style| style.bg(colors.hover))
                         .id("sidebar-add-connection")
+                        .debug_selector(|| "sidebar-add-connection".into())
                         .tooltip(move |window, cx| {
                             Tooltip::new(tr("app.sidebar.new_mysql_connection")).build(window, cx)
                         })

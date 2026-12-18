@@ -110,14 +110,19 @@ impl NavicatMain {
         let Some(graph) = self.er_graphs.get(&tab) else {
             return ErLayoutResult::new();
         };
-        let layout = er_relation_layout(&graph.tables, &graph.edges);
-        let pinned = self
+        let group = self.er_group.get(&tab).cloned().unwrap_or(None);
+        let display = self.er_display_group_graph(tab, graph, &group);
+        let layout = er_relation_layout(&display.tables, &display.edges);
+        let pinned: BTreeSet<String> = self
             .er_canvas
             .borrow()
             .er_pinned
             .get(&tab)
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|name| display.tables.iter().any(|t| &t.name == name))
+            .collect();
         let candidates: ErLayoutResult = layout
             .iter()
             .filter(|(name, _)| !pinned.contains(*name))
@@ -149,7 +154,9 @@ impl NavicatMain {
         let Some(graph) = self.er_graphs.get(&tab) else {
             return false;
         };
-        let layout = er_relation_layout(&graph.tables, &graph.edges);
+        let group = self.er_group.get(&tab).cloned().unwrap_or(None);
+        let display = self.er_display_group_graph(tab, graph, &group);
+        let layout = er_relation_layout(&display.tables, &display.edges);
         let pinned = self
             .er_canvas
             .borrow()
@@ -170,7 +177,7 @@ impl NavicatMain {
         let mut blockers = self.er_obstacle_rects(tab, &sizes, &pinned);
         let mut accepted: BTreeMap<String, (f32, f32)> = BTreeMap::new();
         let mut movable: BTreeSet<String> = BTreeSet::new();
-        let mut names: Vec<&str> = graph.tables.iter().map(|t| t.name.as_str()).collect();
+        let mut names: Vec<&str> = display.tables.iter().map(|t| t.name.as_str()).collect();
         names.sort_unstable();
         for name in names {
             if pinned.contains(name) {
@@ -311,9 +318,7 @@ impl NavicatMain {
         if cw <= 0.0 || ch <= 0.0 {
             return;
         }
-        let viewport = fit_viewport_to_bbox_with_floor(
-            min_x, min_y, max_x, max_y, cw, ch, ER_COLLAPSE_SCALE,
-        );
+        let viewport = fit_viewport_to_bbox(min_x, min_y, max_x, max_y, cw, ch);
         self.er_canvas.borrow_mut().er_viewports.insert(tab, viewport);
         self.er_fit_done.insert(tab);
     }
@@ -433,24 +438,83 @@ impl NavicatMain {
                 }
             }
         }
-        let scene = build_er_scene(&display, &layout);
+        let cardinalities = self
+            .er_relationships
+            .get(&tab)
+            .map(|rels| er_logical_cardinality_map(rels))
+            .unwrap_or_default();
+        let scene = build_er_scene(&display, &layout, &cardinalities);
         self.er_scenes.insert(tab, Rc::new(scene));
         self.er_group_built.insert(tab, group);
     }
 
-    /// 设置分组（None=全部；Some(schema)=进入该 schema 组）：重建场景，标记已交互。
+    /// 目标分组的紧凑布局坐标（仅含该分组展示表）。
+    fn er_group_layout_positions(
+        &self,
+        tab: TabId,
+        graph: &ErGraphData,
+        group: &Option<String>,
+    ) -> BTreeMap<String, (f32, f32)> {
+        let display = self.er_display_group_graph(tab, graph, group);
+        er_relation_layout(&display.tables, &display.edges)
+            .into_iter()
+            .map(|(name, (x, y, _))| (name, (x, y)))
+            .collect()
+    }
+
+    /// 设置分组（None=全部；Some(schema)=进入该 schema 组）：切换按组坐标并重建场景，
+    /// 适配当前组范围后持久化。不同分组坐标互不覆盖，避免组内表沿用全图坐标而分散。
     fn er_set_group(&mut self, tab: TabId, group: Option<String>) {
+        let previous = self.er_group.get(&tab).cloned().unwrap_or(None);
+        if previous != group {
+            let current = self
+                .er_canvas
+                .borrow()
+                .er_scene_positions
+                .get(&tab)
+                .cloned()
+                .unwrap_or_default();
+            self.er_group_positions
+                .entry(tab)
+                .or_default()
+                .insert(previous, current);
+            let cached = self
+                .er_group_positions
+                .get(&tab)
+                .and_then(|groups| groups.get(&group))
+                .cloned();
+            let positions = cached.unwrap_or_else(|| {
+                self.er_graphs
+                    .get(&tab)
+                    .map(|graph| self.er_group_layout_positions(tab, graph, &group))
+                    .unwrap_or_default()
+            });
+            self.er_canvas
+                .borrow_mut()
+                .er_scene_positions
+                .insert(tab, positions);
+        }
         self.er_group.insert(tab, group);
         self.er_rebuild_scene(tab);
         self.mark_er_interacted(tab);
+        self.er_fit_scope(tab);
         // 折叠态是视图状态：变化即持久化（重启可恢复，§十）。
         self.er_save_view_state(tab);
     }
 
-    fn er_add_selected_to_custom_group(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        let name = self.er_group_inputs.get(&tab)
-            .map(|input| input.read(cx).value().trim().to_string()).unwrap_or_default();
-        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+    /// 新建自定义分组：名称校验通过后创建；画布已选中表则一并加入。
+    fn er_create_custom_group(
+        &mut self,
+        tab: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .er_group_inputs
+            .get(&tab)
+            .map(|input| input.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if !er_custom_group_name_valid(&name) {
             self.show_message(
                 tr("app.er_view.group_name_invalid"),
                 AppMessageKind::Warning,
@@ -458,46 +522,130 @@ impl NavicatMain {
             );
             return;
         }
-        let Some(selected) = self.er_canvas.borrow().er_selected_table.get(&tab).cloned().flatten() else {
+        if self
+            .er_custom_groups
+            .get(&tab)
+            .is_some_and(|groups| groups.contains_key(&name))
+        {
             self.show_message(
-                tr("app.er_view.select_table_first"),
+                tr("app.er_view.group_exists").replace("%{name}", &name),
                 AppMessageKind::Warning,
                 cx,
             );
             return;
-        };
-        if !self.er_graphs.get(&tab).is_some_and(|g| g.tables.iter().any(|t| t.name == selected)) {
-            return;
         }
-        self.er_custom_groups.entry(tab).or_default().entry(name.clone()).or_default().insert(selected);
+        let selected = self
+            .er_canvas
+            .borrow()
+            .er_selected_table
+            .get(&tab)
+            .cloned()
+            .flatten()
+            .filter(|table| {
+                self.er_graphs
+                    .get(&tab)
+                    .is_some_and(|g| g.tables.iter().any(|t| &t.name == table))
+            });
+        let mut members = BTreeSet::new();
+        if let Some(table) = selected {
+            members.insert(table);
+        }
+        self.er_custom_groups
+            .entry(tab)
+            .or_default()
+            .insert(name.clone(), members);
+        if let Some(input) = self.er_group_inputs.get(&tab) {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
         self.er_set_group(tab, Some(format!("\0custom:{name}")));
         cx.notify();
     }
 
-    fn er_delete_empty_custom_group(&mut self, tab: TabId, name: &str, cx: &mut Context<Self>) {
-        let Some(groups) = self.er_custom_groups.get_mut(&tab) else { return; };
-        if groups.get(name).is_some_and(|members| !members.is_empty()) { return; }
-        if groups.remove(name).is_some() {
-            self.er_set_group(tab, None);
-            cx.notify();
-        }
-    }
-
-    fn er_remove_selected_from_custom_group(&mut self, tab: TabId, name: &str, cx: &mut Context<Self>) {
-        let Some(selected) = self.er_canvas.borrow().er_selected_table.get(&tab).cloned().flatten() else {
-            self.show_message(
-                tr("app.er_view.select_group_table_first"),
-                AppMessageKind::Warning,
-                cx,
-            );
+    /// 在指定自定义分组中添加/移出单张表；若该组正在显示则重建场景。
+    fn er_toggle_custom_group_table(
+        &mut self,
+        tab: TabId,
+        group: &str,
+        table: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(groups) = self.er_custom_groups.get_mut(&tab) else {
             return;
         };
-        if let Some(members) = self.er_custom_groups.get_mut(&tab).and_then(|groups| groups.get_mut(name)) {
-            members.remove(&selected);
-            self.er_rebuild_scene(tab);
-            self.er_save_view_state(tab);
-            cx.notify();
+        let Some(members) = groups.get_mut(group) else {
+            return;
+        };
+        let removed = members.remove(table);
+        if !removed {
+            if !self
+                .er_graphs
+                .get(&tab)
+                .is_some_and(|g| g.tables.iter().any(|t| t.name == table))
+            {
+                return;
+            }
+            members.insert(table.to_string());
         }
+        let key = format!("\0custom:{group}");
+        let active = self.er_group.get(&tab).cloned().flatten();
+        if active.as_deref() == Some(key.as_str()) {
+            if removed
+                && self
+                    .er_canvas
+                    .borrow()
+                    .er_selected_table
+                    .get(&tab)
+                    .cloned()
+                    .flatten()
+                    .as_deref()
+                    == Some(table)
+            {
+                self.er_canvas.borrow_mut().er_selected_table.insert(tab, None);
+            }
+            self.er_rebuild_scene(tab);
+        }
+        self.er_save_view_state(tab);
+        cx.notify();
+    }
+
+    /// 删除自定义分组；若正查看该组则退回「全部」。
+    fn er_delete_custom_group(&mut self, tab: TabId, group: &str, cx: &mut Context<Self>) {
+        let key = format!("\0custom:{group}");
+        let Some(groups) = self.er_custom_groups.get_mut(&tab) else {
+            return;
+        };
+        if groups.remove(group).is_none() {
+            return;
+        }
+        let was_active = self.er_group.get(&tab).and_then(|g| g.as_deref()) == Some(key.as_str());
+        if was_active {
+            self.er_set_group(tab, None);
+        } else {
+            self.er_save_view_state(tab);
+        }
+        self.show_message(
+            tr("app.er.group_deleted").replace("%{name}", group),
+            AppMessageKind::Info,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn er_close_group_dialog(
+        &mut self,
+        tab: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.er_group_dialog_open.remove(&tab);
+        self.er_group_dialog_focus.remove(&tab);
+        if let Some(input) = self.er_group_table_inputs.get(&tab) {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.er_group_table_query.remove(&tab);
+        self.er_group_members_only.remove(&tab);
+        self.focus_handle.focus(window, cx);
+        cx.notify();
     }
 
     /// 把当前 tab 的分组/固定/坐标写入持久化（按 scope key）。
@@ -515,13 +663,34 @@ impl NavicatMain {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let positions: Vec<(String, f32, f32)> = self
+        let current_positions = self
             .er_canvas
             .borrow()
             .er_scene_positions
             .get(&tab)
-            .map(|m| m.iter().map(|(n, (x, y))| (n.clone(), *x, *y)).collect())
+            .cloned()
             .unwrap_or_default();
+        let positions: Vec<(String, f32, f32)> = current_positions
+            .iter()
+            .map(|(n, (x, y))| (n.clone(), *x, *y))
+            .collect();
+        let mut group_positions_cache = self
+            .er_group_positions
+            .get(&tab)
+            .cloned()
+            .unwrap_or_default();
+        group_positions_cache.insert(group.clone(), current_positions);
+        let group_positions = group_positions_cache
+            .into_iter()
+            .map(|(group, map)| {
+                (
+                    group.unwrap_or_default(),
+                    map.into_iter()
+                        .map(|(name, (x, y))| (name, x, y))
+                        .collect(),
+                )
+            })
+            .collect();
         // 视口（平移/缩放）也是必要视图状态：与坐标一同持久化，重启后平移/缩放一致（§三）。
         let view_port = self
             .er_canvas
@@ -550,6 +719,7 @@ impl NavicatMain {
                     .collect(),
                 pinned,
                 positions,
+                group_positions,
                 view_port,
             },
         );
@@ -644,13 +814,37 @@ impl NavicatMain {
         if let Some(group) = &s.group {
             self.er_group.insert(tab, Some(group.clone()));
         }
-        if !s.positions.is_empty() && !self.er_canvas.borrow().er_scene_positions.contains_key(&tab) {
+        // 先恢复其他分组的坐标快照，再以当前组 positions 覆盖当前组，保证当前视图优先。
+        for (key, list) in &s.group_positions {
+            let group_key = if key.is_empty() { None } else { Some(key.clone()) };
+            let map: BTreeMap<String, (f32, f32)> = list
+                .iter()
+                .map(|(n, x, y)| (n.clone(), (*x, *y)))
+                .collect();
+            self.er_group_positions
+                .entry(tab)
+                .or_default()
+                .insert(group_key, map);
+        }
+        let current_group = self.er_group.get(&tab).cloned().unwrap_or(None);
+        // 旧版本分组视图沿用全图坐标（没有按组坐标快照）；切组后按紧凑布局重建，
+        // 不把旧的全图散落坐标继续当作分组坐标。
+        let legacy_group_positions = current_group
+            .as_ref()
+            .is_some_and(|group| !s.group_positions.contains_key(group.as_str()));
+        if !s.positions.is_empty() && !legacy_group_positions {
             let pos: BTreeMap<String, (f32, f32)> = s
                 .positions
                 .iter()
                 .map(|(n, x, y)| (n.clone(), (*x, *y)))
                 .collect();
-            self.er_canvas.borrow_mut().er_scene_positions.insert(tab, pos);
+            if !self.er_canvas.borrow().er_scene_positions.contains_key(&tab) {
+                self.er_canvas.borrow_mut().er_scene_positions.insert(tab, pos.clone());
+            }
+            self.er_group_positions
+                .entry(tab)
+                .or_default()
+                .insert(current_group, pos);
         }
         if !s.pinned.is_empty() {
             self.er_canvas.borrow_mut().er_pinned.insert(tab, s.pinned.iter().cloned().collect());
@@ -733,8 +927,18 @@ impl NavicatMain {
             return false;
         };
         let (cw, ch) = self.er_canvas.borrow().er_canvas_sizes.get(&tab).copied().unwrap_or((960.0, 640.0));
-        let wx = min_x + nx.clamp(0.0, 1.0) * (max_x - min_x).max(1.0);
-        let wy = min_y + ny.clamp(0.0, 1.0) * (max_y - min_y).max(1.0);
+        let (ow, oh) = self
+            .er_canvas
+            .borrow()
+            .er_minimap_rect
+            .get(&tab)
+            .map(|&(_, _, w, h)| (w, h))
+            .unwrap_or((ER_MINIMAP_W, ER_MINIMAP_H));
+        let (scale, off_x, off_y) =
+            er_minimap_transform(min_x, min_y, max_x, max_y, ow, oh);
+        let inv = 1.0 / scale.max(1e-6);
+        let wx = (min_x + (nx.clamp(0.0, 1.0) * ow - off_x) * inv).clamp(min_x, max_x);
+        let wy = (min_y + (ny.clamp(0.0, 1.0) * oh - off_y) * inv).clamp(min_y, max_y);
         let mut canvas = self.er_canvas.borrow_mut();
         let vp = canvas.er_viewports.entry(tab).or_default();
         let sc = vp.safe_scale();
@@ -746,3 +950,25 @@ impl NavicatMain {
     }
 }
 
+
+
+/// 自定义分组名称规则：1–64 字符且不含控制字符。
+fn er_custom_group_name_valid(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty() && trimmed.chars().count() <= 64 && !name.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod er_group_tests {
+    use super::er_custom_group_name_valid;
+
+    #[test]
+    fn custom_group_name_validation() {
+        assert!(er_custom_group_name_valid("订单"));
+        assert!(er_custom_group_name_valid(&"a".repeat(64)));
+        assert!(!er_custom_group_name_valid(""));
+        assert!(!er_custom_group_name_valid("   "));
+        assert!(!er_custom_group_name_valid(&"a".repeat(65)));
+        assert!(!er_custom_group_name_valid("bad\nname"));
+    }
+}

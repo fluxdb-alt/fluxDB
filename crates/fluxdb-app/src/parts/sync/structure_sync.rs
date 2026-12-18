@@ -126,7 +126,7 @@ impl AppController {
             self.sync_endpoint_configs(&request.source, &request.target)?;
         ensure_data_sync_comparable(&source_config, &target_config)?;
         ensure_structure_sync_kinds(source_config.kind, target_config.kind)?;
-        crate::ensure_read_only_allows(&target_config, WriteIntent::Mutation)?;
+        crate::ensure_read_only_allows(&target_config, WriteIntent::AdminMutation)?;
         let cross_type = !structure_kinds_compatible(source_config.kind, target_config.kind);
 
         let source_tables = inventory::endpoint_tables(self, &request.source)?;

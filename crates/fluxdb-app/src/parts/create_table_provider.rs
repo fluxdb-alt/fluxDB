@@ -100,7 +100,7 @@ pub fn create_table_provider(kind: DatabaseKind) -> &'static dyn CreateTableProv
         DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
             &MYSQL_CREATE_TABLE_PROVIDER
         }
-        DatabaseKind::Sqlite => &SQLITE_CREATE_TABLE_PROVIDER,
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => &SQLITE_CREATE_TABLE_PROVIDER,
         DatabaseKind::Postgres | DatabaseKind::Kingbase => &POSTGRES_CREATE_TABLE_PROVIDER,
         DatabaseKind::Dameng => &DAMENG_CREATE_TABLE_PROVIDER,
         DatabaseKind::SqlServer => &SQLSERVER_CREATE_TABLE_PROVIDER,

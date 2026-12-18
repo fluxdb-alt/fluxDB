@@ -451,6 +451,47 @@ pub trait Connector {
         Err(Error::new(ErrorKind::Unsupported, "暂不支持导出预览"))
     }
 
+    /// 读取由本地文件生成的只读源查询，并应用排序/筛选/分页。
+    ///
+    /// `source_sql` 由应用层按已知文件类型生成，只读且不含用户输入拼接；
+    /// 筛选表达式仍须由连接器绑定参数，不能内联进 SQL。
+    fn load_local_file_data(
+        &self,
+        _: &str,
+        _: u64,
+        _: u64,
+        _: &[SortSpec],
+        _: &[FilterSpec],
+        _: Option<&FilterExpression>,
+    ) -> Result<DataPage> {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "该连接暂不支持直接读取本地数据文件",
+        ))
+    }
+    /// 统计本地文件源查询在筛选条件下的总行数；不读取数据行。
+    fn count_local_file_data(&self, _: &str, _: &FilterExpression) -> Result<u64> {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "该连接暂不支持统计本地数据文件行数",
+        ))
+    }
+    /// 把数据页改动写回本地数据文件；仅 CSV/TSV/TXT 与 JSON/JSONL/NDJSON 文本表格支持。
+    ///
+    /// `expected` 是打开/上次保存时记录的文件版本标记，实现必须先复核再原子替换，
+    /// 发现外部修改时拒绝覆盖。返回保存后的新版本标记。
+    fn apply_local_file_changes(
+        &self,
+        _path: &std::path::Path,
+        _source_sql: &str,
+        _changes: &DataChangeSet,
+        _expected: &LocalFileStamp,
+    ) -> Result<LocalFileStamp> {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "该连接暂不支持保存本地数据文件修改",
+        ))
+    }
     /// 统计满足统一筛选表达式的总行数；不读取数据行。
     ///
     /// 默认不支持：调用方必须能区分「未实现」与「0 行」，不能静默按全表计数。

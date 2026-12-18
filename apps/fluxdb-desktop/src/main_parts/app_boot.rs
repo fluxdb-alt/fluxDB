@@ -3235,6 +3235,22 @@ fn navicat_main_new(
         .table_folder_assignments
         .clone();
     let settings_editor_draft = controller.state().settings.clone();
+    let access_level_name_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.access_level_name")));
+    let access_level_color_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("app.placeholder.access_level_color")));
+    let access_level_color_subscription = cx.subscribe(
+        &access_level_color_input,
+        |this: &mut NavicatMain, input, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                let value = input.read(cx).value().trim().to_string();
+                if let Some(editor) = &mut this.access_level_editor {
+                    editor.color = value;
+                    cx.notify();
+                }
+            }
+        },
+    );
     // 字体列表只取一次：系统字体集合在应用运行期变化很少，设置页重绘时
     // 重建几百项既浪费又会重置搜索/滚动位置。
     let mut system_fonts = cx.text_system().all_font_names();
@@ -3344,6 +3360,8 @@ fn navicat_main_new(
         er_port_hover: BTreeMap::new(),
         er_frame_nodes: BTreeMap::new(),
         er_frame_edges: BTreeMap::new(),
+        er_hover_table: BTreeMap::new(),
+        er_hover_edge: BTreeMap::new(),
         er_field_highlights: BTreeMap::new(),
         er_minimap_rect: BTreeMap::new(),
     }));
@@ -3481,7 +3499,14 @@ fn navicat_main_new(
         er_search_sel: BTreeMap::new(),
         er_group: BTreeMap::new(),
         er_custom_groups: BTreeMap::new(),
+        er_group_positions: BTreeMap::new(),
         er_group_inputs: BTreeMap::new(),
+        er_group_dialog_open: BTreeSet::new(),
+        er_group_dialog_focus: BTreeMap::new(),
+        er_group_table_inputs: BTreeMap::new(),
+        er_group_table_subs: BTreeMap::new(),
+        er_group_table_query: BTreeMap::new(),
+        er_group_members_only: BTreeSet::new(),
         er_group_built: BTreeMap::new(),
         er_export_open: BTreeSet::new(),
         er_export_sel: BTreeMap::new(),
@@ -3743,6 +3768,9 @@ fn navicat_main_new(
         backup_pending_metas: BTreeMap::new(),
         pending_delete_backup: None,
         pending_exit_confirm: false,
+        popout_window: false,
+        popout_tab_id: None,
+        popout_close_scheduled: false,
         object_list_search_input,
         _object_list_search_subscription: object_list_search_subscription,
         _object_list_load_tasks: BTreeMap::new(),
@@ -4386,6 +4414,10 @@ fn navicat_main_new(
         pending_ai_session_rename: None,
         ai_model_test_debug_pending: debug_ai_model_test_requested(),
         settings_editor_draft,
+        access_level_name_input,
+        access_level_color_input,
+        _access_level_color_subscription: access_level_color_subscription,
+        access_level_editor: None,
         settings_dangerous_actions_collapsed: false,
         // 备份默认展开（常用），客户端默认折叠（标题右侧有状态摘要）。
         settings_data_groups_collapsed: SettingsDataGroupsCollapsed {

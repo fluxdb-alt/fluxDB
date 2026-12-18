@@ -1837,7 +1837,10 @@ mod mongo_shell_tests {
         let mut config = unreachable_config();
         config
             .options
-            .insert("read_only".to_string(), "true".to_string());
+            .insert(
+                fluxdb_core::ACCESS_LEVEL_READ_ONLY_OPTION.to_string(),
+                "true".to_string(),
+            );
         for statement in [
             r#"db.events.insertOne({a: 1})"#,
             r#"db.events.updateMany({}, {$set: {a: 2}})"#,

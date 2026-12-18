@@ -164,6 +164,7 @@ impl AppController {
             | AppCommand::FinishUserAdminPgObjectGrantsLoad { .. } => self.dispatch_pg_user_admin_command(command),
             AppCommand::OpenObjectList(..)
             | AppCommand::OpenDataEditor(..)
+            | AppCommand::OpenLocalDataFile { .. }
             | AppCommand::OpenBackupList(..)
             | AppCommand::OpenErDiagram(..)
             | AppCommand::OpenQueryEditor(..)
@@ -802,6 +803,10 @@ impl AppController {
                         }
                         editor.page = Some(page.clone());
                         editor.original_page = Some(page.clone());
+                        editor.local_file_stamp = editor
+                            .local_file
+                            .as_deref()
+                            .and_then(|path| local_file_stamp(path).ok());
                         editor.changes = None;
                         editor.editing_cell = None;
                         editor.cell_detail_panel = CellDetailPanelState::default();
@@ -2289,6 +2294,7 @@ impl AppController {
             }
             AppCommand::SaveSettings(settings) => {
                 self.state.settings = settings;
+                self.refresh_connection_access_levels();
                 // MCP 端口可配置：若端点已启用，按新端口重启监听。
                 self.sync_mcp_http_endpoint();
                 AppEvent::SettingsSaved
@@ -2305,6 +2311,23 @@ impl AppController {
             _ => self.dispatch_table_command(command),
         }
     }
+
+    /// 设置中的访问级别变化后刷新所有连接的运行时策略；生效写权限档位变化时释放旧会话。
+    fn refresh_connection_access_levels(&mut self) {
+        let levels = self.state.settings.access_levels.clone();
+        for connection in &mut self.state.connections {
+            let id = connection.config.id;
+            let before_access = connection.config.write_access();
+            connection.config.resolve_access_level(&levels);
+            if before_access != connection.config.write_access() {
+                fluxdb_connectors::pg_close_connection_sessions(id);
+                fluxdb_connectors::sqlserver_close_connection_sessions(id);
+                fluxdb_connectors::duckdb_close_connection_sessions(id);
+                fluxdb_connectors::mongo_close_connection_client(id);
+            }
+        }
+    }
+
 }
 
 impl AppController {
@@ -2369,6 +2392,10 @@ impl AppController {
                     editor.connection_id,
                     fluxdb_core::QuerySessionId(tab.id.0),
                 );
+                fluxdb_connectors::duckdb_close_query_session(
+                    editor.connection_id,
+                    fluxdb_core::QuerySessionId(tab.id.0),
+                );
                 settle_closed_query_history(
                     &mut self.state.query_history,
                     editor.connection_id,
@@ -2414,6 +2441,10 @@ impl AppController {
             fluxdb_core::QuerySessionId(tab_id.0),
         );
         fluxdb_connectors::sqlserver_close_query_session(
+            connection_id,
+            fluxdb_core::QuerySessionId(tab_id.0),
+        );
+        fluxdb_connectors::duckdb_close_query_session(
             connection_id,
             fluxdb_core::QuerySessionId(tab_id.0),
         );
@@ -2605,7 +2636,7 @@ impl AppController {
             DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
                 create_table_mysql_trigger_statements(&create)
             }
-            DatabaseKind::Sqlite => create_table_sqlite_trigger_statements(&create),
+            DatabaseKind::Sqlite | DatabaseKind::DuckDb => create_table_sqlite_trigger_statements(&create),
             _ => Ok(Vec::new()),
         }
         .map_err(|message| Error::new(ErrorKind::Query, message))?;
@@ -2762,4 +2793,5 @@ fn first_successful_result_summary(
     execution.summaries.iter().find(|summary| {
         summary.kind == fluxdb_core::QueryStatementKind::ResultSet && summary.success
     })
+
 }

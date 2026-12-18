@@ -129,7 +129,8 @@
     "undo": "撤销",
     "confirm": "确认",
     "create": "新建",
-    "message_separator": "："
+    "message_separator": "：",
+    "edit": "编辑"
   },
   "placeholder": {
     "auto_generate": "留空自动生成",
@@ -190,7 +191,9 @@
     "choice_value": "值",
     "sort_fields": "<Field> ASC, <Field> DESC",
     "line_height_example": "14",
-    "maxlen": "MAXLEN"
+    "maxlen": "MAXLEN",
+    "access_level_name": "级别名称",
+    "access_level_color": "#RRGGBB"
   },
   "context": {
     "backup": "备份",
@@ -201,6 +204,7 @@
     "close_all_tabs": "关闭全部标签页",
     "close_other_tabs": "关闭其他标签页",
     "close_tab": "关闭标签页",
+    "open_in_new_window": "在新窗口中打开",
     "copied_cell": "已复制单元格",
     "copied_field_name": "已复制字段名称",
     "copy": "复制",
@@ -289,6 +293,7 @@
     "sync_run_log": "数据同步记录"
   },
   "confirm": {
+    "apply_local_file_changes_summary": "即将把 %{changes} 处修改写回本地文件。",
     "apply_changes_summary": "即将提交 %{changes} 处修改，执行 %{statements} 条 SQL。",
     "apply_changes_title": "提交更改",
     "close_connection_title": "关闭连接",
@@ -645,7 +650,6 @@
     "title": "第 %{row} 行详情"
   },
   "er": {
-    "add_selected_to_group": "将选中表加入组",
     "all_groups": "全部（%{count}）",
     "apply_matched_layout": "应用匹配表布局（不修改数据库）",
     "arrange_by_relations": "按关系排列（保留手动位置）",
@@ -655,7 +659,6 @@
     "clipboard_empty": "剪贴板没有可导入的 ER JSON",
     "connection": "连接",
     "connection_mismatch_preview_only": "连接不匹配：仅可预览",
-    "delete_empty_group": "删除空组",
     "depth_label": "展开深度",
     "empty_database": "该数据库暂无表",
     "export_dbml_desc": "Table + Ref（交换格式）",
@@ -672,7 +675,26 @@
     "fit_scope": "适配当前范围",
     "group_chip": "%{name}（%{count}）",
     "group_label": "分组",
-    "group_placeholder": "业务组名",
+    "group_active": "当前",
+    "group_add_table": "加入",
+    "group_create": "创建",
+    "group_create_hint_empty": "创建后可在右侧添加表",
+    "group_create_hint_selected": "将同时加入当前选中表：%{table}",
+    "group_custom_section": "自定义分组",
+    "group_delete_tooltip": "删除分组",
+    "group_deleted": "已删除分组「%{name}」",
+    "group_dialog_desc": "把常一起查看的表归为一组；只改变当前 ER 图的显示范围",
+    "group_dialog_title": "分组管理",
+    "group_empty": "还没有自定义分组",
+    "group_manage": "分组管理",
+    "group_new_section": "新建分组",
+    "group_pick_target": "在左侧选择或新建分组，再管理其中的表",
+    "group_placeholder": "新分组名称",
+    "group_remove_table": "移出",
+    "group_search_hint": "输入表名搜索并加入分组",
+    "group_selected_badge": "画布选中",
+    "group_table_search_placeholder": "搜索表名或 schema 添加或移出…",
+    "group_tables_no_match": "没有匹配的表",
     "hops": "%{count} 跳",
     "import_added_tables": "新增 %{count} 表",
     "import_database_mismatch": "导入的 database「%{imported}」与当前库「%{current}」不匹配，未导入",
@@ -695,7 +717,6 @@
     "relations_loading": "关系加载中…",
     "relations_ready": "关系已就绪，可按关系排列",
     "relationships_tooltip": "本地逻辑关系",
-    "remove_selected": "移出所选",
     "reset_pins": "重置手动位置并排列",
     "retry_relations": "重试关系",
     "search_matches": "%{count} 个匹配",
@@ -706,7 +727,11 @@
     "undo_layout": "恢复上次排列前的布局",
     "updated_at": "更新于 %{time}",
     "zoom_in": "放大（+）",
-    "zoom_out": "缩小（-）"
+    "zoom_out": "缩小（-）",
+    "group_tables_count": "共 %{count} 张表",
+    "group_tab_all": "全部表 (%{count})",
+    "group_tab_members": "组内表 (%{count})",
+    "group_members_empty": "组内还没有表，切到「全部表」添加"
   },
   "er_export": {
     "coordinate_out_of_range": "表 %{name} 坐标超出可用范围",
@@ -750,15 +775,13 @@
   },
   "er_view": {
     "group_name_invalid": "请输入 1–64 字符的业务组名",
+    "group_exists": "分组「%{name}」已存在",
     "import_applied": "已应用 %{count} 张同名表的布局；未修改数据库结构或关系",
     "import_no_matching_tables": "导入文件没有可应用的同名表布局",
     "import_save_failed": "导入布局保存失败，画布已恢复原状",
-    "import_scope_mismatch": "导入文件连接或数据库不匹配（旧版无连接身份仅支持预览）",
-    "select_group_table_first": "请先选中组内表",
-    "select_table_first": "请先在画布中选中一张表"
+    "import_scope_mismatch": "导入文件连接或数据库不匹配（旧版无连接身份仅支持预览）"
   },
   "er_relationship": {
-    "close_new": "关闭新建",
     "close_panel": "关闭关系面板",
     "confirm": "确认",
     "confirm_delete": "确认删除",
@@ -786,7 +809,11 @@
     "origin_database_constraint": "数据库约束",
     "origin_user": "用户",
     "origin_sql_observation": "JOIN 观察",
-    "origin_agent": "AI 建议"
+    "origin_agent": "AI 建议",
+    "edit_title": "编辑本地逻辑关系",
+    "back_to_list": "返回列表",
+    "count": "共 %{count} 条",
+    "pairs_more": "还有 %{count} 组配对"
   },
   "er_form": {
     "add_condition": "添加条件",
@@ -845,7 +872,12 @@
     "error_unknown_operator": "未知的过滤条件操作",
     "error_filter_literal": "过滤条件字面量不能为空",
     "error_missing_column": "关系字段已不存在，请选择当前表中的字段",
-    "error_missing_relationship": "关系已不存在，请刷新列表"
+    "error_missing_relationship": "关系已不存在，请刷新列表",
+    "cardinality_field": "匹配基数",
+    "pair_label": "字段配对 %{index}",
+    "condition_label": "条件 %{index}",
+    "remove_condition": "删除该条件",
+    "save": "保存修改"
   },
   "pg_role": {
     "delete_role": "删除角色",
@@ -2216,6 +2248,14 @@
     "restore": "还原",
     "close": "关闭"
   },
+  "popout": {
+    "window_title": "%{title} — FluxDB",
+    "busy_blocked": "请等待当前查询或数据操作完成后再在新窗口中打开。",
+    "single_tab_only": "此窗口只承载一个标签页，请在主窗口新建标签页或打开设置。",
+    "connection_save_unsupported": "独立窗口暂不支持保存到连接，请另存为 SQL 文件。",
+    "open_failed": "打开新窗口失败：%{error}",
+    "ai_unsupported": "AI 对话请在主窗口使用。"
+  },
   "exit": {
     "title": "退出 FluxDB",
     "message": "确定要退出吗？未保存的修改可能会丢失。",
@@ -2223,6 +2263,7 @@
   },
   "connection": {
     "optional": "可选",
+    "local_files_name": "本地文件",
     "edit_title": "编辑连接",
     "new_title": "新建连接",
     "search_kind": "搜索数据库类型",
@@ -2243,9 +2284,6 @@
     "uri": {
       "placeholder": "粘贴连接串快速填充：mysql://root:******@127.0.0.1:3306/app",
       "parse_action": "解析填入"
-    },
-    "read_only": {
-      "hint": "开启后，通过此连接写入数据、修改结构、导入或编辑表数据都会被拒绝；查询、导出和复制不受影响。"
     },
     "tab": {
       "connection": "连接信息",
@@ -2277,7 +2315,7 @@
       "auth_mechanism": "认证机制",
       "params": "参数",
       "file_path": "文件路径",
-      "read_only": "只读连接"
+      "access_level": "访问级别"
     },
     "method": {
       "form": "表单",
@@ -2291,6 +2329,7 @@
       "sqlite_picker": "选择 SQLite 文件失败：%{error}",
       "file_picker": "选择文件失败：%{error}",
       "name_required": "请填写连接名称",
+      "duckdb_path_required": "请选择或输入 DuckDB 数据库文件路径或 :memory:",
       "sqlite_path_required": "请选择或输入 SQLite 文件路径",
       "host_required": "请填写主机",
       "redis_uri_required": "请先输入 Redis 连接串",
@@ -2298,7 +2337,8 @@
       "create_first": "请先创建连接",
       "mongo_uri_required": "请填写 MongoDB 连接串",
       "mongo_uri_parse": "解析 MongoDB 连接串失败",
-      "uri_parse": "连接串格式不正确，例如 mysql://user:pass@127.0.0.1:3306/app"
+      "uri_parse": "连接串格式不正确，例如 mysql://user:pass@127.0.0.1:3306/app",
+      "access_level_required": "请选择有效的访问级别"
     },
     "tls": {
       "title": "传输层安全 (TLS)",
@@ -2447,6 +2487,20 @@
       "init_sql_placeholder": "SET NAMES utf8mb4",
       "init_sql_hint": "建连后执行；多条语句用分号分隔"
     },
+    "duckdb": {
+      "ducklake_catalog": "DuckLake 目录",
+      "ducklake_catalog_placeholder": "meta.ducklake 或 postgres:dbname=lake",
+      "ducklake_catalog_hint": "可选。元数据文件或目录 URI；附加为 lake 并在连接后切换到该库。",
+      "ducklake_data_path": "DuckLake 数据路径",
+      "ducklake_data_path_placeholder": "s3://bucket/lake/（可选）",
+      "ducklake_data_path_hint": "可选。覆盖 catalog 内记录的数据路径。",
+      "init_sql": "初始化 SQL",
+      "init_sql_placeholder": "SET threads = 4; LOAD httpfs;",
+      "init_sql_hint": "可选。DuckDB 实例首次打开时执行一次；多条语句用分号分隔。",
+      "query_timeout": "查询超时（秒）",
+      "query_timeout_placeholder": "0",
+      "query_timeout_hint": "0 表示不设限；超过后中断正在执行的语句。"
+    },
     "redis": {
       "sentinel_master": "主库名",
       "sentinel_endpoints": "节点列表",
@@ -2477,7 +2531,8 @@
       "password": "密码"
     },
     "picker": {
-      "sqlite": "选择 SQLite 数据库文件"
+      "sqlite": "选择 SQLite 数据库文件",
+      "duckdb": "选择 DuckDB 数据库文件"
     },
     "toast": {
       "redis_imported": "已导入 Redis 连接串",
@@ -2507,6 +2562,12 @@
       "auth_x509": "MONGODB-X509",
       "uri": "连接串 / URI",
       "import_action": "导入"
+    },
+    "access_level": {
+      "none": "不设置",
+      "read_only": "只读",
+      "read_write": "可写",
+      "full": "完全访问"
     }
   },
   "home": {
@@ -2568,6 +2629,10 @@
     "total": "共 %{count} 条"
   },
   "data": {
+    "local_file": {
+      "pending_preview": "本地文件：%{path}\n更新：%{updates} 行\n新增：%{inserts} 行\n删除：%{deletes} 行\n未修改的行保持原样。",
+      "pending_title": "待保存的文件变更"
+    },
     "loading": "正在加载数据...",
     "empty": "暂无数据",
     "submitting": "正在提交更改...",
@@ -3078,7 +3143,7 @@
       "json_array": "请输入 JSON 数组",
       "submit": "提交失败",
       "file_picker": "文件选择失败",
-      "only_sql_files": "只能打开 .sql 文件",
+      "only_supported_files": "请拖入 .sql 或本地数据文件（.csv、.tsv、.txt、.parquet、.json、.jsonl、.ndjson、.xlsx、.xlsm、.xls、.ods）",
       "no_connection_sql_file": "打开 SQL 文件需要先创建并连接一个数据库；请新建连接后重试。"
     },
     "delete": {
@@ -3086,6 +3151,7 @@
       "message": "确定删除查询「%{name}」吗？此操作不可恢复。"
     },
     "toast": {
+      "data_file_opened": "已在 DuckDB 中打开本地数据文件",
       "stop_requested": "已请求停止执行",
       "saved_local": "SQL 已保存到本地",
       "saved_to_connection": "SQL 已保存到连接中",
@@ -3894,6 +3960,8 @@
     "save_or_apply_detail": "保存查询或应用当前数据修改",
     "close_current_tab": "关闭当前标签",
     "close_current_tab_detail": "关闭当前打开的标签页",
+    "open_in_new_window": "在新窗口中打开",
+    "open_in_new_window_detail": "把当前数据页或 SQL 编辑器标签弹出为独立窗口",
     "toggle_connection_browser": "切换连接侧边栏",
     "toggle_connection_browser_detail": "显示或隐藏左侧连接浏览器",
     "execute_or_apply": "执行 / 应用",
@@ -4569,7 +4637,7 @@
       "ai_tools_mcp": "内置能力与 MCP 配置",
       "ai_agents": "每个 Agent 直接配置提示词、模型与插件能力",
       "ai_sessions": "普通打开恢复上次查看的会话，新建才开始新的草稿",
-      "database_support": "当前内置连接器和数据库能力状态",
+      "database_support": "当前内置连接器和数据库能力状态；关闭的数据库不会出现在新建连接列表中",
       "about": "应用信息和配置说明"
     },
     "status": {
@@ -4578,10 +4646,12 @@
       "disabled": "已关闭",
       "developing": "开发中",
       "supported": "已支持",
+      "disabled": "已关闭",
       "unsupported": "不支持"
     },
     "message": {
       "saved": "设置已保存",
+      "database_support_reset": "已恢复数据库支持默认设置，点击保存后生效",
       "editor_reset": "已恢复默认设置，点击保存后生效",
       "editor_saved": "已保存编辑器设置",
       "invalid_line_height": "行高请输入 13-28 的数字",
@@ -4593,7 +4663,8 @@
       "data_reset": "已恢复默认数据设置，点击保存后生效",
       "appearance_reset": "已恢复默认外观，点击保存后生效",
       "personalization_reset": "已恢复默认个性化设置，点击保存后生效",
-      "word_wrap_updated": "已更新自动换行"
+      "word_wrap_updated": "已更新自动换行",
+      "connection_security_reset": "已恢复默认访问级别，保存后生效"
     },
     "personalization": {
       "group": {
@@ -4823,14 +4894,21 @@
       }
     },
     "connection_security": {
-      "group": {
-        "connection": "连接",
-        "security": "安全"
-      },
-      "timeout": "连接超时",
-      "timeout_detail": "后续用于配置连接测试和数据库访问的默认超时时间",
-      "sensitive_storage": "敏感信息保存",
-      "sensitive_storage_detail": "连接密码以 AES 密文存入 SQLite，不保存明文"
+      "access_levels": "连接访问级别",
+      "access_levels_detail": "只读拒绝所有写入；读写允许常规数据修改；完全访问允许结构与管理操作",
+      "add_level": "新增访问级别",
+      "editor_new": "新建访问级别",
+      "editor_edit": "编辑访问级别",
+      "level_name": "名称",
+      "level_color": "颜色与预设",
+      "level_write_access": "写权限",
+      "write_blocked": "拒绝写操作",
+      "write_allowed": "允许常规数据写入",
+      "write_full": "允许全部写入",
+      "level_name_required": "请填写级别名称",
+      "level_color_invalid": "颜色需为 #RRGGBB 格式",
+      "level_in_use": "该级别仍被连接使用，无法删除",
+      "level_last": "至少保留一个访问级别"
     },
     "database_support": {
       "title": "内置连接能力",
@@ -4842,6 +4920,8 @@
       "mariadb_detail": "支持连接测试、对象浏览、数据查看、SQL 执行、表结构与用户管理；兼容 mariadb-dump / mariadb 客户端",
       "sqlite_source": "内置 SQLx SQLite 连接器",
       "sqlite_detail": "支持本地文件连接、对象浏览、数据查看、SQL 执行和表结构能力",
+      "duckdb_source": "内置 DuckDB 连接器",
+      "duckdb_detail": "支持直接打开本地 CSV/TSV/TXT、Parquet、JSON/NDJSON 和 Excel 文件，支持 SQL 执行和对象浏览",
       "postgres_source": "内置 tokio-postgres 连接器",
       "postgres_detail": "支持连接测试、对象浏览、数据查看、SQL 执行、表结构和用户管理",
       "kingbase_source": "复用 PostgreSQL 连接器（PG 兼容模式）",
@@ -5776,6 +5856,22 @@
     "status_hint": "双击表打开数据页"
   },
   "backend_error": {
+    "local_file_edit_unsupported": "当前本地文件类型不支持编辑，仅支持 CSV、TSV、TXT、JSON",
+    "local_file_json_parse": "本地 JSON 文件解析失败，无法保存修改",
+    "local_file_json_shape": "本地 JSON 文件仅支持对象数组或每行一个对象",
+    "local_file_json_nested": "嵌套 JSON 字段必须是合法 JSON",
+    "local_file_json_single_object": "单个 JSON 对象文件不支持新增或删除记录",
+    "local_file_non_finite": "本地数据文件不支持写入非有限浮点数",
+    "local_file_changed": "本地文件已被其他程序修改，请刷新后重试",
+    "local_file_structure_changed": "本地数据文件结构已变化，请刷新后重试",
+    "local_file_not_utf8": "本地数据文件不是 UTF-8 文本，无法保存修改",
+    "local_file_binary": "本地数据文件包含二进制内容，无法保存修改",
+    "local_file_no_columns": "本地数据文件没有可用列，无法保存修改",
+    "local_file_not_regular": "本地数据文件不存在或不是普通文件",
+    "local_file_not_loaded": "本地数据文件尚未加载完成，请刷新后重试",
+    "local_file_binary_write_unsupported": "本地数据文件不支持写入二进制或超大字段",
+    "local_file_stream_unsupported": "本地数据文件不支持流式写入大字段",
+    "local_file_type_unsupported": "不支持的数据文件类型",
     "sqlserver_connection_task_failed": "SQL Server 连接任务异常结束",
     "user_admin_tab_missing": "用户与权限标签页不存在",
     "connection_missing": "连接不存在",
@@ -5915,6 +6011,7 @@
     "connection_not_authorized_turn": "连接不在本轮授权集合内，未执行",
     "connection_changed_not_executed": "连接配置已变化或连接已删除，未执行",
     "connection_read_only_not_executed": "连接已设为只读，未执行",
+    "connection_access_level_denied": "当前访问级别不允许该写操作，未执行",
     "unknown_write_unverifiable": "无法核实未知写入状态",
     "unknown_write_blocked": "该连接有尚未核实的未知写入，禁止继续修改",
     "approval_policy_changed": "审批期间策略变化或调用已取消，未执行",
@@ -7237,6 +7334,8 @@
     "cell_content_expired": "大字段内容已失效（结果已关闭或已翻页），请重新执行查询",
     "cell_content_store_missing": "大字段内容存储未初始化，无法读写完整内容",
     "tmpl_305": "上传失败：%{0} 是 %{1}，最多支持 %{2}，当前文件 %{3}",
+    "tmpl_306": "本地数据文件保存失败：%{0}",
+    "tmpl_307": "无法读取本地数据文件信息：%{0}",
     "upload_cell_unsupported": "当前单元格不支持上传替换，请使用文本或二进制大字段",
     "upload_file_not_utf8": "文件不是合法的 UTF-8 文本，无法写入文本字段",
     "streamed_text_not_utf8": "待写入文本不是合法的 UTF-8，已取消提交",

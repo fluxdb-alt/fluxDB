@@ -699,6 +699,7 @@ actions!(
         Refresh,
         SaveOrApply,
         CloseCurrentTab,
+        OpenInNewWindow,
         ToggleConnectionBrowser,
         ExecuteOrApply,
         SplitQueryPaneColumns,

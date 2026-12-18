@@ -97,47 +97,112 @@
         });
     }
 
-    /// 连接级只读开关必须能再次关闭。
-    ///
-    /// 回归场景：编辑已有只读连接时，旧 `options` 与新草稿合并；草稿在关闭状态下
-    /// 不生成 `read_only`，旧值被保留，导致 UI 上关掉后重开仍是只读。
+    /// 访问级别绑定必须能通过编辑弹框切换，并即时反映到运行时只读状态。
     #[gpui::test]
-    fn connection_read_only_can_be_turned_off_on_edit(cx: &mut TestAppContext) {
+    fn connection_access_level_can_be_changed_on_edit(cx: &mut TestAppContext) {
         let _guard = locale_guard();
         let (cx, view, _temp) = redis_e2e_view(cx);
 
-        // 新建一条只读 Redis 连接。
-        redis_e2e_open_advanced(cx);
-        redis_e2e_click(cx, "new-connection-toggle-read-only");
+        // 新建一条绑定到「生产」（只读）的 Redis 连接；切换级别时颜色跟随级别。
+        redis_e2e_click(cx, "home-new-connection");
+        redis_e2e_click(cx, "new-connection-kind-redis");
+        cx.update(|_, cx| {
+            assert!(
+                view.read(cx).new_connection_form.access_level_id.is_empty(),
+                "新建连接默认不绑定访问级别"
+            );
+        });
+        redis_e2e_click(cx, "new-connection-access-level:production");
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).new_connection_form.color, "#ff3b45");
+        });
+        redis_e2e_click(cx, "new-connection-access-level:development");
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).new_connection_form.color, "#12c95b");
+        });
+        // 手动改色覆盖级别颜色；之后保存仍保留手动颜色。
+        redis_e2e_click(cx, "connection-color-swatch:#3478f6");
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).new_connection_form.color, "#3478f6");
+        });
+        redis_e2e_click(cx, "new-connection-access-level:production");
+        redis_e2e_click(cx, "connection-color-swatch:#3478f6");
         redis_e2e_click(cx, "new-connection-save-only");
         let connection_id = cx.update(|_, cx| {
             let config = &view.read(cx).controller.state().connections[0].config;
+            assert_eq!(
+                config.access_level_id(),
+                Some(fluxdb_core::DEFAULT_PROD_ACCESS_LEVEL_ID)
+            );
+            assert_eq!(
+                config.options.get("color").map(String::as_str),
+                Some("#3478f6")
+            );
             assert!(
                 fluxdb_app::connection_is_read_only(config),
-                "只读开关应写入连接配置"
+                "生产级别应解析为只读"
             );
             config.id
         });
 
-        // 编辑同一条连接，关闭只读后保存。
+        // 编辑同一条连接，手动颜色回填；改绑「开发」时颜色跟随级别，保存后恢复可写。
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.show_edit_connection(connection_id, window, cx);
             });
         });
         redis_e2e_redraw(cx);
-        redis_e2e_click(cx, "new-connection-tab-2");
-        redis_e2e_click(cx, "new-connection-toggle-read-only");
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).new_connection_form.color, "#3478f6");
+        });
+        redis_e2e_click(cx, "new-connection-access-level:development");
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).new_connection_form.color, "#12c95b");
+        });
         redis_e2e_click(cx, "new-connection-save-only");
 
         cx.update(|_, cx| {
             let config = &view.read(cx).controller.state().connections[0].config;
+            assert_eq!(
+                config.access_level_id(),
+                Some(fluxdb_core::DEFAULT_DEV_ACCESS_LEVEL_ID)
+            );
+            assert_eq!(
+                config.options.get("color").map(String::as_str),
+                Some("#12c95b")
+            );
             assert!(
                 !fluxdb_app::connection_is_read_only(config),
-                "关闭只读后保存必须清除 read_only，实际 options: {:?}",
+                "改绑开发级别后保存应恢复可写，实际 options: {:?}",
                 config.options
             );
         });
+
+        // 编辑时可以选择不设置级别：移除绑定，保留手动颜色，连接恢复默认完全访问。
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.show_edit_connection(connection_id, window, cx);
+            });
+        });
+        redis_e2e_redraw(cx);
+        redis_e2e_click(cx, "new-connection-access-level:none");
+        redis_e2e_click(cx, "new-connection-save-only");
+        cx.update(|_, cx| {
+            let config = &view.read(cx).controller.state().connections[0].config;
+            assert_eq!(config.access_level_id(), None);
+            assert_eq!(
+                config.options.get("color").map(String::as_str),
+                Some("#12c95b")
+            );
+            assert_eq!(
+                config.write_access(),
+                fluxdb_core::AccessWriteAccess::Full
+            );
+        });
+        assert!(
+            cx.debug_bounds("connection-level:1").is_none(),
+            "未绑定访问级别时侧边栏不显示级别徽标"
+        );
     }
 
     /// URL 参数入口只在 MySQL 系出现，且输入值会落进连接配置。

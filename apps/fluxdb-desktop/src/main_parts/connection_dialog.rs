@@ -102,6 +102,91 @@ fn connection_info_label(name: String, colors: UiColors) -> Stateful<Div> {
         .child(name)
 }
 
+/// 弹出窗口标题栏：显示当前标签标题与连接信息，保留拖拽移动/双击最大化与窗口控制。
+fn popout_titlebar(
+    state: &AppState,
+    window: &mut Window,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> impl IntoElement {
+    let title = state
+        .active_tab()
+        .map(|tab| {
+            let title = localized_tab_title(tab);
+            if tab.dirty {
+                format!("* {title}")
+            } else {
+                title
+            }
+        })
+        .unwrap_or_default();
+    let connection_info = state.active_tab().and_then(|tab| {
+        tab_workspace_scope(tab).map(|scope| connection_name(state, scope.connection_id))
+    });
+
+    div()
+        .h(px(36.))
+        .bg(colors.app_bg)
+        .border_b_1()
+        .border_color(colors.border)
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl(if cfg!(target_os = "macos") {
+            px(84.)
+        } else {
+            px(12.)
+        })
+        .pr_3()
+        .child(
+            div()
+                .flex_none()
+                .max_w(px(420.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(ui_text_size(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.text)
+                .child(title),
+        )
+        .when_some(connection_info, |this, name| {
+            this.child(
+                div()
+                    .flex_none()
+                    .max_w(px(260.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(ui_text_size(12.))
+                    .text_color(colors.muted)
+                    .child(name),
+            )
+        })
+        .child(
+            div()
+                .id("popout-window-drag")
+                .flex_1()
+                .h_full()
+                .when(cfg!(target_os = "windows"), |this| {
+                    this.window_control_area(WindowControlArea::Drag)
+                })
+                .when(!cfg!(target_os = "windows"), |this| {
+                    this.on_mouse_down(MouseButton::Left, |event, window, cx| {
+                        if event.click_count >= 2 {
+                            toggle_window_maximized(window);
+                        } else {
+                            window.start_window_move();
+                        }
+                        cx.stop_propagation();
+                    })
+                }),
+        )
+        .when(!cfg!(target_os = "macos"), |this| {
+            this.child(window_control_buttons(window, colors, cx, true))
+        })
+}
+
 /// 顶部栏：只保留原生窗口控制（红绿灯预留区）、侧边栏收起、首页与当前连接信息。
 /// 展开/收起两态内容不同：
 /// - 展开（show_connection_browser）：红绿灯 + 收起侧边栏 + 首页 + 连接信息。
@@ -306,7 +391,7 @@ fn topbar(
         // 最小化/最大化(还原)/关闭，否则 Windows/Linux 右上角无法关闭窗口。
         // macOS 走原生红绿灯（topbar 顶部 `pl(84.)` 预留区），不渲染。
         .when(!cfg!(target_os = "macos"), |this| {
-            this.child(window_control_buttons(window, colors, cx))
+            this.child(window_control_buttons(window, colors, cx, false))
         })
 }
 
@@ -354,6 +439,7 @@ fn window_control_buttons(
     window: &mut Window,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
+    popout: bool,
 ) -> impl IntoElement {
     // UiColors 非 Copy，闭包前先取出需要的 Rgba 值。
     let hover_bg = colors.hover;
@@ -431,8 +517,12 @@ fn window_control_buttons(
                 .child(app_icon_box(AppIcon::Close, 34., 16., muted))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.request_quit(cx);
+                    cx.listener(move |this, _, _, cx| {
+                        if popout {
+                            this.request_close_popout_window(cx);
+                        } else {
+                            this.request_quit(cx);
+                        }
                         cx.stop_propagation();
                     }),
                 ),
@@ -544,6 +634,7 @@ fn new_connection_modal(
     active_tab: NewConnectionTab,
     form: &NewConnectionForm,
     inputs: &NewConnectionInputs,
+    settings: &Settings,
     editing: bool,
     test_busy: bool,
     saving: bool,
@@ -606,7 +697,7 @@ fn new_connection_modal(
                         .flex_1()
                         .min_h(px(0.))
                         .flex()
-                        .child(kind_rail(kind, editing, inputs, colors, cx))
+                        .child(kind_rail(kind, editing, inputs, settings, colors, cx))
                         .child(
                             div()
                                 .flex_1()
@@ -615,6 +706,7 @@ fn new_connection_modal(
                                 .flex_col()
                                 .child(connection_hero(kind, form, colors))
                                 .child(connection_name_row(form, inputs, colors, window, cx))
+                                .child(connection_access_level_row(form, settings, colors, cx))
                                 .child(connection_tab_strip(kind, active_tab, colors, cx))
                                 .child(
                                     div()
@@ -676,6 +768,7 @@ fn kind_rail(
     selected: DatabaseKind,
     locked: bool,
     inputs: &NewConnectionInputs,
+    settings: &Settings,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -694,6 +787,7 @@ fn kind_rail(
                 DatabaseKind::Dameng,
                 DatabaseKind::ClickHouse,
                 DatabaseKind::Sqlite,
+                DatabaseKind::DuckDb,
             ],
         ),
         (
@@ -702,6 +796,11 @@ fn kind_rail(
         ),
     ];
 
+    let enabled_count = groups
+        .iter()
+        .flat_map(|(_, kinds)| kinds.iter())
+        .filter(|kind| locked || settings.database_kind_enabled(**kind))
+        .count();
     let mut list = div()
         .id("new-connection-kind-list")
         .flex_1()
@@ -718,7 +817,9 @@ fn kind_rail(
         let visible: Vec<DatabaseKind> = kinds
             .into_iter()
             .filter(|kind| {
-                query.is_empty() || database_kind_label(*kind).to_lowercase().contains(&query)
+                (locked || settings.database_kind_enabled(*kind))
+                    && (query.is_empty()
+                        || database_kind_label(*kind).to_lowercase().contains(&query))
             })
             .collect();
         if visible.is_empty() {
@@ -784,9 +885,34 @@ fn kind_rail(
                     div()
                         .text_size(ui_text_size(11.5))
                         .text_color(colors.muted)
-                        .child(tr("app.connection.rail.drivers").replace("%{count}", "11")),
+                        .child(
+                            tr("app.connection.rail.drivers")
+                                .replace("%{count}", &enabled_count.to_string()),
+                        ),
                 ),
         )
+}
+
+/// 新建连接默认选中第一个未禁用的数据库类型；全部禁用时回退 MySQL，避免弹框无类型可用。
+fn default_new_connection_kind(settings: &Settings) -> DatabaseKind {
+    [
+        DatabaseKind::MySql,
+        DatabaseKind::TiDb,
+        DatabaseKind::MariaDb,
+        DatabaseKind::Postgres,
+        DatabaseKind::Kingbase,
+        DatabaseKind::SqlServer,
+        DatabaseKind::Oracle,
+        DatabaseKind::Dameng,
+        DatabaseKind::ClickHouse,
+        DatabaseKind::Sqlite,
+        DatabaseKind::DuckDb,
+        DatabaseKind::MongoDb,
+        DatabaseKind::Redis,
+    ]
+    .into_iter()
+    .find(|kind| settings.database_kind_enabled(*kind))
+    .unwrap_or(DatabaseKind::MySql)
 }
 
 fn kind_rail_group(title: SharedString, colors: UiColors) -> Div {
@@ -875,6 +1001,7 @@ fn database_kind_label(kind: DatabaseKind) -> &'static str {
         DatabaseKind::ClickHouse => "ClickHouse",
         DatabaseKind::Dameng => "达梦 DM8",
         DatabaseKind::Sqlite => "SQLite",
+        DatabaseKind::DuckDb => "DuckDB",
         DatabaseKind::MongoDb => "MongoDB",
         DatabaseKind::Redis => "Redis",
     }
@@ -950,11 +1077,23 @@ fn connection_name_row(
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let mut swatches = div().flex().items_center().gap_2();
+    let mut palette_selected = false;
     for &(hex, value) in CONNECTION_COLOR_PALETTE {
+        let selected = form.color.eq_ignore_ascii_case(hex);
+        palette_selected |= selected;
         swatches = swatches.child(color_swatch_light(
             hex,
             rgb(value),
-            form.color == hex,
+            selected,
+            colors,
+            cx,
+        ));
+    }
+    if !palette_selected && !form.color.trim().is_empty() {
+        swatches = swatches.child(color_swatch_light(
+            form.color.as_str(),
+            connection_color_rgba(&form.color),
+            true,
             colors,
             cx,
         ));
@@ -1008,6 +1147,144 @@ fn connection_name_row(
         )
 }
 
+/// 连接访问级别选择：颜色与读写权限来自设置中的级别定义。
+fn connection_access_level_row(
+    form: &NewConnectionForm,
+    settings: &Settings,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let levels = settings.access_levels.clone();
+    let none_selected = form.access_level_id.trim().is_empty();
+    let mut choices = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .flex_wrap()
+        .child(
+            div()
+                .id("new-connection-access-level-none")
+                .debug_selector(|| "new-connection-access-level:none".into())
+                .h(px(30.))
+                .px_2p5()
+                .rounded_full()
+                .border_1()
+                .border_color(if none_selected {
+                    colors.muted
+                } else {
+                    colors.border
+                })
+                .bg(if none_selected {
+                    colors.tree_selected
+                } else {
+                    colors.input_bg
+                })
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .cursor_pointer()
+                .text_size(ui_text_size(12.))
+                .font_weight(if none_selected {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(if none_selected { colors.text } else { colors.muted })
+                .hover(move |style| style.bg(colors.hover))
+                .child(tr("app.connection.access_level.none"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_new_connection_access_level("", cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+        );
+    for level in levels {
+        let selected = level.id == form.access_level_id;
+        let level_id = level.id.clone();
+        let swatch_color = connection_color_rgba(&level.color);
+        let mode_label = match level.write_access {
+            fluxdb_core::AccessWriteAccess::ReadOnly => {
+                tr("app.connection.access_level.read_only")
+            }
+            fluxdb_core::AccessWriteAccess::ReadWrite => {
+                tr("app.connection.access_level.read_write")
+            }
+            fluxdb_core::AccessWriteAccess::Full => {
+                tr("app.connection.access_level.full")
+            }
+        };
+        choices = choices.child(
+            div()
+                .id(SharedString::from(format!(
+                    "new-connection-access-level-{}",
+                    level.id
+                )))
+                .debug_selector({
+                    let id = level.id.clone();
+                    move || format!("new-connection-access-level:{id}")
+                })
+                .h(px(30.))
+                .px_2p5()
+                .rounded_full()
+                .border_1()
+                .border_color(if selected {
+                    swatch_color
+                } else {
+                    colors.border
+                })
+                .bg(if selected {
+                    rgba_with_alpha(swatch_color, 0.14)
+                } else {
+                    colors.input_bg
+                })
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .cursor_pointer()
+                .text_size(ui_text_size(12.))
+                .font_weight(if selected {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(if selected { colors.text } else { colors.muted })
+                .hover(move |style| style.bg(colors.hover))
+                .child(div().size(px(8.)).rounded_full().bg(swatch_color))
+                .child(level.name.clone())
+                .child(
+                    div()
+                        .text_size(ui_text_size(10.5))
+                        .text_color(colors.muted)
+                        .child(mode_label),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_new_connection_access_level(&level_id, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+        );
+    }
+    div()
+        .px_5()
+        .pb_3()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .flex_none()
+                .text_size(ui_text_size(11.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.muted)
+                .child(tr("app.connection.field.access_level")),
+        )
+        .child(choices)
+}
+
 /// 表单页签：连接信息 / 网络与安全 / 高级（下划线样式）。
 fn connection_tab_strip(
     kind: DatabaseKind,
@@ -1027,7 +1304,7 @@ fn connection_tab_strip(
         ),
     ];
     // SQLite 没有 TLS/SSH 配置，隐藏空页签，避免出现“无选项”死页。
-    if kind == DatabaseKind::Sqlite {
+    if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         tabs.retain(|(tab, _)| *tab != NewConnectionTab::Tls);
     }
     let mut row = div()
@@ -1188,6 +1465,7 @@ fn database_kind_element_suffix(kind: DatabaseKind) -> &'static str {
         DatabaseKind::TiDb => "tidb",
         DatabaseKind::MariaDb => "mariadb",
         DatabaseKind::Sqlite => "sqlite",
+        DatabaseKind::DuckDb => "duckdb",
         DatabaseKind::MongoDb => "mongodb",
         DatabaseKind::Redis => "redis",
         DatabaseKind::Postgres => "postgres",
@@ -1205,6 +1483,7 @@ fn database_kind_icon_path(kind: DatabaseKind) -> &'static str {
         DatabaseKind::TiDb => "db/tidb.svg",
         DatabaseKind::MariaDb => "db/mariadb.svg",
         DatabaseKind::Sqlite => "db/sqlite.svg",
+        DatabaseKind::DuckDb => "db/duckdb.svg",
         DatabaseKind::MongoDb => "db/mongodb.svg",
         DatabaseKind::Redis => "db/redis.svg",
         DatabaseKind::Postgres => "db/postgres.svg",
@@ -1229,50 +1508,22 @@ fn new_connection_tab_content(
         NewConnectionTab::Connection => connection_form(kind, form, inputs, colors, window, cx),
         // TLS 与 SSH 合并到「网络与安全」：两者都属于建连链路，单独一页反而来回切。
         NewConnectionTab::Tls => network_security_form(kind, form, inputs, colors, window, cx),
-        NewConnectionTab::Advanced => {
-            let specific = match kind {
-                DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
-                    mysql_advanced_form(form, inputs, colors, window, cx)
-                }
-                DatabaseKind::Postgres | DatabaseKind::Kingbase => {
-                    postgres_advanced_form(form, inputs, colors, window, cx)
-                }
-                DatabaseKind::Redis => advanced_form(form, inputs, colors, window, cx),
-                DatabaseKind::SqlServer => sqlserver_advanced_form(inputs, colors, window, cx),
-                DatabaseKind::Oracle => oracle_advanced_form(inputs, colors, window, cx),
-                // SRV 已移到连接信息；MongoDB 高级页只剩通用只读开关。
-                DatabaseKind::MongoDb => div(),
-                DatabaseKind::Dameng => dameng_advanced_form(inputs, colors, window, cx),
-                // ClickHouse 当前只有通用只读开关；查询超时等参数后续按需加入。
-                DatabaseKind::ClickHouse | DatabaseKind::Sqlite => tab_empty_hint(colors),
-            };
-            // 只读开关对所有连接类型通用，放在各库专属高级项之前。
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(form_section(
-                    tr("app.connection.section.connection_behavior"),
-                    colors,
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            v_form().child(toggle_row_light(
-                                tr("app.connection.field.read_only"),
-                                ConnectionToggleField::ReadOnly,
-                                form.read_only,
-                                colors,
-                                cx,
-                            )),
-                        )
-                        .child(muted_hint(tr("app.connection.read_only.hint"), colors)),
-                ))
-                .child(specific)
-        }
+        NewConnectionTab::Advanced => match kind {
+            DatabaseKind::MySql | DatabaseKind::TiDb | DatabaseKind::MariaDb => {
+                mysql_advanced_form(form, inputs, colors, window, cx)
+            }
+            DatabaseKind::Postgres | DatabaseKind::Kingbase => {
+                postgres_advanced_form(form, inputs, colors, window, cx)
+            }
+            DatabaseKind::Redis => advanced_form(form, inputs, colors, window, cx),
+            DatabaseKind::SqlServer => sqlserver_advanced_form(inputs, colors, window, cx),
+            DatabaseKind::Oracle => oracle_advanced_form(inputs, colors, window, cx),
+            DatabaseKind::MongoDb => tab_empty_hint(colors),
+            DatabaseKind::Dameng => dameng_advanced_form(inputs, colors, window, cx),
+            DatabaseKind::ClickHouse | DatabaseKind::Sqlite | DatabaseKind::DuckDb => {
+                tab_empty_hint(colors)
+            }
+        },
     }
 }
 
@@ -1311,7 +1562,7 @@ fn network_security_form(
     if let Some(ssh) = ssh {
         body = body.child(ssh);
     }
-    if kind == DatabaseKind::Sqlite {
+    if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         body = body.child(tab_empty_hint(colors));
     }
     body
@@ -2644,7 +2895,6 @@ fn connection_toggle_id(field: ConnectionToggleField) -> &'static str {
             "new-connection-toggle-pg-show-system-schemas"
         }
         ConnectionToggleField::MongoSrv => "new-connection-toggle-mongo-srv",
-        ConnectionToggleField::ReadOnly => "new-connection-toggle-read-only",
     }
 }
 
@@ -2659,7 +2909,7 @@ fn connection_form(
 ) -> Div {
     let mut body = div().w_full().flex().flex_col().gap_3();
     // 基础信息统一放在一张「服务器」卡片里：两列栅格（列距 14、行距 10），与设计稿一致。
-    let mut fields = if kind == DatabaseKind::Sqlite {
+    let mut fields = if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         v_form().gap_y(px(10.))
     } else {
         v_form().columns(2).gap_x(px(14.)).gap_y(px(10.))
@@ -2668,7 +2918,7 @@ fn connection_form(
     let mut footer_hint: Option<SharedString> = None;
 
     // 连接串解析不再是 Mongo/Redis 专属：SQL 类型同样按 scheme 回填，省掉逐项手填。
-    if kind != DatabaseKind::Sqlite {
+    if !matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         body = body.child(connection_uri_box(kind, inputs, colors, window, cx));
     }
 
@@ -3063,6 +3313,46 @@ fn connection_form(
         DatabaseKind::Sqlite => {
             fields = fields.child(sqlite_file_row_light(inputs, colors, window, cx));
         }
+        DatabaseKind::DuckDb => {
+            fields = fields
+                .child(sqlite_file_row_light(inputs, colors, window, cx))
+                .child(field_row_light(
+                    tr("app.connection.duckdb.ducklake_catalog"),
+                    ConnectionField::DuckDbDuckLakeCatalog,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.duckdb.ducklake_data_path"),
+                    ConnectionField::DuckDbDuckLakeDataPath,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.duckdb.init_sql"),
+                    ConnectionField::DuckDbInitSql,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ))
+                .child(field_row_light(
+                    tr("app.connection.duckdb.query_timeout"),
+                    ConnectionField::DuckDbQueryTimeout,
+                    inputs,
+                    false,
+                    colors,
+                    window,
+                    cx,
+                ));
+        }
     }
 
     let mut section = div().w_full().flex().flex_col().gap_3().child(fields);
@@ -3075,7 +3365,7 @@ fn connection_form(
         );
     }
     // SQLite 的字段是「数据库文件」，其余类型统一叫「服务器」。
-    let section_title = if kind == DatabaseKind::Sqlite {
+    let section_title = if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         tr("app.connection.group.file")
     } else {
         tr("app.connection.group.server")

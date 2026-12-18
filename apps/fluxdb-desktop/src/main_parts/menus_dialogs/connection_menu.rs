@@ -39,7 +39,10 @@ fn connection_context_menu(
     // ClickHouse 不提供服务器面板、结构同步、跨连接传输与同步记录入口。
     let is_clickhouse = connection
         .is_some_and(|connection| connection.config.kind == DatabaseKind::ClickHouse);
-
+    // DuckDB 没有用户管理、服务端会话面板，也不支持新建数据库；结构对比、数据传输
+    // 与同步记录尚未补齐类型映射和真实同步验证，先隐藏入口。
+    let is_duckdb = connection
+        .is_some_and(|connection| connection.config.kind == DatabaseKind::DuckDb);
     let mut menu_view = div()
         .absolute()
         .top(menu.position.y)
@@ -102,7 +105,7 @@ fn connection_context_menu(
                 cx,
             ))
         })
-        .when(!is_redis && !is_mongo && !user_admin_hidden, |this| {
+        .when(!is_redis && !is_mongo && !is_duckdb && !user_admin_hidden, |this| {
             this.child(connection_menu_item(
                 tr("app.connection_menu.user_admin").to_string(),
                 "users",
@@ -114,7 +117,7 @@ fn connection_context_menu(
                 cx,
             ))
         })
-        .when(!is_redis && !is_mongo && !is_clickhouse, |this| {
+        .when(!is_redis && !is_mongo && !is_clickhouse && !is_duckdb, |this| {
             this.child(connection_menu_item(
                 tr("app.connection_menu.server_panel").to_string(),
                 "activity",
@@ -164,7 +167,7 @@ fn connection_context_menu(
                 cx,
             ))
         })
-        .when(!is_redis && !is_mongo && !is_clickhouse, |this| {
+        .when(!is_redis && !is_mongo && !is_clickhouse && !is_duckdb, |this| {
             this.child(connection_menu_item(
                 tr("app.connection_menu.compare_structure").to_string(),
                 "schema",
@@ -197,7 +200,7 @@ fn connection_context_menu(
                 cx,
             ))
         })
-        .when(!is_redis, |this| {
+        .when(!is_redis && !is_duckdb, |this| {
             this.child(connection_menu_item(
                 tr("app.connection_menu.new_database").to_string(),
                 "plus",

@@ -229,7 +229,7 @@ fn new_query_database_list(
 
 fn automatic_query_database(config: &ConnectionConfig) -> Option<String> {
     match config.kind {
-        DatabaseKind::Sqlite => Some("main".to_string()),
+        DatabaseKind::Sqlite | DatabaseKind::DuckDb => Some("main".to_string()),
         DatabaseKind::Redis => {
             connection_default_database(config).or_else(|| Some("0".to_string()))
         }

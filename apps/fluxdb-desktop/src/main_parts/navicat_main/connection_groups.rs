@@ -1286,10 +1286,10 @@ fn sqlite_create_database_target(
     config: &ConnectionConfig,
     database_name: &str,
 ) -> Result<(String, PathBuf), String> {
-    let Endpoint::SqliteFile { path, read_only } = &config.endpoint else {
+    let Endpoint::SqliteFile { path } = &config.endpoint else {
         return Err(tr("app.connection_action.sqlite_missing_path").to_string());
     };
-    if *read_only {
+    if config.is_read_only() {
         return Err(tr("app.connection_action.sqlite_read_only").to_string());
     }
     if path == Path::new(":memory:") {

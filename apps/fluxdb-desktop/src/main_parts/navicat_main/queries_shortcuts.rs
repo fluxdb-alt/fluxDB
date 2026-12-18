@@ -310,6 +310,14 @@ impl NavicatMain {
     }
 
     fn open_new_query(&mut self, scope: Option<WorkspaceScope>, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         let target = scope
             .map(|scope| (scope.connection_id, Some(scope.database)))
             .or_else(|| self.current_query_scope());
@@ -832,12 +840,26 @@ impl NavicatMain {
         }
     }
 
+    fn open_in_new_window(
+        &mut self,
+        _: &OpenInNewWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab_id) = self.controller.state().active_tab {
+            self.open_tab_in_new_window(tab_id, window, cx);
+        }
+    }
+
     fn toggle_connection_browser(
         &mut self,
         _: &ToggleConnectionBrowser,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.popout_window {
+            return;
+        }
         self.show_connection_browser = !self.show_connection_browser;
         cx.notify();
     }
@@ -1400,6 +1422,14 @@ impl NavicatMain {
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         let mode = if self.theme_mode == ThemeMode::Dark {
             ThemeMode::Light
         } else {
@@ -1416,6 +1446,14 @@ impl NavicatMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         self.show_new_connection(window, cx);
     }
 
@@ -1425,6 +1463,14 @@ impl NavicatMain {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.popout_window {
+            self.show_message(
+                tr("app.popout.single_tab_only").as_ref(),
+                AppMessageKind::Warning,
+                cx,
+            );
+            return;
+        }
         self.dispatch(AppCommand::OpenSettings, cx);
     }
 

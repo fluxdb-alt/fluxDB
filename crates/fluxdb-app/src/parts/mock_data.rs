@@ -6,7 +6,6 @@ fn mock_connections() -> Vec<ConnectionConfig> {
             kind: DatabaseKind::Sqlite,
             endpoint: Endpoint::SqliteFile {
                 path: "demo.db".into(),
-                read_only: false,
             },
             options: demo_connection_options(),
             redis_profile: None,
@@ -64,7 +63,7 @@ fn create_database_for_connection(
     config: &ConnectionConfig,
     request: &CreateDatabaseRequest,
 ) -> fluxdb_core::Result<()> {
-    ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)?;
+    ensure_read_only_allows(config, fluxdb_core::WriteIntent::AdminMutation)?;
     connector_for(config)?.create_database(request)
 }
 
@@ -74,7 +73,7 @@ fn create_schema_for_connection(
     database: &str,
     schema: &str,
 ) -> fluxdb_core::Result<()> {
-    ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)?;
+    ensure_read_only_allows(config, fluxdb_core::WriteIntent::AdminMutation)?;
     connector_for(config)?.create_schema(connection_id, database, schema)
 }
 
@@ -95,7 +94,7 @@ fn delete_database_for_connection(
     connection_id: ConnectionId,
     database: &str,
 ) -> fluxdb_core::Result<()> {
-    ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)?;
+    ensure_read_only_allows(config, fluxdb_core::WriteIntent::AdminMutation)?;
     connector_for(config)?.delete_database(connection_id, database)
 }
 
@@ -355,6 +354,25 @@ fn load_data_for_connection(
     }
 }
 
+fn load_local_file_for_connection(
+    config: &ConnectionConfig,
+    path: &std::path::Path,
+    pagination: Pagination,
+    sort: &[SortSpec],
+    filters: &[FilterSpec],
+    expression: Option<&fluxdb_core::FilterExpression>,
+) -> fluxdb_core::Result<DataPage> {
+    let source_sql = data_file_query(path)?;
+    connector_for(config)?.load_local_file_data(
+        &source_sql,
+        pagination.offset,
+        pagination.limit,
+        sort,
+        filters,
+        expression,
+    )
+}
+
 /// 一致快照分页导出路由：各后端调用其 `export_pages`（PG 覆写为单 REPEATABLE READ 事务快照，
 /// 其余用默认 load_data 逐页）。供桌面导出驱动接线。
 fn export_pages_for_connection(
@@ -418,6 +436,17 @@ fn apply_data_changes_for_connection(
 ) -> fluxdb_core::Result<AppliedChangeOutcome> {
     ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)?;
     connector_for(config)?.apply_changes(changes)
+}
+
+fn apply_local_file_changes_for_connection(
+    config: &ConnectionConfig,
+    path: &std::path::Path,
+    changes: &DataChangeSet,
+    expected: &LocalFileStamp,
+) -> fluxdb_core::Result<LocalFileStamp> {
+    ensure_read_only_allows(config, fluxdb_core::WriteIntent::Mutation)?;
+    let source_sql = data_file_query(path)?;
+    connector_for(config)?.apply_local_file_changes(path, &source_sql, changes, expected)
 }
 
 /// 带大字段摘要列的导出分页；只用于同类型库之间的大字段比对。

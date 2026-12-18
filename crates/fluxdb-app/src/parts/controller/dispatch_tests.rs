@@ -12,7 +12,6 @@ mod controller_dispatch_tests {
             kind: DatabaseKind::Sqlite,
             endpoint: Endpoint::SqliteFile {
                 path: ":memory:".into(),
-                read_only: false,
             },
             options: BTreeMap::new(),
             redis_profile: None,
@@ -84,6 +83,47 @@ mod controller_dispatch_tests {
         assert_eq!(controller.state().tabs.len(), 1);
         assert_eq!(controller.state().tabs[0].id, second_tab);
         assert_eq!(controller.state().active_tab, Some(second_tab));
+    }
+
+    #[test]
+    fn saving_access_level_policy_refreshes_bound_connections() {
+        let mut controller = AppController::new();
+        let mut draft = sqlite_draft("prod");
+        draft.options.insert(
+            fluxdb_core::ACCESS_LEVEL_OPTION.to_string(),
+            fluxdb_core::DEFAULT_PROD_ACCESS_LEVEL_ID.to_string(),
+        );
+        let AppEvent::ConnectionCreated(created) =
+            controller.dispatch(AppCommand::CreateConnection(draft))
+        else {
+            panic!("connection must be created");
+        };
+        assert!(controller.connection_config(created.id).unwrap().is_read_only());
+
+        let mut settings = controller.state().settings.clone();
+        settings
+            .access_levels
+            .iter_mut()
+            .find(|level| level.id == fluxdb_core::DEFAULT_PROD_ACCESS_LEVEL_ID)
+            .expect("production level")
+            .write_access = fluxdb_core::AccessWriteAccess::ReadWrite;
+        controller.dispatch(AppCommand::SaveSettings(settings));
+        let updated = controller.connection_config(created.id).unwrap();
+        assert_eq!(
+            updated.write_access(),
+            fluxdb_core::AccessWriteAccess::ReadWrite
+        );
+        assert!(!updated.is_read_only());
+
+        let mut settings = controller.state().settings.clone();
+        settings
+            .access_levels
+            .iter_mut()
+            .find(|level| level.id == fluxdb_core::DEFAULT_PROD_ACCESS_LEVEL_ID)
+            .expect("production level")
+            .write_access = fluxdb_core::AccessWriteAccess::ReadOnly;
+        controller.dispatch(AppCommand::SaveSettings(settings));
+        assert!(controller.connection_config(created.id).unwrap().is_read_only());
     }
 
     #[test]
@@ -276,6 +316,51 @@ mod controller_dispatch_tests {
             TabKind::QueryEditor(editor) => assert_eq!(editor.connection_id, ConnectionId(1)),
             other => panic!("expected existing query editor, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn popout_fork_and_detach_keep_tab_identity_without_closing_other_tabs() {
+        let mut controller = AppController::new();
+        let config = sqlite_draft("popout").into_config(ConnectionId(1));
+        controller.dispatch(AppCommand::ReplaceConnections(vec![config]));
+        let AppEvent::TabOpened(first_tab) =
+            controller.dispatch(AppCommand::OpenQueryEditor(ConnectionId(1)))
+        else {
+            panic!("first query tab must open");
+        };
+        let AppEvent::TabOpened(second_tab) =
+            controller.dispatch(AppCommand::OpenQueryEditor(ConnectionId(1)))
+        else {
+            panic!("second query tab must open");
+        };
+        controller.dispatch(AppCommand::SetTabDirty {
+            tab_id: first_tab,
+            dirty: true,
+        });
+        controller.dispatch(AppCommand::CloseTab(first_tab));
+        assert_eq!(controller.state().pending_dirty_tab_close, Some(first_tab));
+
+        let forked = controller
+            .fork_tab_for_popout(first_tab)
+            .expect("existing tab can be forked");
+        assert_eq!(forked.state().tabs.len(), 1);
+        assert_eq!(forked.state().tabs[0].id, first_tab);
+        assert_eq!(forked.state().active_tab, Some(first_tab));
+        assert!(forked.find_tab(first_tab).unwrap().dirty);
+        assert!(forked.state().pending_dirty_tab_close.is_none());
+        assert_eq!(controller.state().tabs.len(), 2);
+        assert_eq!(controller.state().pending_dirty_tab_close, Some(first_tab));
+
+        assert!(controller.detach_tab_for_popout(first_tab));
+        assert_eq!(controller.state().tabs.len(), 1);
+        assert_eq!(controller.state().tabs[0].id, second_tab);
+        assert_eq!(controller.state().active_tab, Some(second_tab));
+        assert!(controller.state().pending_dirty_tab_close.is_none());
+        assert!(controller.find_tab(first_tab).is_none());
+        assert_eq!(forked.state().tabs[0].id, first_tab);
+
+        assert!(controller.fork_tab_for_popout(first_tab).is_none());
+        assert!(!controller.detach_tab_for_popout(first_tab));
     }
 
     #[test]

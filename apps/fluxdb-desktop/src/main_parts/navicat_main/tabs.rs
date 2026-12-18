@@ -275,7 +275,7 @@ impl NavicatMain {
     /// 存在未保存修改（含表数据编辑、SQL/Redis/Mongo 草稿）或运行中的查询时弹确认框，
     /// 避免 Cmd+Q、托盘退出、关窗等路径静默丢弃内容；否则直接退出。
     fn request_quit(&mut self, cx: &mut Context<Self>) {
-        if self.has_unsaved_work() {
+        if self.has_unsaved_work() || windows_have_unsaved_work(cx) {
             self.pending_exit_confirm = true;
             cx.notify();
             return;
@@ -289,7 +289,9 @@ impl NavicatMain {
         self.controller.state().tabs.iter().any(|tab| {
             tab.dirty
                 || match &tab.kind {
-                    TabKind::QueryEditor(editor) => editor.running,
+                    TabKind::QueryEditor(editor) => {
+                        editor.panes.iter().any(|pane| pane.running)
+                    }
                     TabKind::RedisWorkbench(workbench) => workbench.running,
                     _ => false,
                 }
@@ -372,6 +374,7 @@ impl NavicatMain {
         &mut self,
         action: TabMenuAction,
         tab_id: TabId,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.tab_context_menu = None;
@@ -384,6 +387,9 @@ impl NavicatMain {
             }
             TabMenuAction::Pin => {
                 self.toggle_tab_pin(tab_id, cx);
+            }
+            TabMenuAction::PopOut => {
+                self.open_tab_in_new_window(tab_id, window, cx);
             }
             TabMenuAction::Close => {
                 self.dispatch(AppCommand::CloseTab(tab_id), cx);

@@ -344,6 +344,7 @@ fn data_filter_panel_resize_handle(
 
 fn data_editor_sql_preview(
     object: &ObjectPath,
+    local_file: Option<&std::path::Path>,
     columns: &[GdbColumn],
     rules: &[DataFilterRule],
     sort_rules: &[DataSortRule],
@@ -356,6 +357,15 @@ fn data_editor_sql_preview(
     db_kind: DatabaseKind,
 ) -> String {
     let sqlserver = db_kind == DatabaseKind::SqlServer;
+    // 本地文件页在预览里展示 DuckDB read_* 数据源子查询，而不是骨架表的限定名。
+    let relation = local_file
+        .and_then(|path| fluxdb_app::data_file_query(path).ok())
+        .map(|query| {
+            let source = query.trim();
+            let source = source.strip_suffix(';').map(str::trim_end).unwrap_or(source);
+            format!("({source})")
+        })
+        .unwrap_or_else(|| sql_qualified_object_name(object, db_kind));
     let mut clauses = Vec::new();
     let mut has_order_by = false;
     match mode {
@@ -415,7 +425,7 @@ fn data_editor_sql_preview(
         if offset == 0 {
             return format!(
                 "SELECT TOP ({limit}) * FROM {} {}",
-                sql_qualified_object_name(object, db_kind),
+                relation,
                 clauses.join(" ")
             )
             .trim_end()
@@ -430,7 +440,7 @@ fn data_editor_sql_preview(
 
     format!(
         "SELECT * FROM {} {}",
-        sql_qualified_object_name(object, db_kind),
+        relation,
         clauses.join(" ")
     )
 }

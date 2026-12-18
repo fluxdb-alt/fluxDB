@@ -122,6 +122,11 @@ pub enum AppCommand {
         search: String,
     },
     OpenDataEditor(ObjectPath),
+    /// 以只读表数据页打开本地数据文件；连接仅作为文件型连接器上下文。
+    OpenLocalDataFile {
+        connection_id: ConnectionId,
+        path: std::path::PathBuf,
+    },
     /// 打开某数据库的备份列表 tab（传入数据库 ObjectPath）。
     OpenBackupList(ObjectPath),
     /// 打开某数据库的 ER 关系图 tab（画布原型；Path 定位到库/表所在连接与 schema）。

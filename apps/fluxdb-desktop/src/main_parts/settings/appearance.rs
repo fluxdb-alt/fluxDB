@@ -166,28 +166,6 @@ fn settings_section_header_actions(
         )
 }
 
-fn settings_section_header_actions_disabled(colors: UiColors) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(
-            Button::new("settings-disabled-reset")
-                .label(tr("app.settings.appearance.restore_defaults"))
-                .small()
-                .rounded(colors.radius)
-                .disabled(true),
-        )
-        .child(
-            Button::new("settings-disabled-save")
-                .label(tr("app.common.save"))
-                .small()
-                .rounded(colors.radius)
-                .primary()
-                .disabled(true),
-        )
-}
-
 fn settings_theme_mode_row(
     theme_mode: ThemeMode,
     colors: UiColors,

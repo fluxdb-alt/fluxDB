@@ -40,7 +40,6 @@ mod tabs_workspace_tests {
                 kind: DatabaseKind::Sqlite,
                 endpoint: Endpoint::SqliteFile {
                     path: std::env::temp_dir().join("fluxdb-tab-workspace-test.sqlite"),
-                    read_only: true,
                 },
                 options: Default::default(),
                 redis_profile: None,

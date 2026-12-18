@@ -7,10 +7,27 @@ impl AppController {
         filters: &[FilterSpec],
         expression: Option<&FilterExpression>,
     ) -> fluxdb_core::Result<DataPage> {
+        self.load_data_page_source(object, None, pagination, sort, filters, expression)
+    }
+
+    fn load_data_page_source(
+        &self,
+        object: &ObjectPath,
+        local_file: Option<&std::path::Path>,
+        pagination: Pagination,
+        sort: &[SortSpec],
+        filters: &[FilterSpec],
+        expression: Option<&FilterExpression>,
+    ) -> fluxdb_core::Result<DataPage> {
         let config = self
             .connection_config(object.connection_id)
             .ok_or_else(|| Error::new(ErrorKind::Connection, "连接不存在"))?;
-        load_data_for_connection(config, object, pagination, sort, filters, expression)
+        match local_file {
+            Some(path) => {
+                load_local_file_for_connection(config, path, pagination, sort, filters, expression)
+            }
+            None => load_data_for_connection(config, object, pagination, sort, filters, expression),
+        }
     }
 
     fn load_table_info(
@@ -64,6 +81,7 @@ impl AppController {
         let request = self.find_tab(tab_id).and_then(|tab| match &tab.kind {
             TabKind::DataEditor(editor) => Some((
                 editor.object.clone(),
+                editor.local_file.clone(),
                 editor.pagination,
                 editor
                     .page
@@ -74,7 +92,7 @@ impl AppController {
             _ => None,
         });
 
-        let Some((object, pagination, columns)) = request else {
+        let Some((object, local_file, pagination, columns)) = request else {
             return self.fail(Error::new(ErrorKind::Internal, "数据编辑器标签页不存在"));
         };
         // 末页/末页往前翻：按「原排序的严格倒序」从末尾取一页，再把行翻回展示顺序。
@@ -107,7 +125,14 @@ impl AppController {
         {
             store.release_owner(&fluxdb_core::table_content_owner(&object));
         }
-        match self.load_data_page(&object, pagination, &sort, &filters, expression.as_ref()) {
+        match self.load_data_page_source(
+            &object,
+            local_file.as_deref(),
+            pagination,
+            &sort,
+            &filters,
+            expression.as_ref(),
+        ) {
             Ok(mut page) => {
                 if from_end {
                     page.rows.reverse();
@@ -120,6 +145,9 @@ impl AppController {
                     }
                     editor.page = Some(page.clone());
                     editor.original_page = Some(page.clone());
+                    editor.local_file_stamp = local_file
+                        .as_deref()
+                        .and_then(|path| local_file_stamp(path).ok());
                     editor.changes = None;
                     editor.editing_cell = None;
                     editor.loading = false;
@@ -1159,6 +1187,19 @@ impl AppController {
             .connection_config(object.connection_id)
             .ok_or_else(|| Error::new(ErrorKind::Connection, "连接不存在"))?;
         apply_data_changes_for_connection(config, changes)
+    }
+
+    fn apply_local_file_changes(
+        &self,
+        object: &ObjectPath,
+        path: &std::path::Path,
+        changes: &DataChangeSet,
+        expected: &LocalFileStamp,
+    ) -> fluxdb_core::Result<LocalFileStamp> {
+        let config = self
+            .connection_config(object.connection_id)
+            .ok_or_else(|| Error::new(ErrorKind::Connection, "连接不存在"))?;
+        apply_local_file_changes_for_connection(config, path, changes, expected)
     }
 
 }

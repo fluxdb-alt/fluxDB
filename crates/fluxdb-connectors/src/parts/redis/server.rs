@@ -343,7 +343,10 @@ mod redis_server_tests {
     fn config(read_only: bool) -> ConnectionConfig {
         let mut options = BTreeMap::new();
         if read_only {
-            options.insert("read_only".to_string(), "true".to_string());
+            options.insert(
+                fluxdb_core::ACCESS_LEVEL_READ_ONLY_OPTION.to_string(),
+                "true".to_string(),
+            );
         }
         ConnectionConfig {
             id: ConnectionId(1),

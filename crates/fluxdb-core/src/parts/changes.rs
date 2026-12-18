@@ -223,6 +223,22 @@ pub struct RowIdentity {
     pub values: BTreeMap<String, CellValue>,
 }
 
+/// 本地数据文件的轻量版本标记，用于保存前检测文件是否已被其他程序修改。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalFileStamp {
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+impl LocalFileStamp {
+    pub fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserFacingError {
     pub title: String,

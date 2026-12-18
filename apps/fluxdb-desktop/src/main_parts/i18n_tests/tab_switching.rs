@@ -32,7 +32,6 @@ fn tab_switching_cycles_and_picks_a_visible_tab(cx: &mut TestAppContext) {
         kind: DatabaseKind::Sqlite,
         endpoint: Endpoint::SqliteFile {
             path: temp.path().join("tabs.sqlite"),
-            read_only: true,
         },
         options: Default::default(),
         redis_profile: None,

@@ -610,6 +610,10 @@ struct ErCanvasOverlay {
     port_hover: Option<(String, String)>,
     /// 连线拖拽状态（临时线 + 源/目标端口高亮）。
     link_drag: Option<ErLinkDrag>,
+    /// 悬停的表（邻接聚焦与淡化）。
+    hover_table: Option<String>,
+    /// 悬停的关系线（高亮 + 说明浮层）。
+    hover_edge: Option<ErHoverEdge>,
 }
 
 /// 字段手动连线拖拽状态（§手动连线）。
@@ -624,6 +628,14 @@ struct ErLinkDrag {
     cursor: (f32, f32),
     /// 当前吸附到的目标端口（表, 字段, 侧别）；未命中有效字段端口时为 None（跟手）。
     target: Option<(String, String, ErPortSide)>,
+}
+
+#[derive(Clone)]
+struct ErHoverEdge {
+    idx: usize,
+    desc: String,
+    screen_x: f32,
+    screen_y: f32,
 }
 
 struct ErCanvasShared {
@@ -655,10 +667,14 @@ struct ErCanvasShared {
     // 光标从字段行移到圆点时不因行 hover 丢失而闪烁。
     er_row_hover: BTreeMap<TabId, Option<(String, String)>>,
     er_port_hover: BTreeMap<TabId, Option<(String, String)>>,
-    // 本帧可见节点视图缓存（供字段端口命中测试：拖动/释放时按真实几何反查字段行）。
-    er_frame_nodes: BTreeMap<TabId, Vec<ErNodeView>>,
-    // 本帧可见折线缓存（供空白点击的关系线命中，有界）。
-    er_frame_edges: BTreeMap<TabId, Vec<ErEdgeView>>,
+    // 本帧可见节点视图缓存（共享 Rc，避免每帧深拷贝；供字段端口命中测试）。
+    er_frame_nodes: BTreeMap<TabId, Rc<Vec<ErNodeView>>>,
+    // 本帧可见折线缓存（共享 Rc；供空白点击的关系线命中，有界）。
+    er_frame_edges: BTreeMap<TabId, Rc<Vec<ErEdgeView>>>,
+    // 悬停表（用于节点/边邻接聚焦与淡化）。
+    er_hover_table: BTreeMap<TabId, Option<String>>,
+    // 悬停关系线：边下标 + 说明 + 画布内光标位置（用于高亮与浮层说明）。
+    er_hover_edge: BTreeMap<TabId, Option<ErHoverEdge>>,
     // ER 隐藏字段定位后的高亮（按 tab → (表名, 字段名)）：从汇总端口定位到精确字段后高亮该行。
     er_field_highlights: BTreeMap<TabId, (String, String)>,
     // ER 小地图（§六.25）：小地图在窗口中的 (x,y,w,h)，供点击导航归一化换算（paint 回报）。

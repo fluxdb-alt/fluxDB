@@ -273,7 +273,7 @@ impl AppController {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(DatabaseTaskProgress),
     ) -> fluxdb_core::Result<RestoreOutcome> {
-        ensure_read_only_allows(&request.config, fluxdb_core::WriteIntent::Mutation)?;
+        ensure_read_only_allows(&request.config, fluxdb_core::WriteIntent::AdminMutation)?;
         fluxdb_connectors::database_backup(request.config.kind)?
             .restore(request, plan, cancel, progress)
     }

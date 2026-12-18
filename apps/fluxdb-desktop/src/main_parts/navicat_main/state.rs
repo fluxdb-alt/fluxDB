@@ -340,7 +340,18 @@ struct NavicatMain {
     // ER 业务分组（§五.9-12）：按 schema 分组进入/返回全部；None=全部。
     er_group: BTreeMap<TabId, Option<String>>,
     er_custom_groups: BTreeMap<TabId, BTreeMap<String, BTreeSet<String>>>,
+    // 按分组隔离的坐标缓存：避免切组沿用全图坐标导致组内表分散在屏外。
+    er_group_positions:
+        BTreeMap<TabId, BTreeMap<Option<String>, BTreeMap<String, (f32, f32)>>>,
     er_group_inputs: BTreeMap<TabId, Entity<InputState>>,
+    // 分组管理弹框：开关 / 焦点 / 搜索表输入与查询（添加或移除自定义组成员）。
+    er_group_dialog_open: BTreeSet<TabId>,
+    er_group_dialog_focus: BTreeMap<TabId, FocusHandle>,
+    er_group_table_inputs: BTreeMap<TabId, Entity<InputState>>,
+    er_group_table_subs: BTreeMap<TabId, Subscription>,
+    er_group_table_query: BTreeMap<TabId, String>,
+    // 分组管理弹框右侧表列表是否仅看组内成员（false/缺省=全部表）。
+    er_group_members_only: BTreeSet<TabId>,
     // 最近一次据以构建场景的分组（用于分组切换时触发重建，不因普通 pan/滚动重建）。
     er_group_built: BTreeMap<TabId, Option<String>>,
     // ER 小地图（§六.25）：小地图在窗口中的 (x,y,w,h)，供点击导航归一化换算（paint 回报）。
@@ -675,6 +686,12 @@ struct NavicatMain {
     pending_delete_backup: Option<PathBuf>,
     /// Windows 关闭确认弹框：点击自绘关闭按钮后先确认再退出（true = 弹框打开）。
     pending_exit_confirm: bool,
+    /// 是否为数据页 / SQL 编辑器弹出后的独立窗口（隐藏侧边栏、标签栏与全局入口）。
+    popout_window: bool,
+    /// 弹出窗口承载的标签页 ID；关闭窗口时据此走正常 CloseTab（含未保存确认与查询会话释放）。
+    popout_tab_id: Option<TabId>,
+    /// 弹出窗口已安排移除，避免渲染期重复调度。
+    popout_close_scheduled: bool,
     /// 表概览：搜索框在所有概览页签间共用，切页签时按当前页状态回填。
     object_list_search_input: Entity<InputState>,
     _object_list_search_subscription: Subscription,
@@ -1517,6 +1534,10 @@ struct NavicatMain {
     query_result_display_pages: BTreeMap<QueryResultDisplayKey, SortedQueryResultPage>,
     settings_panel_section: SettingsPanelSection,
     settings_editor_draft: Settings,
+    access_level_name_input: Entity<InputState>,
+    access_level_color_input: Entity<InputState>,
+    _access_level_color_subscription: Subscription,
+    access_level_editor: Option<AccessLevelEditor>,
     /// 设置面板「危险 SQL 操作清单」折叠区是否展开（UI 瞬时状态，不进渲染快照）。
     settings_dangerous_actions_collapsed: bool,
     /// 设置「数据」页备份/客户端分组的折叠状态（UI 瞬时状态，不进渲染快照）。

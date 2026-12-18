@@ -38,10 +38,7 @@ fn sqlite_target() -> (ConformanceTarget, TempDb) {
         id: ConnectionId(9_970),
         name: "SQLite conformance".into(),
         kind: DatabaseKind::Sqlite,
-        endpoint: Endpoint::SqliteFile {
-            path,
-            read_only: false,
-        },
+        endpoint: Endpoint::SqliteFile { path },
         options: BTreeMap::new(),
         redis_profile: None,
         mysql_profile: None,
