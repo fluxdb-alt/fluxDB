@@ -86,6 +86,13 @@ jobs:
           workspaces: ${{ github.workspace }}
           key: ${{ matrix.target }}
 
+      # rust-cache 清理 target 时只保留 Cargo profile 目录，会删掉 DuckDB 源码树中的
+      # `.complete` 标记和文件，只留下空目录；libduckdb-sys 重新解包时 rename 会因
+      # 目录非空失败。每次恢复缓存后删掉源码树，由构建脚本重新解包。
+      - name: Remove cached DuckDB source tree
+        shell: bash
+        run: rm -rf target/duckdb-sources target/*/duckdb-sources
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
