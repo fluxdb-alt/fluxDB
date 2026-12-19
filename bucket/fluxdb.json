@@ -1,13 +1,13 @@
 {
   "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "Cross-platform SQL client for MySQL, PostgreSQL, SQL Server, Oracle, SQLite, MongoDB and Redis",
   "homepage": "https://github.com/fluxdb-alt/fluxDB",
   "license": "GPL-3.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/fluxdb-alt/fluxDB/releases/download/v0.1.23/FluxDB-0.1.23-windows-x64-setup.exe",
-      "hash": "7e716f3cfa199b65a876d7de67427c6f618efa2b79b356bb818de9c44e30c685"
+      "url": "https://github.com/fluxdb-alt/fluxDB/releases/download/v0.1.24/FluxDB-0.1.24-windows-x64-setup.exe",
+      "hash": "79a67f04f7d9815db8273a4d4df8305cd9cdeed8d7e02aa508f74db5fd84a8f2"
     }
   },
   "innosetup": true,
