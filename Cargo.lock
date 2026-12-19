@@ -2840,7 +2840,7 @@ dependencies = [
 
 [[package]]
 name = "fluxdb-desktop"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "anyhow",
  "ashpd",

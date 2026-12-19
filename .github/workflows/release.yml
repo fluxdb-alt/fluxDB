@@ -65,6 +65,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # rust-cache 清理 target 时会删掉 DuckDB 源码树中的 `.complete` 标记和文件，
+      # 只留下空目录；libduckdb-sys 重新解包时 rename 会因目录非空失败。
+      - name: Remove cached DuckDB source tree
+        shell: bash
+        run: rm -rf target/duckdb-sources target/*/duckdb-sources
+
       - name: Build and package DMG
         shell: bash
         if: runner.os == 'macOS'

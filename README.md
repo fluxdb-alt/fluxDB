@@ -50,7 +50,7 @@ Raw samples, scripts and the measurement notes are in [`bench-results/`](./bench
 - **Back up before you break it.** Native `mysqldump` / `pg_dump` / `mongodump` / `VACUUM INTO` paths, plus a built-in consistent-snapshot logical backup with SHA-256 verification when the tools are not installed.
 - **Generate test data.** 40+ generators per column, foreign keys drawn from the real parent table, up to 200,000 rows, previewable as data, SQL or a task log.
 - **Work with MongoDB and Redis like first-class citizens.** A MongoDB collection workspace (filter, projection, aggregation, indexes) and a Redis workbench with key editing, CLI and Pub/Sub — not a grid bolted onto a SQL client.
-- **Debug APIs alongside your databases.** A built-in HTTP / WebSocket workbench with collections, environments and variables, multiple auth schemes, JavaScript scripts, Cookie Jar, response timing breakdown, and OpenAPI / Swagger / Postman / HAR / cURL / YApi import and export. See the [HTTP client guide](./docs/http-client.md) for the preview build.
+- **Debug APIs alongside your databases.** A built-in HTTP / WebSocket workbench with collections, environments and variables, multiple auth schemes, JavaScript scripts, Cookie Jar, response timing breakdown, and OpenAPI / Swagger / Postman / HAR / cURL / YApi import and export. See the [HTTP client guide](./docs/http-client.md).
 - **Let AI help without handing it the keys.** The Agent reads only bounded slices of your schema, edits only the editor range you authorize, and needs approval before `db.run` or `redis.execute`.
 - **Stay in your language.** English and Simplified Chinese, switchable at runtime.
 
@@ -116,6 +116,15 @@ Native backup/restore for MySQL, MariaDB, TiDB, PostgreSQL and MongoDB depends o
 After installation, choose "Add connection", select a database type, enter the connection details and test the connection. See the [user guide](./docs/user-guide.md); it currently uses Chinese screenshots and macOS shortcuts.
 
 ## Latest changes
+
+### v0.1.24
+
+- **HTTP / WebSocket workbench**: the API request workbench is now part of the stable release, with collections and folders, environments and variables, request building, multiple auth schemes, response timing breakdown, Cookie Jar, JavaScript scripts and WebSocket debugging, plus OpenAPI / Swagger / Postman / HAR / cURL / YApi / custom-script import and export and code snippets.
+- **AI Agent and MCP**: saved HTTP requests can be searched, described, sent and created through shared Agent and MCP tools; the Agent can operate the HTTP panel, write methods go through the approval policy, and credentials stay out of tool results and call history.
+- **Module switches and workbench**: settings can enable or disable the database client and HTTP API modules independently, hiding their entries and settings groups while keeping unsaved tabs; the home workbench adapts its layout to enabled modules, and recent items merge into one filterable cross-module list.
+- **Fixes**: batch import overwriting requests due to same-microsecond ID collisions, duplicate folders when title and tag match, and cURL import content overflow.
+
+[Full release notes](./release-notes/v0.1.24/en.md) · [All releases](https://github.com/fluxdb-alt/fluxDB/releases)
 
 ### v0.1.23
 
