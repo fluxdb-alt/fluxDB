@@ -50,7 +50,7 @@ FluxDB 把 MySQL、PostgreSQL、SQL Server、Oracle、TiDB、MariaDB、人大金
 - **先把备份做了。** 原生 `mysqldump` / `pg_dump` / `mongodump` / `VACUUM INTO`，工具没装时还有内置的一致性快照逻辑备份，带 SHA-256 校验。
 - **造测试数据。** 每列 40+ 生成器，外键从真实父表取值，最多 20 万行，可预览数据、SQL 或任务日志。
 - **MongoDB 和 Redis 是一等公民。** MongoDB 集合工作台（筛选、投影、聚合、索引）和带键编辑、CLI、Pub/Sub 的 Redis 工作台 —— 不是在 SQL 客户端上钉一个表格。
-- **数据库旁边就能调接口。** 内置 HTTP / WebSocket 工作台：集合、环境与变量、多种鉴权、JavaScript 脚本、Cookie Jar、响应耗时分析，以及 OpenAPI / Swagger / Postman / HAR / cURL / YApi 导入导出。预览版说明见 [HTTP 客户端文档](./docs/http-client.md)。
+- **数据库旁边就能调接口。** 内置 HTTP / WebSocket 工作台：集合、环境与变量、多种鉴权、JavaScript 脚本、Cookie Jar、响应耗时分析，以及 OpenAPI / Swagger / Postman / HAR / cURL / YApi 导入导出。使用说明见 [HTTP 客户端文档](./docs/http-client.md)。
 - **让 AI 帮忙，但别把钥匙给它。** Agent 只读取有界的 schema 切片，只改你授权的编辑器范围，执行 `db.run` 或 `redis.execute` 前必须审批。
 - **用你的语言。** 简体中文与英文，运行时切换。
 
@@ -116,6 +116,15 @@ MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖�
 安装后选择「添加连接」，选数据库类型，填写连接信息并测试。详见[操作手册](./docs/user-guide.md)，目前手册为中文截图和 macOS 快捷键。
 
 ## 最近更新
+
+### v0.1.24
+
+- **HTTP / WebSocket 工作台**：接口请求工作台进入正式版，支持集合与文件夹、环境与变量、请求构建、多种鉴权、响应耗时分析、Cookie Jar、JavaScript 脚本与 WebSocket 调试；支持 OpenAPI / Swagger / Postman / HAR / cURL / YApi / 自定义脚本导入导出与代码片段生成。
+- **AI Agent 与 MCP**：暴露已保存 HTTP 请求的检索、描述、发送与创建工具，内部 Agent 与 MCP 共享执行；Agent 可操作 HTTP 面板，写方法按策略进入审批流程，凭据不进入返回值与调用历史。
+- **模块开关与工作台**：设置页可分别启用 / 停用数据库客户端与 HTTP 接口，关闭后隐藏对应入口与设置分组并保留未保存标签页；工作台首页按启用模块自适应布局，最近使用合并为跨模块可筛选列表。
+- **修复**：批量导入接口时同微秒 id 冲突导致请求被覆盖、导入时同名 title / tag 产生重复文件夹、cURL 导入内容溢出。
+
+[完整更新说明](./release-notes/v0.1.24/zh-CN.md) · [历史版本](https://github.com/fluxdb-alt/fluxDB/releases)
 
 ### v0.1.23
 
