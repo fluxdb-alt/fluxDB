@@ -7,6 +7,8 @@ fn cell_detail_panel(
     input: Entity<InputState>,
     temporal_part_input: Entity<InputState>,
     temporal_part_editing: Option<TemporalPartEditState>,
+    settings: &Settings,
+    view_mode: CellViewMode,
     colors: UiColors,
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
@@ -35,6 +37,30 @@ fn cell_detail_panel(
     let is_large = matches!(value, CellValue::LargeValue(_));
     let is_json = matches!(value, CellValue::Json(_)) || looks_like_json(&value_text);
     let is_binary = matches!(value, CellValue::Bytes(_) | CellValue::BinarySummary(_));
+    let is_truncated_preview = matches!(value, CellValue::TruncatedText { .. })
+        && editor.cell_detail_panel.full_value.is_none();
+    let view_allowed = !is_large
+        && !is_binary
+        && !is_truncated_preview
+        && matches!(
+            value,
+            CellValue::Text(_)
+                | CellValue::Json(_)
+                | CellValue::I64(_)
+                | CellValue::F64(_)
+                | CellValue::Bool(_)
+                | CellValue::TruncatedText { .. }
+        );
+    let view_state = build_cell_detail_view_state(
+        active_cell.row,
+        active_cell.column,
+        value_text.clone(),
+        view_mode,
+        settings,
+        data_editor_column_timezone_key(editor, &column.name),
+        view_allowed,
+    );
+    let display_text = std::rc::Rc::clone(&view_state.display_text);
     // 倒推分页时 `page.offset` 是距末尾的行数，无法换算成从起始端的行号。
     let row_number = if editor.pagination.from_end {
         "—".to_string()
@@ -160,6 +186,7 @@ fn cell_detail_panel(
                                 .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
+                                    this.cell_view_modes.remove(&pane_key);
                                     this.dispatch(AppCommand::CloseCellDetail(tab_id), cx);
                                     cx.stop_propagation();
                                 }),
@@ -170,7 +197,7 @@ fn cell_detail_panel(
         .child(cell_detail_value_header(
             pane_key,
             mode,
-            value_text.clone(),
+            view_state,
             is_json,
             is_binary,
             is_large,
@@ -220,7 +247,13 @@ fn cell_detail_panel(
             // 大字段只能分段只读：窗口有上限，复制/格式化/编辑都禁用。
             large_value_window_view(large_window, colors)
         } else {
-            cell_detail_value_preview(tab_id, &value, colors, cx)
+            cell_detail_value_preview(
+                tab_id,
+                &value,
+                view_allowed.then_some(display_text.as_str()),
+                colors,
+                cx,
+            )
         })
         .when(mode == CellDetailMode::Edit, |this| {
             this.child(cell_detail_footer(tab_id, colors, cx))
@@ -298,7 +331,7 @@ fn clamp_cell_detail_drawer_height(height: f32) -> f32 {
 fn cell_detail_value_header(
     pane_key: QueryPaneKey,
     mode: CellDetailMode,
-    value_text: String,
+    view_state: CellDetailViewHeaderState,
     is_json: bool,
     is_binary: bool,
     is_large: bool,
@@ -311,9 +344,9 @@ fn cell_detail_value_header(
     // 单元格详情挂在其所属标签上，数据库/标签命令仍按 tab 下发。
     let tab_id = pane_key.tab_id;
     // 按钮回调要 `'static`，用 `Rc` 共享同一份文本，而不是给每个按钮各复制一遍。
-    let value_text = std::rc::Rc::new(value_text);
-    let copy_value_text = std::rc::Rc::clone(&value_text);
-    let format_value_text = std::rc::Rc::clone(&value_text);
+    let copy_value_text = std::rc::Rc::clone(&view_state.display_text);
+    let format_value_text = std::rc::Rc::clone(&view_state.raw_text);
+    let view_allowed = view_state.allowed;
     // 大字段的大小/范围/完整性放在标题行里，不再单独占一行。
     let status = large_value_status(large_window, colors);
 
@@ -429,7 +462,22 @@ fn cell_detail_value_header(
                     })
                 })
                 .when(mode == CellDetailMode::View && !is_large, |this| {
-                    this.when(is_json, |this| {
+                    this.when(view_allowed, |this| {
+                        this.child(cell_detail_view_as_menu(
+                            pane_key,
+                            &view_state,
+                            colors,
+                            cx,
+                        ))
+                        .child(cell_detail_timezone_menu(
+                            view_state.column_key.clone(),
+                            view_state.column_timezone.clone(),
+                            view_state.effective_timezone.clone(),
+                            colors,
+                            cx,
+                        ))
+                    })
+                    .when(is_json, |this| {
                         this.child(
                             cell_detail_action_button(tr("app.cell_detail.format_json"), colors)
                                 .on_mouse_down(
@@ -570,10 +618,14 @@ fn cell_detail_value_header(
 fn cell_detail_value_preview(
     tab_id: TabId,
     value: &CellValue,
+    override_text: Option<&str>,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let (text, text_color) = match value {
+    let (text, text_color) = if let Some(text) = override_text {
+        (text.to_string(), colors.text)
+    } else {
+        match value {
         CellValue::Bytes(bytes) => (
             tr("app.cell_detail.binary_hint")
                 .replace("%{bytes}", &bytes.len().to_string()),
@@ -598,6 +650,7 @@ fn cell_detail_value_preview(
         ),
         _ => {
             (cell_value_label(value), colors.text)
+        }
         }
     };
 

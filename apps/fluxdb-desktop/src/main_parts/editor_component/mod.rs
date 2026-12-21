@@ -1002,6 +1002,17 @@ impl Editor {
         self.selection.cursor.min(self.buffer.len())
     }
 
+    /// 空选区且光标停在目标字节上或其紧后方；用于判断光标是否在 `*` 上。
+    pub(crate) fn cursor_on_byte(&self, target: u8) -> bool {
+        if !self.selection.is_empty() {
+            return false;
+        }
+        let cursor = self.cursor_offset();
+        let snapshot = self.buffer.snapshot();
+        snapshot.byte_at(cursor) == Some(target)
+            || cursor > 0 && snapshot.byte_at(cursor - 1) == Some(target)
+    }
+
     pub(crate) fn perf_editor_id(&self) -> u64 {
         self.perf_editor_id
     }

@@ -1905,6 +1905,19 @@ fn data_editor_content(
     if large_value_window.is_none() {
         this.drop_large_value_window(QueryPaneKey::new(tab_id, DATA_EDITOR_PANE));
     }
+    let cell_detail_settings = this.controller.state().settings.clone();
+    let cell_detail_view_mode = editor
+        .cell_detail_panel
+        .active_cell
+        .map(|cell| {
+            cell_view_mode_for(
+                this,
+                QueryPaneKey::new(tab_id, DATA_EDITOR_PANE),
+                cell.row,
+                cell.column,
+            )
+        })
+        .unwrap_or_default();
     let cell_detail_drawer = editor.cell_detail_panel.open.then(|| {
         sync_input_value(
             &cell_detail_input,
@@ -1921,6 +1934,8 @@ fn data_editor_content(
             cell_detail_input,
             this.temporal_part_input.clone(),
             this.temporal_part_editing,
+            &cell_detail_settings,
+            cell_detail_view_mode,
             colors,
             window,
             cx,
@@ -5337,6 +5352,11 @@ fn query_result_view(
     if large_value_window.is_none() && readonly_detail.is_none() {
         this.drop_large_value_window(key);
     }
+    let cell_detail_settings = this.controller.state().settings.clone();
+    let cell_detail_view_mode = result_editor
+        .and_then(|editor| editor.cell_detail_panel.active_cell)
+        .map(|cell| cell_view_mode_for(this, key, cell.row, cell.column))
+        .unwrap_or_default();
     let cell_detail_drawer = result_editor
         .filter(|editor| editor.cell_detail_panel.open)
         .map(|editor| {
@@ -5351,6 +5371,8 @@ fn query_result_view(
                 input,
                 this.temporal_part_input.clone(),
                 this.temporal_part_editing,
+                &cell_detail_settings,
+                cell_detail_view_mode,
                 colors,
                 window,
                 cx,
@@ -5939,6 +5961,31 @@ fn query_result_cell_detail_panel(
     let large = value.large_value().cloned();
     // 大字段没有「复制整值」入口：不取标签文本，省掉一次（可能有界的）整串复制。
     let value_text = large.is_none().then(|| cell_value_label(&value));
+    let settings = this.controller.state().settings.clone();
+    let view_mode = cell_view_mode_for(this, key, detail.row, detail.column);
+    let view_allowed = !large.is_some()
+        && matches!(
+            value,
+            CellValue::Text(_)
+                | CellValue::Json(_)
+                | CellValue::I64(_)
+                | CellValue::F64(_)
+                | CellValue::Bool(_)
+        );
+    let view_state = value_text.clone().map(|raw| {
+        build_cell_detail_view_state(
+            detail.row,
+            detail.column,
+            raw,
+            view_mode,
+            &settings,
+            query_result_column_timezone_key(this, key, &column.name),
+            view_allowed,
+        )
+    });
+    let view_display_text = view_state
+        .as_ref()
+        .map(|state| std::rc::Rc::clone(&state.display_text));
     let type_name = column
         .type_name
         .clone()
@@ -6033,6 +6080,7 @@ fn query_result_cell_detail_panel(
                                     cx.listener(move |this, _, _, cx| {
                                         this.query_result_cell_detail.remove(&key);
                                         this.large_value_windows.remove(&key);
+                                        this.cell_view_modes.remove(&key);
                                         cx.notify();
                                         cx.stop_propagation();
                                     }),
@@ -6042,7 +6090,7 @@ fn query_result_cell_detail_panel(
             )
             .child(query_result_cell_detail_value_header(
                 key,
-                value_text,
+                view_state,
                 large_window.as_ref(),
                 colors,
                 cx,
@@ -6050,14 +6098,24 @@ fn query_result_cell_detail_panel(
             .child(match large_window.as_ref() {
                 // 只读结果里的大字段同样只给分段窗口；不预读，点「读取更多」才占配额。
                 Some(window) => large_value_window_view(Some(window), colors),
-                None => cell_detail_value_preview(tab_id, &value, colors, cx),
+                None => cell_detail_value_preview(
+                    tab_id,
+                    &value,
+                    if view_allowed {
+                        view_display_text.as_ref().map(|text| text.as_str())
+                    } else {
+                        None
+                    },
+                    colors,
+                    cx,
+                ),
             }),
     )
 }
 
 fn query_result_cell_detail_value_header(
     key: QueryPaneKey,
-    value_text: Option<String>,
+    view_state: Option<CellDetailViewHeaderState>,
     large_window: Option<&LargeValueWindows>,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
@@ -6143,14 +6201,40 @@ fn query_result_cell_detail_value_header(
                     }
                 })
                 .into_any_element()
-        } else {
-            let copy_text = value_text.unwrap_or_default();
-            cell_detail_icon_button(AppIcon::Copy, tr("app.context.copy"), colors)
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                    cx.stop_propagation();
+        } else if let Some(view_state) = view_state {
+            let copy_text = std::rc::Rc::clone(&view_state.display_text);
+            let view_allowed = view_state.allowed;
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(view_allowed, |this| {
+                    this.child(cell_detail_view_as_menu(
+                        key,
+                        &view_state,
+                        colors,
+                        cx,
+                    ))
+                    .child(cell_detail_timezone_menu(
+                        view_state.column_key.clone(),
+                        view_state.column_timezone.clone(),
+                        view_state.effective_timezone.clone(),
+                        colors,
+                        cx,
+                    ))
                 })
+                .child(
+                    cell_detail_icon_button(AppIcon::Copy, tr("app.context.copy"), colors)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                (*copy_text).clone(),
+                            ));
+                            cx.stop_propagation();
+                        }),
+                )
                 .into_any_element()
+        } else {
+            div().into_any_element()
         })
 }
 

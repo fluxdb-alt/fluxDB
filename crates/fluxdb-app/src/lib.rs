@@ -88,12 +88,14 @@ include!("parts/controller.rs");
 include!("parts/data_editor.rs");
 include!("parts/cell_content_store.rs");
 include!("parts/cell_content_view.rs");
+include!("parts/cell_value_view.rs");
 include!("parts/read_only_guard.rs");
 include!("parts/mock_data.rs");
 #[path = "parts/sync/mod.rs"]
 mod sync;
 pub use sync::*;
 include!("parts/sql_format.rs");
+include!("parts/sql_wildcard_expand.rs");
 include!("parts/table_info.rs");
 include!("parts/user_admin.rs");
 include!("parts/sqlserver_user_admin.rs");

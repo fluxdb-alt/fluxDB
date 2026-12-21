@@ -13,6 +13,8 @@ fn query_toolbar(
     let key = QueryPaneKey::new(tab_id, editor.active_pane);
     let has_text = !editor.text.trim().is_empty();
     let soft_wrap = sql_editor.read(cx).soft_wrap();
+    let cursor_on_star = sql_editor.read(cx).cursor_on_byte(b'*');
+    let expand_pending = this.wildcard_expand_tasks.contains_key(&key);
     let can_explain = !editor.running && this.selected_explain_sql_text(key, cx).is_some();
     // 分屏后单屏可能被拖得很窄；只保留运行/停止/分屏等主操作，其余按钮让位给文本宽度。
     let compact = this.query_pane_compact.get(&key).copied().unwrap_or(false);
@@ -101,6 +103,28 @@ fn query_toolbar(
                     let sql_editor = sql_editor.clone();
                     move |this, _, _, cx| {
                         if this.compress_query_editor_sql(key, sql_editor.clone(), cx) {
+                            cx.stop_propagation();
+                        }
+                    }
+                }),
+            ),
+        )
+        .child(
+            query_toolbar_icon_button(
+                tr("app.query.toolbar.expand_star"),
+                AppIcon::ChevronsRight,
+                has_text && cursor_on_star && !expand_pending,
+                expand_pending,
+                rgb(0xf59e0b),
+                colors,
+            )
+            .debug_selector(|| "query-expand-star".into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let sql_editor = sql_editor.clone();
+                    move |this, _, _, cx| {
+                        if this.expand_query_wildcard(key, sql_editor.clone(), cx) {
                             cx.stop_propagation();
                         }
                     }

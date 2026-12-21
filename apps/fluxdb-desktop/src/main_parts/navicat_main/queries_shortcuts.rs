@@ -1,3 +1,5 @@
+static WILDCARD_EXPAND_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
+
 impl NavicatMain {
     /// 由连接 id 解析数据库类型（用于 SQL 字面量/标识符按方言渲染）；缺失回退 MySQL。
     fn connection_database_kind(&self, connection_id: ConnectionId) -> DatabaseKind {
@@ -106,6 +108,137 @@ impl NavicatMain {
         true
     }
 
+    /// 展开光标所在的 `SELECT *`：后台读取列元数据，成功后按原区间替换为显式列。
+    /// 请求带最新优先取消；文本在加载期间变化时丢弃结果，避免覆盖用户输入。
+    fn expand_query_wildcard(
+        &mut self,
+        key: QueryPaneKey,
+        sql_editor: Entity<editor_component::Editor>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (text, cursor, version) = {
+            let editor = sql_editor.read(cx);
+            (editor.text(), editor.cursor_offset(), editor.buffer_version())
+        };
+        if text.trim().is_empty() {
+            return false;
+        }
+        let Some((connection_id, database, schema)) = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .find(|tab| tab.id == key.tab_id)
+            .and_then(|tab| match &tab.kind {
+                TabKind::QueryEditor(editor) => Some((
+                    editor.connection_id,
+                    editor.database.clone(),
+                    editor.schema.clone(),
+                )),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        let request_id = WILDCARD_EXPAND_REQUEST_ID.fetch_add(1, Ordering::AcqRel) + 1;
+        let controller = self.controller.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let should_cancel = || {
+                        WILDCARD_EXPAND_REQUEST_ID.load(Ordering::Acquire) != request_id
+                    };
+                    controller.expand_select_wildcard(
+                        connection_id,
+                        database.as_deref(),
+                        schema.as_deref(),
+                        &text,
+                        cursor,
+                        &should_cancel,
+                    )
+                })
+                .await;
+            cx.update(|cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    let is_current = this
+                        .wildcard_expand_tasks
+                        .get(&key)
+                        .is_some_and(|(id, _)| *id == request_id);
+                    if is_current {
+                        this.wildcard_expand_tasks.remove(&key);
+                    }
+                    if WILDCARD_EXPAND_REQUEST_ID.load(Ordering::Acquire) != request_id {
+                        if is_current {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    match result {
+                        Ok(fluxdb_app::ExpandSelectWildcardResult::Expanded {
+                            range,
+                            replacement,
+                        }) => {
+                            let Some(editor) = this.query_editors.get(&key).cloned() else {
+                                return;
+                            };
+                            if editor.read(cx).buffer_version() != version {
+                                return;
+                            }
+                            editor.update(cx, |editor, editor_cx| {
+                                editor.replace_text_range(
+                                    fluxdb_editor_core::Range::new(range.start, range.end),
+                                    &replacement,
+                                    editor_cx,
+                                );
+                            });
+                        }
+                        Ok(fluxdb_app::ExpandSelectWildcardResult::NotOnWildcard) => {
+                            this.show_message(
+                                tr("app.query.error.expand_star_place_cursor").as_ref(),
+                                AppMessageKind::Warning,
+                                cx,
+                            );
+                        }
+                        Ok(fluxdb_app::ExpandSelectWildcardResult::Unsupported) => {
+                            this.show_message(
+                                tr("app.query.error.expand_star_unsupported").as_ref(),
+                                AppMessageKind::Warning,
+                                cx,
+                            );
+                        }
+                        Ok(fluxdb_app::ExpandSelectWildcardResult::NoColumns) => {
+                            this.show_message(
+                                tr("app.query.error.expand_star_no_columns").as_ref(),
+                                AppMessageKind::Warning,
+                                cx,
+                            );
+                        }
+                        Ok(fluxdb_app::ExpandSelectWildcardResult::Cancelled) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "gdb_editor",
+                                error = %error,
+                                "expand select wildcard failed"
+                            );
+                            this.show_message(
+                                tr("app.query.error.expand_star_failed").as_ref(),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        });
+        self.wildcard_expand_tasks.insert(key, (request_id, task));
+        cx.notify();
+        true
+    }
+
     /// 分屏关闭请求：空屏直接关；有文本/结果时先弹确认，避免误丢 SQL。
     ///
     /// 最后一屏不是可关闭对象：关闭按钮此时不渲染，这里再守一道。
@@ -165,6 +298,10 @@ impl NavicatMain {
         self.query_execution_sources.remove(&key);
         self._query_editor_subscriptions.remove(&key);
         self._query_execute_tasks.remove(&key);
+        if self.wildcard_expand_tasks.remove(&key).is_some() {
+            WILDCARD_EXPAND_REQUEST_ID.fetch_add(1, Ordering::AcqRel);
+        }
+        self.query_cursor_on_star.remove(&key);
         self.query_output_tabs.remove(&key);
         self.query_plan_selected_nodes.remove(&key);
         self.query_plan_view_modes.remove(&key);
@@ -173,6 +310,7 @@ impl NavicatMain {
         self.query_output_widths.remove(&key);
         self.query_result_cell_detail.remove(&key);
         self.large_value_windows.remove(&key);
+        self.cell_view_modes.remove(&key);
         self.query_result_table_states.remove(&key);
         self._query_result_table_width_subscriptions.remove(&key);
         self._cell_content_chunk_tasks

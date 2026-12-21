@@ -56,7 +56,8 @@ fn settings_data_panel(
                     colors,
                     false,
                     cx,
-                )),
+                ))
+                .child(settings_display_timezone_row(settings, colors, cx)),
         )
         .child(backup_group)
         .children(clients.into_iter().map(|client| {

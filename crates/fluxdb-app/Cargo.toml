@@ -33,6 +33,8 @@ serde_norway = "0.9"
 serde = { version = "1", features = ["derive"] }
 base64 = "0.22"
 url = "2"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+roxmltree = "0.21"
 ring = "0.17.14"
 sha2 = "0.10.9"
 # API 请求鉴权签名：JWT/OAuth1/Hawk/AWS/Akamai/Digest/NTLM 的本地计算。

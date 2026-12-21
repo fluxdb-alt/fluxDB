@@ -16,6 +16,7 @@ struct PopoutUiSeed {
     query_result_sort_rules: BTreeMap<QueryResultSortKey, Vec<DataSortRule>>,
     query_result_cell_detail: BTreeMap<QueryPaneKey, QueryResultCellDetail>,
     large_value_windows: BTreeMap<QueryPaneKey, LargeValueWindows>,
+    cell_view_modes: BTreeMap<QueryPaneKey, CellViewSelection>,
     data_filter_panel: bool,
     data_filter_rules: BTreeMap<TabId, Vec<DataFilterRule>>,
     data_relation_panel: bool,
@@ -174,6 +175,12 @@ impl NavicatMain {
                 .filter(|(key, _)| pane_matches(key))
                 .map(|(key, value)| (*key, value.clone()))
                 .collect(),
+            cell_view_modes: self
+                .cell_view_modes
+                .iter()
+                .filter(|(key, _)| pane_matches(key))
+                .map(|(key, value)| (*key, *value))
+                .collect(),
             data_filter_panel: self.data_filter_panels.contains(&tab_id),
             data_filter_rules: self
                 .data_filter_rules
@@ -315,6 +322,7 @@ impl NavicatMain {
         self.query_result_sort_rules = seed.query_result_sort_rules;
         self.query_result_cell_detail = seed.query_result_cell_detail;
         self.large_value_windows = seed.large_value_windows;
+        self.cell_view_modes = seed.cell_view_modes;
         if seed.data_filter_panel {
             self.data_filter_panels.insert(tab_id);
         }
