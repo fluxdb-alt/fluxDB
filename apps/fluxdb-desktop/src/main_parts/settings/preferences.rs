@@ -62,6 +62,8 @@ fn settings_section_changed(
         }
         SettingsPanelSection::Data => {
             saved.data_table_page_size != draft.data_table_page_size
+                || saved.display_timezone != draft.display_timezone
+                || saved.column_display_timezones != draft.column_display_timezones
                 || saved.backup_dir != draft.backup_dir
                 || saved.mysqldump_path != draft.mysqldump_path
                 || saved.mysql_client_dir != draft.mysql_client_dir
@@ -142,6 +144,8 @@ fn settings_apply_section_fields(
 
 fn settings_apply_backup_fields(settings: &mut Settings, draft: &Settings) {
     settings.data_table_page_size = draft.data_table_page_size;
+    settings.display_timezone = draft.display_timezone.clone();
+    settings.column_display_timezones = draft.column_display_timezones.clone();
     settings.backup_dir = draft.backup_dir.clone();
     settings.mysqldump_path = draft.mysqldump_path.clone();
     settings.mysql_client_dir = draft.mysql_client_dir.clone();
@@ -228,6 +232,9 @@ fn reset_settings_section(
         SettingsPanelSection::Data => {
             let defaults = Settings::default();
             this.settings_editor_draft.data_table_page_size = defaults.data_table_page_size;
+            this.settings_editor_draft.display_timezone = defaults.display_timezone;
+            this.settings_editor_draft.column_display_timezones =
+                defaults.column_display_timezones;
             this.settings_editor_draft.backup_dir = defaults.backup_dir;
             this.settings_editor_draft.mysqldump_path = defaults.mysqldump_path;
             this.settings_editor_draft.mysql_client_dir = defaults.mysql_client_dir;

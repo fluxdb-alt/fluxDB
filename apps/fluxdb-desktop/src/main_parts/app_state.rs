@@ -2016,6 +2016,14 @@ struct QueryResultCellDetail {
     column: usize,
 }
 
+/// 当前详情面板选中的只读视图模式，绑定到单元格，换格/关闭即失效。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CellViewSelection {
+    row: usize,
+    column: usize,
+    mode: CellViewMode,
+}
+
 /// 详情面板里大字段的分段只读窗口（UI 侧状态）。
 ///
 /// 完整内容不进 UI 进程：这里只存按块读到的有上限窗口。键与打开中的详情一致，

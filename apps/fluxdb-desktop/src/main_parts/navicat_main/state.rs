@@ -930,6 +930,10 @@ struct NavicatMain {
     _mongo_field_sample_tasks: BTreeMap<u64, Task<()>>,
     /// 执行任务按屏区分：同一标签的两屏可以各自跑自己的语句。
     _query_execute_tasks: BTreeMap<QueryPaneKey, Task<()>>,
+    /// `SELECT *` 展开任务：值为（请求 id，任务），新请求会取消旧请求。
+    wildcard_expand_tasks: BTreeMap<QueryPaneKey, (u64, Task<()>)>,
+    /// 工具栏展开按钮是否可用：缓存每屏光标是否停在 `*` 上，仅在变化时刷新 UI。
+    query_cursor_on_star: BTreeMap<QueryPaneKey, bool>,
     /// Redis Workbench 命令的后台执行任务，按标签页 id 去重：同一标签页执行中再次触发
     /// （Run / 重跑 / 历史「运行此条」）时直接提示，不并发发起第二条网络请求。
     _redis_workbench_tasks: BTreeMap<u64, Task<()>>,
@@ -1567,6 +1571,8 @@ struct NavicatMain {
     query_result_cell_detail: BTreeMap<QueryPaneKey, QueryResultCellDetail>,
     /// 详情面板打开中的大字段分段窗口（键 = 标签页）。
     large_value_windows: BTreeMap<QueryPaneKey, LargeValueWindows>,
+    /// 详情面板的「View as」只读视图模式（按标签页 + 屏记忆，绑定当前单元格）。
+    cell_view_modes: BTreeMap<QueryPaneKey, CellViewSelection>,
     data_change_sql_preview_tabs: BTreeSet<TabId>,
     data_filter_panels: BTreeSet<TabId>,
     data_filter_rules: BTreeMap<TabId, Vec<DataFilterRule>>,

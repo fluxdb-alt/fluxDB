@@ -679,6 +679,12 @@ impl NavicatMain {
                     // 增量同步：按 TextChange 就地更新查询模型文本，避免逐按键全文读取。
                     this.apply_query_incremental_change(key, editor.clone(), change, cx);
                 }
+                editor_component::EditorEvent::SelectionChanged(_) => {
+                    let on_star = editor.read(cx).cursor_on_byte(b'*');
+                    if this.query_cursor_on_star.insert(key, on_star) != Some(on_star) {
+                        cx.notify();
+                    }
+                }
                 editor_component::EditorEvent::Execute { range, mode } => {
                     this.start_query_execute_event(
                         key,
@@ -758,6 +764,11 @@ impl NavicatMain {
         change: &fluxdb_editor_core::TextChange,
         cx: &mut Context<Self>,
     ) {
+        // 文本已变，正在进行的 `SELECT *` 展开结果会过期；立即取消并收起 loading。
+        if self.wildcard_expand_tasks.remove(&key).is_some() {
+            WILDCARD_EXPAND_REQUEST_ID.fetch_add(1, Ordering::AcqRel);
+            cx.notify();
+        }
         let tab_id = key.tab_id;
         let Some(pane_text) = self
             .controller

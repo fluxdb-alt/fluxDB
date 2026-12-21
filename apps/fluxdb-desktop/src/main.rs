@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveTime, TimeZone};
 use fluxdb_app::{
     AppCommand, AppController, AppEvent, AppState, BackupListState, CellDetailMode,
-    CellDetailPanelState, ConnectionState, CreateTableCheck, CreateTableCheckField,
+    CellDetailPanelState, CellViewMode, ConnectionState, CreateTableCheck, CreateTableCheckField,
     CreateTableColumn, CreateTableColumnField, CreateTableColumnFlag, CreateTableField,
     CreateTableForeignKey, CreateTableForeignKeyField, CreateTableIndex,
     CreateTableIndexColumnField, CreateTableIndexField, CreateTableMode, CreateTableOptionField,
@@ -42,11 +42,11 @@ use fluxdb_app::{
     SyncEndpoint, SyncRunDetail, SyncTableInfo, TabId, TabKind, TabState, TabWorkspace,
     TableDataDiff, TableDiffState, TableInfoState, TableInfoTab, TableStructureDiff,
     TableStructureReport, TableStructureState, TableSyncReport, UserAdminDetailTab,
-    UserAdminMySqlTab, UserAdminState, compress_sql_text, copy_table_requires_source_ddl,
-    copy_table_sql_preview_with_source_ddl, create_table_common_type_options,
-    create_table_provider, create_table_special_type_options, drop_table_sql_preview,
-    er_neighborhood_included_tables, er_place_avoiding_overlaps, er_relation_layout,
-    format_sql_text_for_dialect, mongo_query_limit, rename_table_sql_preview,
+    UserAdminMySqlTab, UserAdminState, apply_cell_view, apply_display_timezone, compress_sql_text,
+    copy_table_requires_source_ddl, copy_table_sql_preview_with_source_ddl,
+    create_table_common_type_options, create_table_provider, create_table_special_type_options,
+    drop_table_sql_preview, er_neighborhood_included_tables, er_place_avoiding_overlaps,
+    er_relation_layout, format_sql_text_for_dialect, mongo_query_limit, rename_table_sql_preview,
     resolve_http_env_template_lossy, resolve_http_env_template_segments,
     truncate_table_sql_preview,
 };
@@ -218,6 +218,7 @@ include!("main_parts/redis_detail.rs");
 include!("main_parts/json_editor.rs");
 include!("main_parts/json_component.rs");
 include!("main_parts/cell_detail_table_info.rs");
+include!("main_parts/cell_value_view_ui.rs");
 include!("main_parts/filter_ui.rs");
 include!("main_parts/data_table_ui.rs");
 include!("main_parts/tree_helpers.rs");

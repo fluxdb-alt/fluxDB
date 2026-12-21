@@ -204,6 +204,13 @@ pub struct Settings {
     /// `page_size` 相互独立；取值经 `Pagination::new` 收敛到合法区间。
     #[serde(default = "default_data_table_page_size")]
     pub data_table_page_size: u64,
+    /// 全局单元格显示时区；空字符串表示关闭。仅影响展示/复制，不改变数据。
+    #[serde(default)]
+    pub display_timezone: String,
+    /// 按列覆盖显示时区：键为连接/库/schema/表/列身份，值为 `none` 或固定偏移；
+    /// 缺失表示跟随全局设置。
+    #[serde(default)]
+    pub column_display_timezones: BTreeMap<String, String>,
     pub show_sidebar: bool,
     pub show_inspector: bool,
     #[serde(default = "default_editor_font_size")]
@@ -775,6 +782,8 @@ impl Default for Settings {
             dark_theme: default_dark_theme(),
             page_size: Pagination::DEFAULT_LIMIT,
             data_table_page_size: default_data_table_page_size(),
+            display_timezone: String::new(),
+            column_display_timezones: BTreeMap::new(),
             show_sidebar: true,
             show_inspector: true,
             editor_font_size: default_editor_font_size(),
