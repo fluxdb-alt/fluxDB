@@ -819,6 +819,30 @@ fn sanitize_ime_range(snap: &BufferSnapshot, chosen: CoreRange, fallback: CoreRa
     CoreRange::new(start, end)
 }
 
+impl Editor {
+    /// 用一对符号包裹当前选区；选区保留在内部文本上，方向不变。
+    ///
+    /// 通过单次 `apply_edit` 完成（旧区间=整个选区，新文本=open+选区+close），
+    /// 因此多行/嵌套天然成立，且 `merge = false` 保证一次 Undo 完整撤回。
+    fn wrap_selection(&mut self, open: char, close: char, cx: &mut Context<Self>) {
+        let (start, end) = self.selection_start_end();
+        if start == end {
+            return;
+        }
+        let inner = self.buffer.text_in_range(CoreRange::new(start, end));
+        let mut wrapped = String::with_capacity(inner.len() + open.len_utf8() + close.len_utf8());
+        wrapped.push(open);
+        wrapped.push_str(&inner);
+        wrapped.push(close);
+        let shift = open.len_utf8();
+        let len = self.buffer.len();
+        let anchor = self.selection.anchor.min(len) + shift;
+        let cursor = self.selection.cursor.min(len) + shift;
+        self.ime_marked_range = None;
+        self.apply_edit(&wrapped, cursor, anchor, false, cx);
+    }
+}
+
 // ------------------------------------------------------------ IME / 输入法
 
 impl gpui::EntityInputHandler for Editor {
@@ -868,6 +892,20 @@ impl gpui::EntityInputHandler for Editor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 选中文本时输入成对符号：包裹选区而非替换，保持原选区并作为一次独立 Undo。
+        // 仅处理键盘直接输入（无显式 IME 区间且未处于组合态），避免干扰 IME 提交。
+        if range_utf16.is_none()
+            && self.ime_marked_range.is_none()
+            && self.profile.auto_close_pairs
+            && !self.profile.read_only
+            && !self.selection.is_empty()
+            && text.chars().count() == 1
+            && let Some(open) = text.chars().next()
+            && let Some(close) = Self::auto_close_pair(open)
+        {
+            self.wrap_selection(open, close, cx);
+            return;
+        }
         // 输入法未给显式区间时必须优先替换组合文本，否则每次更新都会追加一份拼音。
         let range = ime_replacement_range(
             &self.buffer.snapshot(),
