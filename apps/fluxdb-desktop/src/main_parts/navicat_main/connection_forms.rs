@@ -571,6 +571,7 @@ impl NavicatMain {
             ConnectionToggleField::ForceStandalone => form.force_standalone = value,
             ConnectionToggleField::MysqlProxyEnabled => form.mysql_proxy_enabled = value,
             ConnectionToggleField::MysqlTcpKeepalive => form.mysql_tcp_keepalive = value,
+            ConnectionToggleField::MysqlOceanBaseCompat => form.mysql_oceanbase_compat = value,
             ConnectionToggleField::PgTcpKeepalive => form.pg_tcp_keepalive = value,
             ConnectionToggleField::PgShowOtherDatabases => form.pg_show_other_databases = value,
             ConnectionToggleField::PgShowSystemSchemas => form.pg_show_system_schemas = value,

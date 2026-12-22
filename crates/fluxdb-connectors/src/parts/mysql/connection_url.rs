@@ -107,6 +107,12 @@ fn mysql_tls_url_params(config: &ConnectionConfig) -> String {
     params.join("&")
 }
 
+/// OceanBase 兼容模式在建连后逐条下发的两条会话 SQL。
+struct MySqlOceanBaseSession {
+    set_names_sql: String,
+    set_time_zone_sql: String,
+}
+
 /// MySQL 拨号计划：归一化后的 sqlx 选项、超时与 SSH 隧道。
 ///
 /// 所有连接路径（查询、浏览、元数据、补全、测试）都经此拨号，保证 SSH 隧道、
@@ -124,6 +130,10 @@ struct MySqlConnectionPlan {
     session_timeout_sql: Option<String>,
     /// 连接建立后按顺序执行的初始化语句（每行一条）。
     init_sql: Vec<String>,
+    /// 是否走 OceanBase 兼容登录流程。
+    oceanbase_compat: bool,
+    /// 兼容开启时在建连后、超时/init SQL 之前执行的会话设置。
+    oceanbase_session: Option<MySqlOceanBaseSession>,
     /// 仅用于保活：Drop 时关闭本地转发，字段本身不被读取。
     _tunnel: Option<SshTunnel>,
     /// 代理 / TCP 保活需要本地转发承接 sqlx 自建连接；首次拨号时懒启动。
@@ -149,6 +159,9 @@ impl MySqlConnectionPlan {
         }
         match tokio::time::timeout(self.connect_timeout, options.connect()).await {
             Ok(Ok(mut connection)) => {
+                if self.oceanbase_compat {
+                    self.apply_oceanbase_session(&mut connection).await?;
+                }
                 self.apply_session_timeout(&mut connection).await;
                 self.apply_init_sql(&mut connection).await?;
                 Ok(connection)
@@ -156,6 +169,31 @@ impl MySqlConnectionPlan {
             Ok(Err(error)) => Err(self.forward_error_or(mysql_error(error))),
             Err(_) => Err(self.forward_error_or(Error::new(ErrorKind::Connection, "连接超时"))),
         }
+    }
+
+    /// 在超时与 init SQL 之前下发 OceanBase 会话设置；失败直接返回 Connection 错误。
+    async fn apply_oceanbase_session(
+        &self,
+        connection: &mut MySqlConnection,
+    ) -> fluxdb_core::Result<()> {
+        let Some(session) = self.oceanbase_session.as_ref() else {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "OceanBase 兼容模式缺少已校验的会话设置",
+            ));
+        };
+        for (label, sql) in [
+            ("会话字符集", session.set_names_sql.as_str()),
+            ("会话时区", session.set_time_zone_sql.as_str()),
+        ] {
+            if let Err(error) = sqlx::raw_sql(sql).execute(&mut *connection).await {
+                return Err(Error::new(
+                    ErrorKind::Connection,
+                    format!("OceanBase 兼容模式{label}设置失败（{sql}）: {error}"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// 下发会话级查询超时。
@@ -240,6 +278,15 @@ fn mysql_connection_plan(config: &ConnectionConfig) -> fluxdb_core::Result<MySql
             "MySQL 连接需要 TCP 主机和端口",
         ));
     };
+    let oceanbase_compat = resolved
+        .options
+        .get("oceanbase_compat")
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "y"
+            )
+        });
     let mut options = mysql_connection_url(&resolved)?
         .parse::<MySqlConnectOptions>()
         .map_err(|error| Error::new(ErrorKind::Connection, error.to_string()))?;
@@ -276,6 +323,21 @@ fn mysql_connection_plan(config: &ConnectionConfig) -> fluxdb_core::Result<MySql
         .filter(|value| !value.is_empty())
     {
         options = options.timezone(Some(timezone.to_string()));
+    }
+    let oceanbase_session = if oceanbase_compat {
+        Some(mysql_oceanbase_session(&options, &resolved.options)?)
+    } else {
+        None
+    };
+    if oceanbase_compat {
+        // SQLx 默认在认证后发一条合并 SET，其中 `sql_mode=(SELECT ...)` 会被 OceanBase
+        // 以 1235 拒绝，合并的 `NAMES` 也不被老版本接受。关掉这四项后 `options.connect()`
+        // 不再发送任何会话 SET，改由连接成功后 fluxDB 分条设置字符集与时区。
+        options = options
+            .pipes_as_concat(false)
+            .no_engine_substitution(false)
+            .set_names(false)
+            .timezone(None::<String>);
     }
 
     let proxy = mysql_proxy_spec(&resolved)?;
@@ -404,9 +466,125 @@ fn mysql_connection_plan(config: &ConnectionConfig) -> fluxdb_core::Result<MySql
         query_timeout,
         session_timeout_sql,
         init_sql,
+        oceanbase_compat,
+        oceanbase_session,
         _tunnel: tunnel,
         forward,
         forwarder: tokio::sync::OnceCell::new(),
+    })
+}
+
+/// 用 SQLx 的字符集、排序规则默认值和扁平时区生成会话 SQL；三个值都先做白名单校验。
+fn mysql_oceanbase_session(
+    options: &MySqlConnectOptions,
+    flat: &BTreeMap<String, String>,
+) -> fluxdb_core::Result<MySqlOceanBaseSession> {
+    let charset = options.get_charset();
+    if !mysql_session_identifier_is_safe(charset) {
+        return Err(Error::new(
+            ErrorKind::Connection,
+            "OceanBase 兼容模式：字符集名称只能包含 ASCII 字母、数字和下划线",
+        ));
+    }
+    let default_collation = mysql_default_collation(charset).ok_or_else(|| {
+        Error::new(
+            ErrorKind::Connection,
+            format!("OceanBase 兼容模式：SQLx 不支持字符集 {charset}"),
+        )
+    })?;
+    let collation = match options.get_collation() {
+        Some(collation) if mysql_session_identifier_is_safe(collation) => collation,
+        Some(_) => {
+            return Err(Error::new(
+                ErrorKind::Connection,
+                "OceanBase 兼容模式：排序规则名称只能包含 ASCII 字母、数字和下划线",
+            ));
+        }
+        None => default_collation,
+    };
+    let timezone = flat
+        .get("timezone")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .unwrap_or(MYSQL_SQLX_DEFAULT_TIMEZONE);
+    if !mysql_session_timezone_is_safe(timezone) {
+        return Err(Error::new(
+            ErrorKind::Connection,
+            "OceanBase 兼容模式：时区值只能包含 ASCII 字母、数字及 + - : _ / .，且不超过 64 个字符",
+        ));
+    }
+    Ok(MySqlOceanBaseSession {
+        set_names_sql: format!("SET NAMES {charset} COLLATE {collation}"),
+        set_time_zone_sql: format!("SET time_zone = '{timezone}'"),
+    })
+}
+
+/// 会话 SQL 里标识符（字符集、排序规则）的安全字符集。
+fn mysql_session_identifier_is_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// 时区值只允许固定偏移与 IANA 时区名会用到的字符，最长 64 个字符。
+fn mysql_session_timezone_is_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'+' | b'-' | b':' | b'_' | b'/' | b'.')
+        })
+}
+
+/// SQLx 0.8.6 `MySqlConnectOptions::new()` 的默认会话时区。
+const MYSQL_SQLX_DEFAULT_TIMEZONE: &str = "+00:00";
+
+/// SQLx 0.8.6 `CharSet::default_collation()` 的镜像；升级 SQLx 时需同步核对。
+fn mysql_default_collation(charset: &str) -> Option<&'static str> {
+    Some(match charset {
+        "armscii8" => "armscii8_general_ci",
+        "ascii" => "ascii_general_ci",
+        "big5" => "big5_chinese_ci",
+        "binary" => "binary",
+        "cp1250" => "cp1250_general_ci",
+        "cp1251" => "cp1251_general_ci",
+        "cp1256" => "cp1256_general_ci",
+        "cp1257" => "cp1257_general_ci",
+        "cp850" => "cp850_general_ci",
+        "cp852" => "cp852_general_ci",
+        "cp866" => "cp866_general_ci",
+        "cp932" => "cp932_japanese_ci",
+        "dec8" => "dec8_swedish_ci",
+        "eucjpms" => "eucjpms_japanese_ci",
+        "euckr" => "euckr_korean_ci",
+        "gb18030" => "gb18030_chinese_ci",
+        "gb2312" => "gb2312_chinese_ci",
+        "gbk" => "gbk_chinese_ci",
+        "geostd8" => "geostd8_general_ci",
+        "greek" => "greek_general_ci",
+        "hebrew" => "hebrew_general_ci",
+        "hp8" => "hp8_english_ci",
+        "keybcs2" => "keybcs2_general_ci",
+        "koi8r" => "koi8r_general_ci",
+        "koi8u" => "koi8u_general_ci",
+        "latin1" => "latin1_swedish_ci",
+        "latin2" => "latin2_general_ci",
+        "latin5" => "latin5_turkish_ci",
+        "latin7" => "latin7_general_ci",
+        "macce" => "macce_general_ci",
+        "macroman" => "macroman_general_ci",
+        "sjis" => "sjis_japanese_ci",
+        "swe7" => "swe7_swedish_ci",
+        "tis620" => "tis620_thai_ci",
+        "ucs2" => "ucs2_general_ci",
+        "ujis" => "ujis_japanese_ci",
+        "utf16" => "utf16_general_ci",
+        "utf16le" => "utf16le_general_ci",
+        "utf32" => "utf32_general_ci",
+        "utf8" => "utf8_unicode_ci",
+        "utf8mb4" => "utf8mb4_unicode_ci",
+        _ => return None,
     })
 }
 
@@ -523,4 +701,3 @@ const MYSQL_GREETING_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 fn mysql_greeting_probe_timeout(connect_timeout: Duration) -> Duration {
     connect_timeout.min(MYSQL_GREETING_PROBE_TIMEOUT)
 }
-

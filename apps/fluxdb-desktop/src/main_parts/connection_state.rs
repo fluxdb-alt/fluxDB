@@ -528,6 +528,8 @@ enum ConnectionToggleField {
     MysqlProxyEnabled,
     /// 是否启用 MySQL/TiDB TCP 长连接保活
     MysqlTcpKeepalive,
+    /// 是否启用 OceanBase MySQL 租户兼容模式
+    MysqlOceanBaseCompat,
     /// 是否启用 PostgreSQL TCP 保活
     PgTcpKeepalive,
     /// 是否在对象树显示其他数据库（默认仅维护库/当前库）
@@ -622,6 +624,8 @@ struct NewConnectionForm {
     mysql_query_timeout_secs: String,
     /// 是否启用 TCP 长连接保活
     mysql_tcp_keepalive: bool,
+    /// 是否启用 OceanBase MySQL 租户兼容模式（默认关闭）
+    mysql_oceanbase_compat: bool,
     // —— PostgreSQL 专用编辑值 ——
     /// TLS 模式："disable" / "prefer" / "require" / "verify-ca" / "verify-full"
     pg_tls_ssl_mode: String,
@@ -862,6 +866,7 @@ impl NewConnectionForm {
             mysql_connect_timeout_secs: "5".to_string(),
             mysql_query_timeout_secs: "0".to_string(),
             mysql_tcp_keepalive: false,
+            mysql_oceanbase_compat: false,
             pg_tls_ssl_mode: "prefer".to_string(),
             pg_default_schema: String::new(),
             pg_application_name: String::new(),
@@ -1272,6 +1277,7 @@ impl NewConnectionForm {
         self.mysql_connect_timeout_secs = profile.advanced.connect_timeout_secs.to_string();
         self.mysql_query_timeout_secs = profile.advanced.query_timeout_secs.to_string();
         self.mysql_tcp_keepalive = profile.advanced.tcp_keepalive;
+        self.mysql_oceanbase_compat = profile.advanced.oceanbase_compat;
     }
 
     /// 依据当前编辑值组装一份完整的 Redis 连接档案。
@@ -1465,6 +1471,7 @@ impl NewConnectionForm {
                 connect_timeout_secs: self.mysql_connect_timeout_secs.trim().parse().unwrap_or(5),
                 query_timeout_secs: self.mysql_query_timeout_secs.trim().parse().unwrap_or(0),
                 tcp_keepalive: self.mysql_tcp_keepalive,
+                oceanbase_compat: self.mysql_oceanbase_compat,
                 timezone: self.mysql_timezone.trim().to_string(),
                 init_sql: self.mysql_init_sql.trim().to_string(),
             },

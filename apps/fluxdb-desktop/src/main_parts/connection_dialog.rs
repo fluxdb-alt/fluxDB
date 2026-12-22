@@ -2390,7 +2390,25 @@ fn mysql_advanced_form(
                         window,
                         cx,
                     ),
-                )),
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(v_form().child(toggle_row_light(
+                            tr("app.connection.mysql.oceanbase_compat"),
+                            ConnectionToggleField::MysqlOceanBaseCompat,
+                            form.mysql_oceanbase_compat,
+                            colors,
+                            cx,
+                        )))
+                        .child(muted_hint(
+                            tr("app.connection.mysql.oceanbase_compat_hint"),
+                            colors,
+                        )),
+                ),
         ))
         // 会话初始化：建连后立即生效，直接影响用户 SQL 的时区解释。
         .child(form_section(
@@ -2887,6 +2905,9 @@ fn connection_toggle_id(field: ConnectionToggleField) -> &'static str {
         ConnectionToggleField::ForceStandalone => "new-connection-toggle-force-standalone",
         ConnectionToggleField::MysqlProxyEnabled => "new-connection-toggle-mysql-proxy",
         ConnectionToggleField::MysqlTcpKeepalive => "new-connection-toggle-mysql-tcp-keepalive",
+        ConnectionToggleField::MysqlOceanBaseCompat => {
+            "new-connection-toggle-mysql-oceanbase-compat"
+        }
         ConnectionToggleField::PgTcpKeepalive => "new-connection-toggle-pg-tcp-keepalive",
         ConnectionToggleField::PgShowOtherDatabases => {
             "new-connection-toggle-pg-show-other-databases"
