@@ -793,36 +793,30 @@ mod mysql_profile_tests {
     }
 
     #[test]
-    fn oceanbase_compat_defaults_off_and_reads_flat_true_values() {
+    fn oceanbase_compat_defaults_off_and_roundtrips_through_options() {
         assert!(!MysqlAdvancedOptions::default().oceanbase_compat);
+
+        // 旧连接没有该键时按关闭处理，不做数据库迁移。
+        let legacy = MysqlConnectionProfile::from_options(&options());
+        assert!(!legacy.advanced.oceanbase_compat);
 
         for raw in ["true", "1", "yes", "y"] {
             let mut flat = options();
             flat.insert("oceanbase_compat".into(), raw.into());
             let profile = MysqlConnectionProfile::from_options(&flat);
             assert!(profile.advanced.oceanbase_compat, "raw={raw:?}");
+
+            let written = profile.into_options();
+            assert_eq!(
+                written.get("oceanbase_compat").map(String::as_str),
+                Some("true")
+            );
+            assert!(
+                MysqlConnectionProfile::from_options(&written)
+                    .advanced
+                    .oceanbase_compat
+            );
         }
-
-        // 旧连接没有该键时按关闭处理，不做数据库迁移。
-        let legacy = MysqlConnectionProfile::from_options(&options());
-        assert!(!legacy.advanced.oceanbase_compat);
-    }
-
-    #[test]
-    fn oceanbase_compat_roundtrips_through_options() {
-        let mut profile = MysqlConnectionProfile::from_options(&options());
-        profile.advanced.oceanbase_compat = true;
-
-        let written = profile.into_options();
-        assert_eq!(
-            written.get("oceanbase_compat").map(String::as_str),
-            Some("true")
-        );
-        assert!(
-            MysqlConnectionProfile::from_options(&written)
-                .advanced
-                .oceanbase_compat
-        );
     }
 
     #[test]

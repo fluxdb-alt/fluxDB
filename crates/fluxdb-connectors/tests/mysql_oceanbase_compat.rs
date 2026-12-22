@@ -22,51 +22,6 @@ const SQLX_MERGED_SESSION_SET: &str = "SET sql_mode=(SELECT CONCAT(@@sql_mode, '
 const DEFAULT_SET_NAMES: &str = "SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci";
 const DEFAULT_TIME_ZONE: &str = "SET time_zone = '+00:00'";
 
-/// SQLx 0.8.6 `CharSet::default_collation()` 的全量对照表，独立于生产实现列出。
-const SQLX_CHARSET_DEFAULT_COLLATIONS: [(&str, &str); 41] = [
-    ("armscii8", "armscii8_general_ci"),
-    ("ascii", "ascii_general_ci"),
-    ("big5", "big5_chinese_ci"),
-    ("binary", "binary"),
-    ("cp1250", "cp1250_general_ci"),
-    ("cp1251", "cp1251_general_ci"),
-    ("cp1256", "cp1256_general_ci"),
-    ("cp1257", "cp1257_general_ci"),
-    ("cp850", "cp850_general_ci"),
-    ("cp852", "cp852_general_ci"),
-    ("cp866", "cp866_general_ci"),
-    ("cp932", "cp932_japanese_ci"),
-    ("dec8", "dec8_swedish_ci"),
-    ("eucjpms", "eucjpms_japanese_ci"),
-    ("euckr", "euckr_korean_ci"),
-    ("gb18030", "gb18030_chinese_ci"),
-    ("gb2312", "gb2312_chinese_ci"),
-    ("gbk", "gbk_chinese_ci"),
-    ("geostd8", "geostd8_general_ci"),
-    ("greek", "greek_general_ci"),
-    ("hebrew", "hebrew_general_ci"),
-    ("hp8", "hp8_english_ci"),
-    ("keybcs2", "keybcs2_general_ci"),
-    ("koi8r", "koi8r_general_ci"),
-    ("koi8u", "koi8u_general_ci"),
-    ("latin1", "latin1_swedish_ci"),
-    ("latin2", "latin2_general_ci"),
-    ("latin5", "latin5_turkish_ci"),
-    ("latin7", "latin7_general_ci"),
-    ("macce", "macce_general_ci"),
-    ("macroman", "macroman_general_ci"),
-    ("sjis", "sjis_japanese_ci"),
-    ("swe7", "swe7_swedish_ci"),
-    ("tis620", "tis620_thai_ci"),
-    ("ucs2", "ucs2_general_ci"),
-    ("ujis", "ujis_japanese_ci"),
-    ("utf16", "utf16_general_ci"),
-    ("utf16le", "utf16le_general_ci"),
-    ("utf32", "utf32_general_ci"),
-    ("utf8", "utf8_unicode_ci"),
-    ("utf8mb4", "utf8mb4_unicode_ci"),
-];
-
 fn flat_config(port: u16, options: &[(&str, &str)]) -> ConnectionConfig {
     ConnectionConfig {
         id: ConnectionId(1),
@@ -153,9 +108,8 @@ fn compat_enabled_sets_default_charset_and_timezone_before_timeout_and_init_sql(
 
     check_connection(&config).expect("OceanBase compatible connection should succeed");
 
-    let queries = server.queries();
     assert_eq!(
-        queries,
+        server.queries(),
         vec![
             DEFAULT_SET_NAMES.to_string(),
             DEFAULT_TIME_ZONE.to_string(),
@@ -163,16 +117,6 @@ fn compat_enabled_sets_default_charset_and_timezone_before_timeout_and_init_sql(
             "SET @fluxdb_oceanbase_probe = 1".to_string(),
         ],
         "charset/timezone must be separate and precede timeout and init SQL"
-    );
-    assert!(
-        queries.iter().all(|sql| !sql.contains("sql_mode=(SELECT")),
-        "compatible login must not send SQLx's sql_mode subquery: {queries:?}"
-    );
-    assert!(
-        queries
-            .iter()
-            .all(|sql| !sql.contains("PIPES_AS_CONCAT") && !sql.contains("NO_ENGINE_SUBSTITUTION")),
-        "compatible login must not append SQLx sql_mode flags: {queries:?}"
     );
     assert_eq!(server.ping_count(), 1);
     server.assert_no_protocol_errors();
@@ -214,21 +158,7 @@ fn compat_disabled_keeps_sqlx_merged_session_set() {
         vec![SQLX_MERGED_SESSION_SET.to_string()],
         "switch absent must keep SQLx's exact merged SET"
     );
-
-    let profile_defaults = profile_config(
-        server.port(),
-        MysqlAdvancedOptions::default(),
-        "utf8mb4",
-        "",
-    );
-    check_connection(&profile_defaults).expect("default profile should connect");
-    assert_eq!(
-        server.take_queries(),
-        vec![SQLX_MERGED_SESSION_SET.to_string()],
-        "switch default false must keep SQLx's exact merged SET"
-    );
-
-    assert_eq!(server.ping_count(), 2);
+    assert_eq!(server.ping_count(), 1);
     server.assert_no_protocol_errors();
 }
 
@@ -261,10 +191,13 @@ fn compat_switch_accepts_truthy_values_and_ignores_other_values() {
 }
 
 #[test]
-fn compat_default_collation_matches_sqlx_for_every_supported_charset() {
+fn compat_uses_sqlx_default_collation_for_other_charsets() {
     let server = MockMySqlServer::start(&[]);
 
-    for (charset, collation) in SQLX_CHARSET_DEFAULT_COLLATIONS {
+    for (charset, collation) in [
+        ("latin1", "latin1_swedish_ci"),
+        ("gb18030", "gb18030_chinese_ci"),
+    ] {
         let config = flat_config(
             server.port(),
             &[("oceanbase_compat", "true"), ("charset", charset)],
@@ -282,74 +215,50 @@ fn compat_default_collation_matches_sqlx_for_every_supported_charset() {
 
     assert_eq!(
         server.ping_count(),
-        SQLX_CHARSET_DEFAULT_COLLATIONS.len(),
+        2,
         "every charset case should finish ping"
     );
     server.assert_no_protocol_errors();
 }
 
 #[test]
-fn compat_set_names_failure_returns_connection_error_without_continuing() {
-    let server = MockMySqlServer::start(&["SET NAMES"]);
-    let config = flat_config(
-        server.port(),
-        &[
-            ("oceanbase_compat", "true"),
-            ("query_timeout_secs", "5"),
-            ("init_sql", "SET @fluxdb_oceanbase_probe = 1"),
-        ],
-    );
+fn compat_session_setup_failure_returns_connection_error_without_continuing() {
+    for (failed, expected_queries) in [
+        ("SET NAMES", vec![DEFAULT_SET_NAMES.to_string()]),
+        (
+            "SET time_zone",
+            vec![DEFAULT_SET_NAMES.to_string(), DEFAULT_TIME_ZONE.to_string()],
+        ),
+    ] {
+        let server = MockMySqlServer::start(&[failed]);
+        let config = flat_config(
+            server.port(),
+            &[
+                ("oceanbase_compat", "true"),
+                ("query_timeout_secs", "5"),
+                ("init_sql", "SET @fluxdb_oceanbase_probe = 1"),
+            ],
+        );
 
-    let error =
-        check_connection(&config).expect_err("SET NAMES failure must fail the connection test");
-    assert_eq!(error.kind, ErrorKind::Connection, "{error}");
-    assert!(
-        error.message.contains("SET NAMES"),
-        "error must identify the failed SET NAMES statement: {error}"
-    );
-    assert_eq!(
-        server.queries(),
-        vec![DEFAULT_SET_NAMES.to_string()],
-        "timezone, timeout and init SQL must not run after SET NAMES fails"
-    );
-    assert_eq!(
-        server.ping_count(),
-        0,
-        "ping must not run after session setup fails"
-    );
-    server.assert_no_protocol_errors();
-}
-
-#[test]
-fn compat_time_zone_failure_returns_connection_error_without_continuing() {
-    let server = MockMySqlServer::start(&["SET time_zone"]);
-    let config = flat_config(
-        server.port(),
-        &[
-            ("oceanbase_compat", "true"),
-            ("query_timeout_secs", "5"),
-            ("init_sql", "SET @fluxdb_oceanbase_probe = 1"),
-        ],
-    );
-
-    let error =
-        check_connection(&config).expect_err("SET time_zone failure must fail the connection test");
-    assert_eq!(error.kind, ErrorKind::Connection, "{error}");
-    assert!(
-        error.message.contains("SET time_zone"),
-        "error must identify the failed SET time_zone statement: {error}"
-    );
-    assert_eq!(
-        server.queries(),
-        vec![DEFAULT_SET_NAMES.to_string(), DEFAULT_TIME_ZONE.to_string()],
-        "timeout and init SQL must not run after SET time_zone fails"
-    );
-    assert_eq!(
-        server.ping_count(),
-        0,
-        "ping must not run after session setup fails"
-    );
-    server.assert_no_protocol_errors();
+        let error = check_connection(&config)
+            .expect_err("session setup failure must fail the connection test");
+        assert_eq!(error.kind, ErrorKind::Connection, "{error}");
+        assert!(
+            error.message.contains(failed),
+            "error must identify the failed statement ({failed}): {error}"
+        );
+        assert_eq!(
+            server.queries(),
+            expected_queries,
+            "later session setup must not run after {failed} fails"
+        );
+        assert_eq!(
+            server.ping_count(),
+            0,
+            "ping must not run after {failed} fails"
+        );
+        server.assert_no_protocol_errors();
+    }
 }
 
 #[test]

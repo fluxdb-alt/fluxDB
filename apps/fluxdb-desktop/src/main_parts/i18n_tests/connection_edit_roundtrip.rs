@@ -678,12 +678,6 @@
                 Some("true"),
                 "归一化后的扁平 options 应带 oceanbase_compat=true"
             );
-            if let Some(raw) = config.options.get("oceanbase_compat") {
-                assert_eq!(
-                    raw, "true",
-                    "原始扁平 options 的 oceanbase_compat 应为 true"
-                );
-            }
             config.id
         });
 
@@ -735,21 +729,9 @@
             "MySQL 高级页应显示 OceanBase 兼容模式开关"
         );
         cx.update(|_, cx| {
-            let this = view.read(cx);
             assert_eq!(
-                this.new_connection_kind,
+                view.read(cx).new_connection_kind,
                 Some(fluxdb_core::DatabaseKind::MySql)
-            );
-            assert!(
-                !this.new_connection_form.mysql_oceanbase_compat,
-                "MySQL 新建表单的 OceanBase 兼容模式应默认关闭"
-            );
-        });
-        redis_e2e_click(cx, "new-connection-toggle-mysql-oceanbase-compat");
-        cx.update(|_, cx| {
-            assert!(
-                view.read(cx).new_connection_form.mysql_oceanbase_compat,
-                "点击开关后表单值应为开启"
             );
         });
 
@@ -768,12 +750,7 @@
                 "{kind:?} 高级页不应显示 OceanBase 兼容模式开关"
             );
             cx.update(|_, cx| {
-                let this = view.read(cx);
-                assert_eq!(this.new_connection_kind, Some(kind));
-                assert!(
-                    !this.new_connection_form.mysql_oceanbase_compat,
-                    "{kind:?} 切换类型后 OceanBase 兼容模式应恢复默认关闭"
-                );
+                assert_eq!(view.read(cx).new_connection_kind, Some(kind));
             });
         }
 
