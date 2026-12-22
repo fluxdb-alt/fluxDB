@@ -714,7 +714,7 @@
     }
 
     #[gpui::test]
-    fn mysql_family_advanced_pages_show_oceanbase_compat_default_off(cx: &mut TestAppContext) {
+    fn oceanbase_compat_toggle_is_shown_only_on_mysql_advanced_page(cx: &mut TestAppContext) {
         let _guard = locale_guard();
         let (cx, view, _temp) = redis_e2e_view(cx);
 
@@ -725,44 +725,56 @@
         };
         redis_e2e_click(cx, "new-connection-tab-2");
 
-        let mysql_family = [
-            (
-                fluxdb_core::DatabaseKind::MySql,
-                "new-connection-kind-mysql",
-            ),
+        redis_e2e_click(cx, "new-connection-kind-mysql");
+        // 切换类型不重置页签；再点一次高级页签，确保断言落在目标页。
+        redis_e2e_click(cx, "new-connection-tab-2");
+        scroll_into_view(cx, "new-connection-toggle-mysql-oceanbase-compat");
+        assert!(
+            cx.debug_bounds("new-connection-toggle-mysql-oceanbase-compat")
+                .is_some(),
+            "MySQL 高级页应显示 OceanBase 兼容模式开关"
+        );
+        cx.update(|_, cx| {
+            let this = view.read(cx);
+            assert_eq!(
+                this.new_connection_kind,
+                Some(fluxdb_core::DatabaseKind::MySql)
+            );
+            assert!(
+                !this.new_connection_form.mysql_oceanbase_compat,
+                "MySQL 新建表单的 OceanBase 兼容模式应默认关闭"
+            );
+        });
+        redis_e2e_click(cx, "new-connection-toggle-mysql-oceanbase-compat");
+        cx.update(|_, cx| {
+            assert!(
+                view.read(cx).new_connection_form.mysql_oceanbase_compat,
+                "点击开关后表单值应为开启"
+            );
+        });
+
+        for (kind, selector) in [
             (fluxdb_core::DatabaseKind::TiDb, "new-connection-kind-tidb"),
             (
                 fluxdb_core::DatabaseKind::MariaDb,
                 "new-connection-kind-mariadb",
             ),
-        ];
-        for (kind, selector) in mysql_family {
+        ] {
             redis_e2e_click(cx, selector);
-            // 切换类型不重置页签；再点一次高级页签，确保断言落在目标页。
             redis_e2e_click(cx, "new-connection-tab-2");
-            scroll_into_view(cx, "new-connection-toggle-mysql-oceanbase-compat");
             assert!(
                 cx.debug_bounds("new-connection-toggle-mysql-oceanbase-compat")
-                    .is_some(),
-                "{kind:?} 高级页应显示 OceanBase 兼容模式开关"
+                    .is_none(),
+                "{kind:?} 高级页不应显示 OceanBase 兼容模式开关"
             );
             cx.update(|_, cx| {
                 let this = view.read(cx);
                 assert_eq!(this.new_connection_kind, Some(kind));
                 assert!(
                     !this.new_connection_form.mysql_oceanbase_compat,
-                    "{kind:?} 新建表单的 OceanBase 兼容模式应默认关闭"
+                    "{kind:?} 切换类型后 OceanBase 兼容模式应恢复默认关闭"
                 );
             });
-            if !matches!(kind, fluxdb_core::DatabaseKind::MariaDb) {
-                redis_e2e_click(cx, "new-connection-toggle-mysql-oceanbase-compat");
-                cx.update(|_, cx| {
-                    assert!(
-                        view.read(cx).new_connection_form.mysql_oceanbase_compat,
-                        "{kind:?} 点击开关后表单值应为开启"
-                    );
-                });
-            }
         }
 
         redis_e2e_click(cx, "new-connection-kind-postgres");
