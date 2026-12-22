@@ -726,21 +726,11 @@ impl NavicatMain {
         else {
             return;
         };
-        let databases = all_connection_database_names(connection);
         self.connection_context_menu = None;
         self.group_context_menu = None;
         self.display_database_connection = Some(connection_id);
-        // 默认勾选全部非系统库（系统库默认不显示）；勾选“显示系统库”后可再加选系统库。
-        self.display_database_selection = configured_visible_databases(&connection.config.options)
-            .unwrap_or_else(|| {
-                databases
-                    .iter()
-                    .filter(|database| {
-                        !connection.config.kind.is_system_database_name(database)
-                    })
-                    .cloned()
-                    .collect::<BTreeSet<_>>()
-            });
+        // 默认先勾当前显示着的库；还没加载数据库时，按保存过的选择或 MySQL 默认库来勾。
+        self.display_database_selection = initial_display_database_selection(connection);
         self.display_database_search.clear();
         self.display_database_search_input
             .update(cx, |input, cx| input.set_value(String::new(), window, cx));
@@ -835,7 +825,10 @@ impl NavicatMain {
             return;
         };
         let mut config = connection.config.clone();
-        config.options.remove(VISIBLE_DATABASES_OPTION);
+        // 用空字符串表示用户选了“显示全部”。不能删掉这个设置，否则 MySQL 又会只显示默认库。
+        config
+            .options
+            .insert(VISIBLE_DATABASES_OPTION.to_string(), String::new());
         let _ = self
             .controller
             .dispatch(AppCommand::UpdateConnection(config));
