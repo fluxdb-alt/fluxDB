@@ -217,6 +217,8 @@ pub struct MysqlAdvancedOptions {
     /// sqlx 不暴露套接字，开启后连接改经本地转发建立，由转发器设置保活；
     /// 默认关闭以保持直连路径。
     pub tcp_keepalive: bool,
+    /// 是否启用 OceanBase MySQL 租户兼容模式。
+    pub oceanbase_compat: bool,
     /// 会话时区（如 `+08:00` 或 `Asia/Shanghai`）；空表示沿用驱动默认。
     pub timezone: String,
     /// 连接建立后执行的初始化语句；按分号拆分后顺序执行（引号/注释内的分号不拆分）。
@@ -229,6 +231,7 @@ impl Default for MysqlAdvancedOptions {
             connect_timeout_secs: 5,
             query_timeout_secs: 0,
             tcp_keepalive: false,
+            oceanbase_compat: false,
             timezone: String::new(),
             init_sql: String::new(),
         }
@@ -349,6 +352,7 @@ impl MysqlConnectionProfile {
                     .and_then(|p| p.parse().ok())
                     .unwrap_or(0),
                 tcp_keepalive: connection_option_is_true(get("tcp_keepalive").as_ref()),
+                oceanbase_compat: connection_option_is_true(get("oceanbase_compat").as_ref()),
                 timezone: get("timezone").unwrap_or_default(),
                 init_sql: get("init_sql").unwrap_or_default(),
             },
@@ -463,6 +467,7 @@ impl MysqlConnectionProfile {
             ops.insert("query_timeout_secs".into(), a.query_timeout_secs.to_string());
         }
         ops.insert("tcp_keepalive".into(), a.tcp_keepalive.to_string());
+        ops.insert("oceanbase_compat".into(), a.oceanbase_compat.to_string());
         if !a.timezone.trim().is_empty() {
             ops.insert("timezone".into(), a.timezone.trim().into());
         }
@@ -758,6 +763,33 @@ mod mysql_profile_tests {
             written.get("ssh_host_key_policy").map(String::as_str),
             Some("ignore")
         );
+    }
+
+    #[test]
+    fn oceanbase_compat_defaults_off_and_roundtrips_through_options() {
+        assert!(!MysqlAdvancedOptions::default().oceanbase_compat);
+
+        // 旧连接没有该键时按关闭处理，不做数据库迁移。
+        let legacy = MysqlConnectionProfile::from_options(&options());
+        assert!(!legacy.advanced.oceanbase_compat);
+
+        for raw in ["true", "1", "yes", "y"] {
+            let mut flat = options();
+            flat.insert("oceanbase_compat".into(), raw.into());
+            let profile = MysqlConnectionProfile::from_options(&flat);
+            assert!(profile.advanced.oceanbase_compat, "raw={raw:?}");
+
+            let written = profile.into_options();
+            assert_eq!(
+                written.get("oceanbase_compat").map(String::as_str),
+                Some("true")
+            );
+            assert!(
+                MysqlConnectionProfile::from_options(&written)
+                    .advanced
+                    .oceanbase_compat
+            );
+        }
     }
 
     #[test]

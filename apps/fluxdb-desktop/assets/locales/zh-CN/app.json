@@ -2492,6 +2492,8 @@
       "query_timeout": "查询超时",
       "query_timeout_hint": "单位：秒；0=不设限",
       "tcp_keepalive": "TCP 长连接保活",
+      "oceanbase_compat": "OceanBase 兼容模式",
+      "oceanbase_compat_hint": "连接 OceanBase MySQL 租户时开启。开启后不追加 SQLx 默认的 sql_mode 设置，并会分条设置会话字符集与时区。",
       "proxy_type": "代理类型",
       "proxy_type_socks5": "SOCKS5",
       "proxy_type_http_connect": "HTTP CONNECT",

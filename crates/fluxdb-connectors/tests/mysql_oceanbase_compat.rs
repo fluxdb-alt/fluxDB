@@ -1,0 +1,300 @@
+//! OceanBase MySQL 兼容模式的连接器集成测试。
+//!
+//! 用 `common/mysql_mock.rs` 的假 MySQL 服务端（不连接真实数据库）验证：
+//! 兼容开关开启时逐条下发 `SET NAMES` 和 `SET time_zone`，且在会话超时与初始化 SQL
+//! 之前执行；会话设置失败时断开连接，非法字符集、排序规则和时区在发送 SQL 前被拒绝；
+//! 开关关闭时仍使用 SQLx 原有的合并 `SET`。已在真实 OceanBase 4.2.1.10 上实测通过。
+
+use fluxdb_connectors::connector_for;
+use fluxdb_core::{
+    ConnectionConfig, ConnectionId, DatabaseKind, Endpoint, ErrorKind, MysqlAdvancedOptions,
+    MysqlBasicOptions, MysqlConnectionProfile, MysqlTlsOptions, SecretRef,
+};
+use std::collections::BTreeMap;
+
+mod common;
+
+use common::mysql_mock::MockMySqlServer;
+
+/// SQLx 0.8.6 `ConnectOptions::connect` 在默认选项（utf8mb4、+00:00）下发送的合并 SET。
+const SQLX_MERGED_SESSION_SET: &str = "SET sql_mode=(SELECT CONCAT(@@sql_mode, ',PIPES_AS_CONCAT,NO_ENGINE_SUBSTITUTION')),time_zone='+00:00',NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;";
+const DEFAULT_SET_NAMES: &str = "SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci";
+const DEFAULT_TIME_ZONE: &str = "SET time_zone = '+00:00'";
+
+fn flat_config(port: u16, options: &[(&str, &str)]) -> ConnectionConfig {
+    ConnectionConfig {
+        id: ConnectionId(1),
+        name: "OceanBase compat mock".into(),
+        kind: DatabaseKind::MySql,
+        endpoint: Endpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+            database: None,
+        },
+        options: options
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect::<BTreeMap<_, _>>(),
+        redis_profile: None,
+        mysql_profile: None,
+        postgres_profile: None,
+        dameng_profile: None,
+        sqlserver_profile: None,
+        mongo_profile: None,
+        oracle_profile: None,
+    }
+}
+
+fn profile_config(
+    port: u16,
+    advanced: MysqlAdvancedOptions,
+    charset: &str,
+    collation: &str,
+) -> ConnectionConfig {
+    let config = ConnectionConfig {
+        id: ConnectionId(1),
+        name: "OceanBase compat profile mock".into(),
+        kind: DatabaseKind::MySql,
+        endpoint: Endpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+            database: None,
+        },
+        options: BTreeMap::new(),
+        redis_profile: None,
+        mysql_profile: Some(MysqlConnectionProfile {
+            basic: MysqlBasicOptions {
+                host: "127.0.0.1".into(),
+                port,
+                username: "root".into(),
+                password: SecretRef::inline("fluxdb-test-password"),
+                ..MysqlBasicOptions::default()
+            },
+            tls: MysqlTlsOptions {
+                charset: charset.into(),
+                collation: collation.into(),
+                ..MysqlTlsOptions::default()
+            },
+            advanced,
+            ..MysqlConnectionProfile::default()
+        }),
+        postgres_profile: None,
+        dameng_profile: None,
+        sqlserver_profile: None,
+        mongo_profile: None,
+        oracle_profile: None,
+    };
+    config.mysql_resolved()
+}
+
+fn check_connection(config: &ConnectionConfig) -> fluxdb_core::Result<()> {
+    connector_for(config)
+        .expect("MySQL connector should be available")
+        .test_connection(config)
+}
+
+#[test]
+fn compat_enabled_sets_default_charset_and_timezone_before_timeout_and_init_sql() {
+    let server = MockMySqlServer::start(&[]);
+    let config = flat_config(
+        server.port(),
+        &[
+            ("oceanbase_compat", "true"),
+            ("query_timeout_secs", "5"),
+            ("init_sql", "SET @fluxdb_oceanbase_probe = 1"),
+        ],
+    );
+
+    check_connection(&config).expect("OceanBase compatible connection should succeed");
+
+    assert_eq!(
+        server.queries(),
+        vec![
+            DEFAULT_SET_NAMES.to_string(),
+            DEFAULT_TIME_ZONE.to_string(),
+            "SET SESSION max_execution_time = 5000".to_string(),
+            "SET @fluxdb_oceanbase_probe = 1".to_string(),
+        ],
+        "charset/timezone must be separate and precede timeout and init SQL"
+    );
+    assert_eq!(server.ping_count(), 1);
+    server.assert_no_protocol_errors();
+}
+
+#[test]
+fn compat_enabled_uses_explicit_charset_collation_and_timezone_from_profile() {
+    let server = MockMySqlServer::start(&[]);
+    let advanced = MysqlAdvancedOptions {
+        oceanbase_compat: true,
+        timezone: "Asia/Shanghai".into(),
+        ..MysqlAdvancedOptions::default()
+    };
+    let config = profile_config(server.port(), advanced, "latin1", "latin1_general_ci");
+
+    check_connection(&config).expect("OceanBase compatible profile connection should succeed");
+
+    assert_eq!(
+        server.queries(),
+        vec![
+            "SET NAMES latin1 COLLATE latin1_general_ci".to_string(),
+            "SET time_zone = 'Asia/Shanghai'".to_string(),
+        ],
+        "configured charset, collation and timezone must be used verbatim"
+    );
+    assert_eq!(server.ping_count(), 1);
+    server.assert_no_protocol_errors();
+}
+
+#[test]
+fn compat_disabled_keeps_sqlx_merged_session_set() {
+    let server = MockMySqlServer::start(&[]);
+
+    // 旧连接：options 里没有 oceanbase_compat 键。
+    let legacy = flat_config(server.port(), &[]);
+    check_connection(&legacy).expect("legacy flat config should connect");
+    assert_eq!(
+        server.take_queries(),
+        vec![SQLX_MERGED_SESSION_SET.to_string()],
+        "switch absent must keep SQLx's exact merged SET"
+    );
+    assert_eq!(server.ping_count(), 1);
+    server.assert_no_protocol_errors();
+}
+
+#[test]
+fn compat_switch_accepts_truthy_values_and_ignores_other_values() {
+    let server = MockMySqlServer::start(&[]);
+
+    for raw in ["true", "TRUE", "1", " yes ", "Y"] {
+        let config = flat_config(server.port(), &[("oceanbase_compat", raw)]);
+        check_connection(&config).unwrap_or_else(|error| panic!("raw={raw:?}: {error}"));
+        assert_eq!(
+            server.take_queries(),
+            vec![DEFAULT_SET_NAMES.to_string(), DEFAULT_TIME_ZONE.to_string()],
+            "truthy switch must enable split session setup: raw={raw:?}"
+        );
+    }
+
+    for raw in ["false", "0", "no", "off", ""] {
+        let config = flat_config(server.port(), &[("oceanbase_compat", raw)]);
+        check_connection(&config).unwrap_or_else(|error| panic!("raw={raw:?}: {error}"));
+        assert_eq!(
+            server.take_queries(),
+            vec![SQLX_MERGED_SESSION_SET.to_string()],
+            "non-truthy switch must keep SQLx merged session setup: raw={raw:?}"
+        );
+    }
+
+    assert_eq!(server.ping_count(), 10);
+    server.assert_no_protocol_errors();
+}
+
+#[test]
+fn compat_uses_sqlx_default_collation_for_other_charsets() {
+    let server = MockMySqlServer::start(&[]);
+
+    for (charset, collation) in [
+        ("latin1", "latin1_swedish_ci"),
+        ("gb18030", "gb18030_chinese_ci"),
+    ] {
+        let config = flat_config(
+            server.port(),
+            &[("oceanbase_compat", "true"), ("charset", charset)],
+        );
+        check_connection(&config).unwrap_or_else(|error| panic!("charset {charset}: {error}"));
+        assert_eq!(
+            server.take_queries(),
+            vec![
+                format!("SET NAMES {charset} COLLATE {collation}"),
+                DEFAULT_TIME_ZONE.to_string(),
+            ],
+            "charset {charset} must use SQLx's default collation"
+        );
+    }
+
+    assert_eq!(
+        server.ping_count(),
+        2,
+        "every charset case should finish ping"
+    );
+    server.assert_no_protocol_errors();
+}
+
+#[test]
+fn compat_session_setup_failure_returns_connection_error_without_continuing() {
+    for (failed, expected_queries) in [
+        ("SET NAMES", vec![DEFAULT_SET_NAMES.to_string()]),
+        (
+            "SET time_zone",
+            vec![DEFAULT_SET_NAMES.to_string(), DEFAULT_TIME_ZONE.to_string()],
+        ),
+    ] {
+        let server = MockMySqlServer::start(&[failed]);
+        let config = flat_config(
+            server.port(),
+            &[
+                ("oceanbase_compat", "true"),
+                ("query_timeout_secs", "5"),
+                ("init_sql", "SET @fluxdb_oceanbase_probe = 1"),
+            ],
+        );
+
+        let error = check_connection(&config)
+            .expect_err("session setup failure must fail the connection test");
+        assert_eq!(error.kind, ErrorKind::Connection, "{error}");
+        assert!(
+            error.message.contains(failed),
+            "error must identify the failed statement ({failed}): {error}"
+        );
+        assert_eq!(
+            server.queries(),
+            expected_queries,
+            "later session setup must not run after {failed} fails"
+        );
+        assert_eq!(
+            server.ping_count(),
+            0,
+            "ping must not run after {failed} fails"
+        );
+        server.assert_no_protocol_errors();
+    }
+}
+
+#[test]
+fn compat_rejects_unsafe_charset_collation_and_timezone() {
+    let server = MockMySqlServer::start(&[]);
+    let cases: Vec<(&str, String)> = vec![
+        ("charset", "utf8mb4; DROP TABLE users".into()),
+        ("charset", "utf8mb4 collate utf8mb4_bin".into()),
+        ("charset", "utf8mb5".into()),
+        ("collation", "utf8mb4_bin; DROP TABLE users".into()),
+        ("collation", "utf8mb4-bin".into()),
+        ("timezone", "+08:00'; DROP TABLE users; --".into()),
+        ("timezone", "Asia/Shang hai".into()),
+        ("timezone", "+08:00\\".into()),
+        ("timezone", "x".repeat(65)),
+    ];
+
+    for (key, value) in cases {
+        let config = flat_config(
+            server.port(),
+            &[("oceanbase_compat", "true"), (key, value.as_str())],
+        );
+        let error = check_connection(&config).unwrap_err();
+        assert_eq!(
+            error.kind,
+            ErrorKind::Connection,
+            "{key}={value:?}: {error}"
+        );
+        assert!(
+            error.message.contains("OceanBase 兼容模式"),
+            "invalid value must be rejected by connector validation: {key}={value:?}: {error}"
+        );
+    }
+
+    assert!(
+        server.queries().is_empty(),
+        "invalid session values must be rejected before any SQL is sent"
+    );
+    server.assert_no_protocol_errors();
+}

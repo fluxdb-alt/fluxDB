@@ -2492,6 +2492,8 @@
       "query_timeout": "Query timeout",
       "query_timeout_hint": "Seconds; 0=unlimited",
       "tcp_keepalive": "TCP keepalive",
+      "oceanbase_compat": "OceanBase compatibility mode",
+      "oceanbase_compat_hint": "Enable when connecting to an OceanBase MySQL tenant. When on, the SQLx default sql_mode setting is not appended, and the session charset and time zone are set in separate statements.",
       "proxy_type": "Proxy type",
       "proxy_type_socks5": "SOCKS5",
       "proxy_type_http_connect": "HTTP CONNECT",
