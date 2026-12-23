@@ -7,12 +7,6 @@ fn mysql_list_objects(
     }
 
     let plan = mysql_connection_plan(config)?;
-    let configured_database = match &config.endpoint {
-        Endpoint::Tcp { database, .. } => {
-            database.as_deref().filter(|database| !database.is_empty())
-        }
-        _ => None,
-    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -28,9 +22,8 @@ fn mysql_list_objects(
                 .filter(|database| !database.is_empty())
                 .unwrap_or(&path.name);
             mysql_table_objects(config.id, &mut connection, database).await?
-        } else if let Some(database) = configured_database {
-            vec![database_object(config.id, database)]
         } else {
+            // 默认数据库只决定登录后进入哪个库，第一层仍列出账号能看到的库。
             mysql_database_objects(config.id, &mut connection).await?
         };
 

@@ -1392,8 +1392,29 @@ fn saved_queries_for_database<'a>(
         .collect()
 }
 
+/// MySQL 实际连接时会用哪个默认库，规则和真正建立连接时一致。
+fn effective_mysql_default_database(config: &ConnectionConfig) -> Option<String> {
+    if !config.kind.is_mysql_family() {
+        return None;
+    }
+    let resolved = config.mysql_resolved();
+    connection_default_database(&resolved).filter(|database| !database.is_empty())
+}
+
 fn connection_databases(connection: &ConnectionState, include_system: bool) -> Vec<ObjectSummary> {
     let visible_databases = configured_visible_databases(&connection.config.options);
+    // 用户还没选过要显示哪些库时，MySQL 类连接只显示默认库。
+    // 空字符串表示用户选了“显示全部”，不能再按默认库筛。
+    let mysql_default_database = if include_system
+        || connection
+            .config
+            .options
+            .contains_key(VISIBLE_DATABASES_OPTION)
+    {
+        None
+    } else {
+        effective_mysql_default_database(&connection.config)
+    };
     let mut databases: BTreeMap<String, ObjectSummary> = BTreeMap::new();
     for object in &connection.objects {
         match object.path.kind {
@@ -1445,6 +1466,8 @@ fn connection_databases(connection: &ConnectionState, include_system: bool) -> V
             if let Some(visible) = &visible_databases {
                 // 用户显式保存的可见库集合（可能已勾选系统库）原样展示。
                 include_system || visible.contains(&name)
+            } else if let Some(default_database) = &mysql_default_database {
+                name == *default_database
             } else {
                 // 未设置可见库筛选时，默认隐藏系统库；include_system=true（如“显示数据库”弹框
                 // 的候选列表）则保留系统库，交由弹框内“显示系统库”开关控制展示。
@@ -1532,6 +1555,32 @@ fn configured_visible_databases(options: &BTreeMap<String, String>) -> Option<BT
             .collect::<BTreeSet<_>>();
         (!databases.is_empty()).then_some(databases)
     })
+}
+
+/// 打开“选择显示数据库”时先勾哪些库。数据库已加载就看当前显示；
+/// 没加载时从保存的选择或 MySQL 默认库来补，避免一次保存清空原来的选择。
+fn initial_display_database_selection(connection: &ConnectionState) -> BTreeSet<String> {
+    if !connection.objects.is_empty() {
+        return connection_databases(connection, false)
+            .iter()
+            .map(database_display_name)
+            .collect();
+    }
+    let visible_databases = configured_visible_databases(&connection.config.options);
+    if let Some(visible_databases) = visible_databases {
+        return visible_databases;
+    }
+    // 空字符串表示“显示全部”，这里不再补 MySQL 默认库。
+    if connection
+        .config
+        .options
+        .contains_key(VISIBLE_DATABASES_OPTION)
+    {
+        return BTreeSet::new();
+    }
+    effective_mysql_default_database(&connection.config)
+        .into_iter()
+        .collect()
 }
 
 fn connection_has_loaded_children(connection: &ConnectionState, database: &str) -> bool {
@@ -1737,3 +1786,101 @@ fn app_theme_from_mode(mode: ThemeMode) -> AppTheme {
 
 /// sidebar 虚拟化拉平：连接浏览器树的行种类。
 use fluxdb_core::SidebarLayout;
+
+#[cfg(test)]
+mod database_visibility_tests {
+    use super::*;
+
+    fn database_summary(name: &str) -> ObjectSummary {
+        ObjectSummary {
+            path: ObjectPath {
+                connection_id: ConnectionId(1),
+                database: Some(name.to_string()),
+                schema: None,
+                name: name.to_string(),
+                kind: ObjectKind::Database,
+            },
+            rows: None,
+            size_bytes: None,
+            modified_at: None,
+            comment: None,
+            stable: None,
+        }
+    }
+
+    fn mysql_connection() -> ConnectionState {
+        ConnectionState {
+            config: ConnectionConfig {
+                id: ConnectionId(1),
+                name: "database-visibility-test".into(),
+                kind: DatabaseKind::MySql,
+                endpoint: Endpoint::Tcp {
+                    host: "127.0.0.1".into(),
+                    port: 3306,
+                    database: Some("app".into()),
+                },
+                options: BTreeMap::new(),
+                redis_profile: None,
+                mysql_profile: None,
+                postgres_profile: None,
+                dameng_profile: None,
+                mongo_profile: None,
+                sqlserver_profile: None,
+                oracle_profile: None,
+            },
+            connected: true,
+            expanded: true,
+            objects: ["analytics", "app", "mysql"]
+                .into_iter()
+                .map(database_summary)
+                .collect(),
+            server_version: None,
+            redis_overview: Default::default(),
+        }
+    }
+
+    fn visible_names(connection: &ConnectionState) -> Vec<String> {
+        connection_databases(connection, false)
+            .iter()
+            .map(database_display_name)
+            .collect()
+    }
+
+    #[test]
+    fn mysql_default_database_is_shown_until_the_user_chooses_others() {
+        let mut connection = mysql_connection();
+
+        assert_eq!(visible_names(&connection), ["app"]);
+        assert_eq!(
+            initial_display_database_selection(&connection)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["app"]
+        );
+        assert_eq!(
+            all_connection_database_names(&connection),
+            ["analytics", "app", "mysql"]
+        );
+
+        let mut disconnected = mysql_connection();
+        disconnected.objects.clear();
+        assert_eq!(
+            initial_display_database_selection(&disconnected)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["app"]
+        );
+
+        connection
+            .config
+            .options
+            .insert(VISIBLE_DATABASES_OPTION.into(), "analytics".into());
+        assert_eq!(visible_names(&connection), ["analytics"]);
+
+        connection
+            .config
+            .options
+            .insert(VISIBLE_DATABASES_OPTION.into(), String::new());
+        assert_eq!(visible_names(&connection), ["analytics", "app"]);
+    }
+}

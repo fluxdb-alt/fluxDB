@@ -16,13 +16,25 @@ fn display_database_modal(
     let connection_name = connection
         .map(|connection| connection.config.name.clone())
         .unwrap_or_else(|| tr("app.connection.label").to_string());
-    let visible_filter_enabled = connection
-        .and_then(|connection| configured_visible_databases(&connection.config.options))
-        .is_some();
     let databases = connection
         .map(all_connection_database_names)
         .unwrap_or_default();
     let kind = connection.map(|connection| connection.config.kind);
+    // 还有非系统库没显示时，“显示全部”才可点。
+    // MySQL 默认库的筛选没存进设置，也要算进来。
+    let visible_filter_enabled = connection.is_some_and(|connection| {
+        let visible_non_system = connection_databases(connection, false)
+            .iter()
+            .map(database_display_name)
+            .filter(|database| !kind.is_some_and(|kind| kind.is_system_database_name(database)))
+            .collect::<BTreeSet<_>>();
+        let all_non_system = databases
+            .iter()
+            .filter(|database| !kind.is_some_and(|kind| kind.is_system_database_name(database)))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        visible_non_system != all_non_system
+    });
     let search_lower = search.trim().to_ascii_lowercase();
     let shown_databases = databases
         .iter()
@@ -329,4 +341,3 @@ fn display_database_checkbox(label: impl Into<String>, selected: bool, colors: U
                 .child(label.into()),
         )
 }
-
