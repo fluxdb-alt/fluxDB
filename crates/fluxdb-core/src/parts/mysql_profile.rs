@@ -390,10 +390,7 @@ impl MysqlConnectionProfile {
             ops.insert("tls_server_name".into(), t.sni.clone());
         }
         // 兼容字段：由模式反推，保证旧消费方看到的"是否校验"与新语义一致。
-        ops.insert(
-            "tls_insecure".into(),
-            (!mode.verifies_certificate()).to_string(),
-        );
+        ops.insert("tls_insecure".into(), (!mode.verifies_certificate()).to_string());
         if !t.ca.key.is_empty() || !t.client_cert.key.is_empty() || !t.client_key.key.is_empty() {
             ops.insert("tls_ca_ref".into(), t.ca.key.clone());
             ops.insert("tls_client_cert_ref".into(), t.client_cert.key.clone());
@@ -430,16 +427,10 @@ impl MysqlConnectionProfile {
                         ops.insert("ssh_passphrase".into(), p.to_string());
                     }
                     if ssh.connect_timeout_secs > 0 {
-                        ops.insert(
-                            "ssh_connect_timeout_secs".into(),
-                            ssh.connect_timeout_secs.to_string(),
-                        );
+                        ops.insert("ssh_connect_timeout_secs".into(), ssh.connect_timeout_secs.to_string());
                     }
                     if ssh.keepalive_interval_secs != 30 {
-                        ops.insert(
-                            "ssh_keepalive_interval_secs".into(),
-                            ssh.keepalive_interval_secs.to_string(),
-                        );
+                        ops.insert("ssh_keepalive_interval_secs".into(), ssh.keepalive_interval_secs.to_string());
                     }
                     if ssh.host_key_policy != SshHostKeyPolicy::Strict {
                         ops.insert(
@@ -471,15 +462,9 @@ impl MysqlConnectionProfile {
         }
 
         let a = &self.advanced;
-        ops.insert(
-            "connect_timeout_secs".into(),
-            a.connect_timeout_secs.to_string(),
-        );
+        ops.insert("connect_timeout_secs".into(), a.connect_timeout_secs.to_string());
         if a.query_timeout_secs > 0 {
-            ops.insert(
-                "query_timeout_secs".into(),
-                a.query_timeout_secs.to_string(),
-            );
+            ops.insert("query_timeout_secs".into(), a.query_timeout_secs.to_string());
         }
         ops.insert("tcp_keepalive".into(), a.tcp_keepalive.to_string());
         ops.insert("oceanbase_compat".into(), a.oceanbase_compat.to_string());
@@ -758,10 +743,7 @@ mod mysql_profile_tests {
         flat.insert("collation".into(), "utf8mb4_0900_ai_ci".into());
         flat.insert("socket".into(), String::new());
         flat.insert("timezone".into(), "+08:00".into());
-        flat.insert(
-            "init_sql".into(),
-            "SET NAMES utf8mb4;SET time_zone='+08:00'".into(),
-        );
+        flat.insert("init_sql".into(), "SET NAMES utf8mb4;SET time_zone='+08:00'".into());
         flat.insert("ssh_enabled".into(), "true".into());
         flat.insert("ssh_host".into(), "jump".into());
         flat.insert("ssh_username".into(), "ops".into());
@@ -771,20 +753,11 @@ mod mysql_profile_tests {
         assert_eq!(profile.tls.ssl_mode, MysqlSslMode::VerifyIdentity);
         assert_eq!(profile.tls.collation, "utf8mb4_0900_ai_ci");
         assert_eq!(profile.advanced.timezone, "+08:00");
-        assert_eq!(
-            profile.ssh().unwrap().host_key_policy,
-            SshHostKeyPolicy::Ignore
-        );
+        assert_eq!(profile.ssh().unwrap().host_key_policy, SshHostKeyPolicy::Ignore);
 
         let written = profile.into_options();
-        assert_eq!(
-            written.get("ssl_mode").map(String::as_str),
-            Some("verify_identity")
-        );
-        assert_eq!(
-            written.get("collation").map(String::as_str),
-            Some("utf8mb4_0900_ai_ci")
-        );
+        assert_eq!(written.get("ssl_mode").map(String::as_str), Some("verify_identity"));
+        assert_eq!(written.get("collation").map(String::as_str), Some("utf8mb4_0900_ai_ci"));
         assert_eq!(written.get("timezone").map(String::as_str), Some("+08:00"));
         assert_eq!(
             written.get("ssh_host_key_policy").map(String::as_str),

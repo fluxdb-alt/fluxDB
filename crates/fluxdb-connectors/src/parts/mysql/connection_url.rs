@@ -701,3 +701,4 @@ const MYSQL_GREETING_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 fn mysql_greeting_probe_timeout(connect_timeout: Duration) -> Duration {
     connect_timeout.min(MYSQL_GREETING_PROBE_TIMEOUT)
 }
+
