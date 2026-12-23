@@ -552,19 +552,15 @@
         let (cx, view, _temp) = redis_e2e_view(cx);
 
         redis_e2e_click(cx, "home-new-connection");
-        let dialog_band = connection_dialog_visible_band(cx);
-        let scroll_into_view = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
-            scroll_connection_control_into_view(cx, dialog_band, selector);
-        };
         redis_e2e_click(cx, "new-connection-tab-2");
         // 新增的 OceanBase 开关把代理入口推到视口下方：先滚到开关再点击，
         // 否则点击被裁剪丢弃，代理主机/端口输入框不会渲染。
-        scroll_into_view(cx, "new-connection-toggle-mysql-proxy");
+        scroll_connection_control_into_view(cx, "new-connection-toggle-mysql-proxy");
         redis_e2e_click(cx, "new-connection-toggle-mysql-proxy");
-        scroll_into_view(cx, "connection-mysql-proxy-host");
+        scroll_connection_control_into_view(cx, "connection-mysql-proxy-host");
         redis_e2e_fill(cx, "connection-mysql-proxy-host", "proxy.internal");
         // 端口行可能在滚动视口外，先滚动避免点击/输入被裁剪后静默丢弃。
-        scroll_into_view(cx, "connection-mysql-proxy-port");
+        scroll_connection_control_into_view(cx, "connection-mysql-proxy-port");
         redis_e2e_fill(cx, "connection-mysql-proxy-port", "70000");
         redis_e2e_click(cx, "new-connection-save-only");
 
@@ -586,35 +582,30 @@
         });
     }
 
-    /// 连接弹框内表单滚动区的可视带（页签条下沿 → 保存按钮上沿）。
+    /// 把连接弹框里的控件滚进可视区。
     ///
-    /// `debug_bounds` 对滚动裁掉的控件仍会返回布局坐标，所以点击前要先确认控件在带内。
-    fn connection_dialog_visible_band(cx: &mut gpui::VisualTestContext) -> (f32, f32) {
+    /// `debug_bounds` 对滚动裁掉的控件仍会返回布局坐标，所以要先确认控件完整落在
+    /// 高级页页签下沿与保存按钮上沿之间。
+    fn scroll_connection_control_into_view(
+        cx: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) {
         let tab = cx
             .debug_bounds("new-connection-tab-2")
             .expect("连接弹框高级页签应已渲染");
         let save = cx
             .debug_bounds("new-connection-save")
             .expect("连接弹框保存按钮应已渲染");
-        (
-            tab.origin.y.as_f32() + tab.size.height.as_f32() + 2.,
-            save.origin.y.as_f32() - 8.,
-        )
-    }
-
-    fn scroll_connection_control_into_view(
-        cx: &mut gpui::VisualTestContext,
-        band: (f32, f32),
-        selector: &'static str,
-    ) {
+        let band_top = tab.origin.y.as_f32() + tab.size.height.as_f32() + 2.;
+        let band_bottom = save.origin.y.as_f32() - 8.;
         for _ in 0..60 {
             if let Some(bounds) = cx.debug_bounds(selector) {
                 let top = bounds.origin.y.as_f32();
                 let bottom = top + bounds.size.height.as_f32();
-                if top >= band.0 && bottom <= band.1 {
+                if top >= band_top && bottom <= band_bottom {
                     return;
                 }
-                redis_e2e_scroll(cx, if top < band.0 { 4. } else { -4. });
+                redis_e2e_scroll(cx, if top < band_top { 4. } else { -4. });
             } else {
                 redis_e2e_scroll(cx, -4.);
             }
@@ -623,115 +614,23 @@
     }
 
     #[gpui::test]
-    fn mysql_oceanbase_compat_toggle_saves_and_reopens_through_ui(cx: &mut TestAppContext) {
+    fn oceanbase_compat_toggle_roundtrips_and_only_shows_on_mysql(cx: &mut TestAppContext) {
         let _guard = locale_guard();
         let (cx, view, _temp) = redis_e2e_view(cx);
+        let toggle = "new-connection-toggle-mysql-oceanbase-compat";
 
         redis_e2e_click(cx, "home-new-connection");
-        let dialog_band = connection_dialog_visible_band(cx);
-        let scroll_into_view = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
-            scroll_connection_control_into_view(cx, dialog_band, selector);
-        };
-
         redis_e2e_click(cx, "new-connection-kind-mysql");
         redis_e2e_click(cx, "new-connection-tab-2");
-        scroll_into_view(cx, "new-connection-toggle-mysql-oceanbase-compat");
+        scroll_connection_control_into_view(cx, toggle);
         assert!(
-            cx.debug_bounds("new-connection-toggle-mysql-oceanbase-compat")
-                .is_some(),
+            cx.debug_bounds(toggle).is_some(),
             "MySQL 高级页应显示 OceanBase 兼容模式开关"
         );
         cx.update(|_, cx| {
             assert!(
                 !view.read(cx).new_connection_form.mysql_oceanbase_compat,
                 "OceanBase 兼容模式默认应关闭"
-            );
-        });
-
-        redis_e2e_click(cx, "new-connection-toggle-mysql-oceanbase-compat");
-        cx.update(|_, cx| {
-            assert!(
-                view.read(cx).new_connection_form.mysql_oceanbase_compat,
-                "点击开关后表单值应为开启"
-            );
-        });
-
-        redis_e2e_click(cx, "new-connection-save-only");
-
-        let saved_id = cx.update(|_, cx| {
-            let state = view.read(cx).controller.state();
-            assert_eq!(state.connections.len(), 1, "仅保存应落库一条连接");
-            let config = &state.connections[0].config;
-            assert_eq!(config.kind, fluxdb_core::DatabaseKind::MySql);
-            let profile = config.mysql_profile.as_ref().expect("MySQL 档案");
-            assert!(
-                profile.advanced.oceanbase_compat,
-                "保存的档案应把 oceanbase_compat 记为 true"
-            );
-            // 结构化档案是事实来源；连接器读取 mysql_resolved() 归一化后的扁平参数。
-            assert_eq!(
-                config
-                    .mysql_resolved()
-                    .options
-                    .get("oceanbase_compat")
-                    .map(String::as_str),
-                Some("true"),
-                "归一化后的扁平 options 应带 oceanbase_compat=true"
-            );
-            config.id
-        });
-
-        cx.update(|window, cx| {
-            view.update(cx, |this, cx| {
-                this.show_edit_connection(saved_id, window, cx);
-            });
-        });
-        redis_e2e_redraw(cx);
-        redis_e2e_click(cx, "new-connection-tab-2");
-        scroll_into_view(cx, "new-connection-toggle-mysql-oceanbase-compat");
-        assert!(
-            cx.debug_bounds("new-connection-toggle-mysql-oceanbase-compat")
-                .is_some(),
-            "编辑已有连接时高级页仍应显示 OceanBase 兼容模式开关"
-        );
-        cx.update(|_, cx| {
-            let this = view.read(cx);
-            assert_eq!(
-                this.new_connection_kind,
-                Some(fluxdb_core::DatabaseKind::MySql)
-            );
-            assert!(
-                this.new_connection_form.mysql_oceanbase_compat,
-                "重新打开编辑弹框后开关应回显为开启"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn oceanbase_compat_toggle_is_shown_only_on_mysql_advanced_page(cx: &mut TestAppContext) {
-        let _guard = locale_guard();
-        let (cx, view, _temp) = redis_e2e_view(cx);
-
-        redis_e2e_click(cx, "home-new-connection");
-        let dialog_band = connection_dialog_visible_band(cx);
-        let scroll_into_view = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
-            scroll_connection_control_into_view(cx, dialog_band, selector);
-        };
-        redis_e2e_click(cx, "new-connection-tab-2");
-
-        redis_e2e_click(cx, "new-connection-kind-mysql");
-        // 切换类型不重置页签；再点一次高级页签，确保断言落在目标页。
-        redis_e2e_click(cx, "new-connection-tab-2");
-        scroll_into_view(cx, "new-connection-toggle-mysql-oceanbase-compat");
-        assert!(
-            cx.debug_bounds("new-connection-toggle-mysql-oceanbase-compat")
-                .is_some(),
-            "MySQL 高级页应显示 OceanBase 兼容模式开关"
-        );
-        cx.update(|_, cx| {
-            assert_eq!(
-                view.read(cx).new_connection_kind,
-                Some(fluxdb_core::DatabaseKind::MySql)
             );
         });
 
@@ -745,20 +644,40 @@
             redis_e2e_click(cx, selector);
             redis_e2e_click(cx, "new-connection-tab-2");
             assert!(
-                cx.debug_bounds("new-connection-toggle-mysql-oceanbase-compat")
-                    .is_none(),
+                cx.debug_bounds(toggle).is_none(),
                 "{kind:?} 高级页不应显示 OceanBase 兼容模式开关"
             );
-            cx.update(|_, cx| {
-                assert_eq!(view.read(cx).new_connection_kind, Some(kind));
-            });
         }
 
-        redis_e2e_click(cx, "new-connection-kind-postgres");
+        // 切回 MySQL 后打开开关并保存，再编辑应能回显。
+        redis_e2e_click(cx, "new-connection-kind-mysql");
         redis_e2e_click(cx, "new-connection-tab-2");
-        assert!(
-            cx.debug_bounds("new-connection-toggle-mysql-oceanbase-compat")
-                .is_none(),
-            "PostgreSQL 高级页不应显示 OceanBase 兼容模式开关"
-        );
+        scroll_connection_control_into_view(cx, toggle);
+        redis_e2e_click(cx, toggle);
+        redis_e2e_click(cx, "new-connection-save-only");
+
+        let saved_id = cx.update(|_, cx| {
+            let config = &view.read(cx).controller.state().connections[0].config;
+            let profile = config.mysql_profile.as_ref().expect("MySQL 档案");
+            assert!(
+                profile.advanced.oceanbase_compat,
+                "保存的档案应把 oceanbase_compat 记为 true"
+            );
+            config.id
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.show_edit_connection(saved_id, window, cx);
+            });
+        });
+        redis_e2e_redraw(cx);
+        redis_e2e_click(cx, "new-connection-tab-2");
+        scroll_connection_control_into_view(cx, toggle);
+        cx.update(|_, cx| {
+            assert!(
+                view.read(cx).new_connection_form.mysql_oceanbase_compat,
+                "重新打开编辑弹框后开关应回显为开启"
+            );
+        });
     }

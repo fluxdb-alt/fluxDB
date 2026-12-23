@@ -540,7 +540,13 @@ fn mysql_session_timezone_is_safe(value: &str) -> bool {
 /// SQLx 0.8.6 `MySqlConnectOptions::new()` 的默认会话时区。
 const MYSQL_SQLX_DEFAULT_TIMEZONE: &str = "+00:00";
 
-/// SQLx 0.8.6 `CharSet::default_collation()` 的镜像；升级 SQLx 时需同步核对。
+/// 兼容模式下，用户只配置字符集、未配置排序规则时使用的默认排序规则。
+///
+/// 兼容模式关闭了 SQLx 的自动会话设置，之后要由 fluxDB 自己发
+/// `SET NAMES <charset> COLLATE <collation>`，所以这里补出 SQLx 建连时
+/// 本会按字符集选定的排序规则。表镜像 SQLx 0.8.6 的
+/// `CharSet::default_collation()`；升级 SQLx 时需同步核对。
+/// 未列出的字符集返回 `None`，由调用方按不支持字符集拒绝连接。
 fn mysql_default_collation(charset: &str) -> Option<&'static str> {
     Some(match charset {
         "armscii8" => "armscii8_general_ci",

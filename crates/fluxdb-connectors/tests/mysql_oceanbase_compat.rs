@@ -1,10 +1,9 @@
-//! OceanBase MySQL 兼容登录流程的连接器集成测试。
+//! OceanBase MySQL 兼容模式的连接器集成测试。
 //!
-//! 用 `TcpListener` 自建最小 MySQL 经典协议服务端（不连接真实数据库）：探测连接只读取
-//! 握手包，真实连接完成认证、记录 COM_QUERY 与预处理 SQL，并按需回 OK/ERR、响应
-//! COM_PING/COM_QUIT。测试验证兼容开关开启时的登录 SQL、默认 collation、失败路径和非法值
-//! 拒绝；开关关闭时 SQLx 原有合并 `SET` 保持不变。模拟服务端测试之外，已用真实
-//! OceanBase 4.2.1.10 实测通过。
+//! 用 `common/mysql_mock.rs` 的假 MySQL 服务端（不连接真实数据库）验证：
+//! 兼容开关开启时逐条下发 `SET NAMES` 和 `SET time_zone`，且在会话超时与初始化 SQL
+//! 之前执行；会话设置失败时断开连接，非法字符集、排序规则和时区在发送 SQL 前被拒绝；
+//! 开关关闭时仍使用 SQLx 原有的合并 `SET`。已在真实 OceanBase 4.2.1.10 上实测通过。
 
 use fluxdb_connectors::connector_for;
 use fluxdb_core::{
