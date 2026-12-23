@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 fluxdb-core = { path = "../fluxdb-core" }
+fluxdb-sag2 = { path = "../fluxdb-sag2" }
 # 跨平台系统目录解析（Known Folder / XDG）。6.0.0 已在 Cargo.lock（gpui 栈间接引入），无新增版本。
 dirs = "6"
 rusqlite = { version = "0.32", features = ["bundled"] }

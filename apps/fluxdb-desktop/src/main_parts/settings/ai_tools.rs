@@ -16,9 +16,36 @@ fn ai_tool_visible(
     group: &str,
     database_enabled: bool,
     http_enabled: bool,
+    knowledge_enabled: bool,
 ) -> bool {
     (database_enabled || !fluxdb_app::ai_tool_requires_database(id, group))
         && (http_enabled || !fluxdb_app::ai_tool_requires_http(id))
+        && (knowledge_enabled || !fluxdb_app::ai_tool_requires_knowledge(id))
+}
+
+fn ai_tool_group_order(group: &str) -> usize {
+    match group {
+        "sql" => 0,
+        "relationship" => 1,
+        "page" => 2,
+        "editor" => 3,
+        "knowledge" => 4,
+        "http" => 5,
+        "file" => 6,
+        "docs" => 7,
+        "context" => 8,
+        "redis" => 9,
+        "mongo" => 10,
+        "result" => 11,
+        "toolbox" => 12,
+        "connection" => 13,
+        "plan" => 14,
+        "config" => 15,
+        "diagnostics" => 16,
+        "artifact" => 17,
+        "operation" => 18,
+        _ => 99,
+    }
 }
 
 fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedString) {
@@ -28,8 +55,21 @@ fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedStrin
         "redis" => "Redis".into(),
         "mongo" => "MongoDB".into(),
         "relationship" => tr("app.ai.tools.group.relationship"),
+        "page" => tr("app.ai.tools.group.page"),
+        "editor" => tr("app.ai.tools.group.editor"),
+        "knowledge" => tr("app.ai.tools.group.knowledge"),
         "http" => tr("app.ai.tools.group.http"),
+        "file" => tr("app.ai.tools.group.file"),
+        "docs" => tr("app.ai.tools.group.docs"),
+        "context" => tr("app.ai.tools.group.context"),
+        "result" => tr("app.ai.tools.group.result"),
+        "toolbox" => tr("app.ai.tools.group.toolbox"),
+        "connection" => tr("app.ai.tools.group.connection"),
+        "plan" => tr("app.ai.tools.group.plan"),
+        "config" => tr("app.ai.tools.group.config"),
+        "diagnostics" => tr("app.ai.tools.group.diagnostics"),
         "artifact" => tr("app.ai.tools.group.artifact"),
+        "operation" => tr("app.ai.tools.group.operation"),
         _ => group.into(),
     };
     let desc: SharedString = match id {
@@ -71,6 +111,10 @@ fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedStrin
         "redis.subscribe" => tr("app.ai.tools.desc.redis_subscribe"),
         "redis.server_info" => tr("app.ai.tools.desc.redis_server_info"),
         "mongo.read_documents" => tr("app.ai.tools.desc.mongo_read_documents"),
+        "knowledge.read_document" => tr("app.ai.tools.desc.knowledge_read_document"),
+        "knowledge.search_results" => tr("app.ai.tools.desc.knowledge_search_results"),
+        "knowledge.mcp_search" => tr("app.ai.tools.desc.knowledge_mcp_search"),
+        "knowledge.mcp_read_document" => tr("app.ai.tools.desc.knowledge_mcp_read_document"),
         "result.read_page" => tr("app.ai.tools.desc.result_read_page"),
         "diagnostics.read_turns" => tr("app.ai.tools.desc.diagnostics_read_turns"),
         "artifact.create" => tr("app.ai.tools.desc.artifact_create"),
@@ -212,12 +256,22 @@ fn ai_tools_catalog_panel(
         .child(div().flex_1());
     let database_enabled = state.settings.database_enabled;
     let http_enabled = state.settings.http_enabled;
-    let visible_tools: Vec<(&str, &str, &str, bool)> = AI_AGENT_TOOL_CATALOG
+    let knowledge_enabled = state.settings.knowledge_enabled;
+    let mut visible_tools: Vec<(&str, &str, &str, bool)> = AI_AGENT_TOOL_CATALOG
         .iter()
         .chain(AI_MCP_ONLY_TOOL_CATALOG)
         .copied()
-        .filter(|(id, group, _, _)| ai_tool_visible(id, group, database_enabled, http_enabled))
+        .filter(|(id, group, _, _)| {
+            ai_tool_visible(
+                id,
+                group,
+                database_enabled,
+                http_enabled,
+                knowledge_enabled,
+            )
+        })
         .collect();
+    visible_tools.sort_by_key(|(_, group, _, _)| ai_tool_group_order(group));
     let mut rows = div().flex().flex_col();
     for (id, group, desc, write) in &visible_tools {
         let (group_label, desc) = ai_tool_text(id, group, desc);

@@ -547,6 +547,21 @@ fn register_shortcuts(cx: &mut App, settings: &Settings) {
             DeleteConnectionShortcut,
             Some("DeleteSavedQueryModal"),
         ),
+        KeyBinding::new(
+            "enter",
+            DeleteConnectionShortcut,
+            Some("KnowledgeNewDocumentModal"),
+        ),
+        KeyBinding::new(
+            "enter",
+            DeleteConnectionShortcut,
+            Some("KnowledgeMoveFolderModal"),
+        ),
+        KeyBinding::new(
+            "enter",
+            DeleteConnectionShortcut,
+            Some("KnowledgeDeleteFolderModal"),
+        ),
         KeyBinding::new("up", TableShortcutPickerPrevious, Some("TableShortcutPicker")),
         KeyBinding::new("down", TableShortcutPickerNext, Some("TableShortcutPicker")),
         KeyBinding::new(

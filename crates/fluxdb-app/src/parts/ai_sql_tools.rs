@@ -105,6 +105,10 @@ impl<R: SqlExecutionResolver + 'static> fluxdb_core::AiTool for AiSqlReadTool<R>
         &self.descriptor
     }
 
+    fn effective_risk(&self, arguments_json: &str) -> fluxdb_core::ToolRisk {
+        sql_effective_risk(self.resolver.as_ref(), arguments_json)
+    }
+
     fn execute(
         &self,
         ctx: fluxdb_core::ToolExecutionContext,
@@ -592,24 +596,32 @@ impl<R: SqlExecutionResolver> AiSqlRunTool<R> {
     }
 
     fn effective_risk_for(&self, arguments_json: &str) -> fluxdb_core::ToolRisk {
-        let Ok(args) = parse_sql_args(arguments_json) else {
-            // 参数无效时不放行；后续 schema/解析会给出具体错误。
-            return fluxdb_core::ToolRisk::Write;
-        };
-        if args.mode.as_deref() == Some("explain") {
-            return fluxdb_core::ToolRisk::Read;
-        }
-        let Some(config) = self.resolver.connection_config(args.target.connection_id) else {
-            return fluxdb_core::ToolRisk::Write;
-        };
-        let Some(policy) = policy_for(config.kind) else {
-            return fluxdb_core::ToolRisk::Write;
-        };
-        match analyze_sql(&args.sql, policy) {
-            // Rejected 会在执行入口被确定性拒绝，不产生副作用，不需要人工审批。
-            SqlRisk::ReadOnly | SqlRisk::Rejected { .. } => fluxdb_core::ToolRisk::Read,
-            SqlRisk::RequiresAuthorization { .. } => fluxdb_core::ToolRisk::Write,
-        }
+        sql_effective_risk(self.resolver.as_ref(), arguments_json)
+    }
+}
+
+/// 按本次 SQL 入参计算有效风险；可写与只读执行器共用，避免只读连接沿用静态 Write。
+fn sql_effective_risk<R: SqlExecutionResolver>(
+    resolver: &R,
+    arguments_json: &str,
+) -> fluxdb_core::ToolRisk {
+    let Ok(args) = parse_sql_args(arguments_json) else {
+        // 参数无效时不放行；后续 schema/解析会给出具体错误。
+        return fluxdb_core::ToolRisk::Write;
+    };
+    if args.mode.as_deref() == Some("explain") {
+        return fluxdb_core::ToolRisk::Read;
+    }
+    let Some(config) = resolver.connection_config(args.target.connection_id) else {
+        return fluxdb_core::ToolRisk::Write;
+    };
+    let Some(policy) = policy_for(config.kind) else {
+        return fluxdb_core::ToolRisk::Write;
+    };
+    match analyze_sql(&args.sql, policy) {
+        // Rejected 会在执行入口被确定性拒绝，不产生副作用，不需要人工审批。
+        SqlRisk::ReadOnly | SqlRisk::Rejected { .. } => fluxdb_core::ToolRisk::Read,
+        SqlRisk::RequiresAuthorization { .. } => fluxdb_core::ToolRisk::Write,
     }
 }
 
@@ -737,6 +749,25 @@ mod ai_sql_run_catalog_tests {
         assert!(catalog.describe("db.query").is_none());
         assert!(catalog.describe("db.execute").is_none());
         assert!(catalog.describe("db.explain").is_none());
+    }
+
+    #[test]
+    fn read_only_catalog_risk_follows_sql_classification() {
+        let resolver = Arc::new(MapSqlResolver::new([er_test_connection()]));
+        let results = Arc::new(Mutex::new(ResultStore::new(1024 * 1024)));
+        let catalog =
+            standard_sql_catalog_with_results(resolver, results, false).expect("catalog");
+        let tool = catalog.executable("db.run").expect("db.run");
+        assert_eq!(
+            tool.effective_risk(
+                r#"{"target":"conn:1","sql":"SELECT ai_order, COUNT(*) AS cnt FROM shining_dentalx_order GROUP BY ai_order ORDER BY cnt DESC"}"#
+            ),
+            fluxdb_core::ToolRisk::Read
+        );
+        assert_eq!(
+            tool.effective_risk(r#"{"target":"conn:1","sql":"DELETE FROM orders"}"#),
+            fluxdb_core::ToolRisk::Write
+        );
     }
 
     #[test]

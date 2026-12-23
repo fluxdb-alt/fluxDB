@@ -26,7 +26,7 @@ impl NavicatMain {
         }
         self.cancel_ai_http_page_pending("http_page_cancelled");
         self.ai_chat.table_page_task = None;
-        self.ai_chat.table_page_binding = None;
+        self.ai_chat.table_page_bindings.clear();
         if self.ai_chat.open
             && self.ai_chat.mode == fluxdb_storage::ai_platform::settings::PanelMode::Tab
         {

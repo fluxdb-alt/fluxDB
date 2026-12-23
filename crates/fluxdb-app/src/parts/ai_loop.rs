@@ -351,6 +351,8 @@ impl<'a> TurnRunner<'a> {
         emit: &mut (dyn FnMut(LoopEvent) + Send),
     ) -> TurnOutcome {
         let mut signature_counts: HashMap<String, usize> = HashMap::new();
+        // 本轮只读工具的成功结果：相同调用第二次出现时直接复用，避免模型重复烧轮次。
+        let mut successful_read_results: HashMap<String, String> = HashMap::new();
         let mut last_text = String::new();
         // 页面筛选查询与直接 SQL 查询互斥；浏览/打开表不算执行路径。
         let (mut page_queried, mut sql_queried) = (false, false);
@@ -640,17 +642,44 @@ impl<'a> TurnRunner<'a> {
                     }
                 };
 
-                // 2) 无进展检测：相同工具 + 相同参数反复出现。
-                let signature = format!("{}|{}", call.tool_id, call.arguments_json);
-                let count = signature_counts.entry(signature).or_insert(0);
-                *count += 1;
-                if *count >= self.limits.max_repeat_signature {
+                // 2) 无进展检测：相同工具 + 相同参数反复出现；只读工具第二次命中时复用
+                // 本轮已成功结果，避免重复执行与重复消耗上下文。
+                let signature = format!("{}|{}", call.tool_id, prepared.to_json_string());
+                let repeat_count = {
+                    let count = signature_counts.entry(signature.clone()).or_insert(0);
+                    *count += 1;
+                    *count
+                };
+                if repeat_count >= self.limits.max_repeat_signature {
                     let reason = format!(
                         "检测到相同工具与参数重复 {} 次且无进展，已安全暂停；可调整目标或参数后继续。",
-                        count
+                        repeat_count
                     );
                     emit(LoopEvent::Notice(reason.clone()));
                     return TurnOutcome::Paused { reason };
+                }
+                if repeat_count >= 2
+                    && spec.risk == fluxdb_core::ToolRisk::Read
+                    && let Some(cached) = successful_read_results.get(&signature)
+                {
+                    emit(LoopEvent::Notice(format!(
+                        "工具 {} 重复调用相同参数，已复用本轮已成功结果，未重复执行。",
+                        call.tool_id
+                    )));
+                    state.messages.push(fluxdb_core::ModelMessage::tool_result(
+                        call.provider_call_id.clone(),
+                        call.tool_id.clone(),
+                        serde_json::json!({
+                            "tool": call.tool_id,
+                            "status": "succeeded",
+                            "truncated": false,
+                            "duplicate_reused": true,
+                            "result": serde_json::from_str::<serde_json::Value>(cached)
+                                .unwrap_or(serde_json::Value::Null),
+                        })
+                        .to_string(),
+                    ));
+                    continue;
                 }
 
                 // 3) 强制安全审计（fail closed）→ 内核授权（deny 优先）。
@@ -778,6 +807,25 @@ impl<'a> TurnRunner<'a> {
                             result.decision
                         }
                         Err(error) => {
+                            // 授权失败发生在工具登记与执行之前；这里记录完整诊断上下文，
+                            // 参数先脱敏再写日志，避免凭据进入日志。
+                            tracing::warn!(
+                                session_id = %state.session_id,
+                                turn_id = %state.turn_id,
+                                iteration,
+                                provider_call_id = %call.provider_call_id,
+                                tool_id = %call.tool_id,
+                                risk = %effective_risk,
+                                target = %state.target_json,
+                                plan_hash = %hash,
+                                args = %ai_conversation_redact_arguments(
+                                    &call.tool_id,
+                                    &prepared.to_json_string()
+                                ),
+                                error_kind = ?error.kind,
+                                error = %error.message,
+                                "AI 工具授权失败"
+                            );
                             return TurnOutcome::Failed {
                                 stage: FailureStage::ToolCall,
                                 error,
@@ -952,6 +1000,11 @@ impl<'a> TurnRunner<'a> {
                     },
                 };
                 // 快照先生成，落库才能登记非 SQL 输出的真实引用与 spill 事实。
+                if receipt.status == fluxdb_core::ToolReceiptStatus::Succeeded
+                    && spec.risk == fluxdb_core::ToolRisk::Read
+                {
+                    successful_read_results.insert(signature.clone(), projection.text.clone());
+                }
                 emit(LoopEvent::ToolFinished {
                     receipt: receipt.clone(),
                     audit: facts.clone(),
@@ -996,5 +1049,72 @@ impl<'a> TurnRunner<'a> {
         );
         emit(LoopEvent::Notice(reason.clone()));
         TurnOutcome::Paused { reason }
+    }
+}
+
+#[cfg(test)]
+mod ai_duplicate_read_tests {
+    use super::{LoopEvent, LoopLimits, TurnOutcome, TurnPermissionContext, TurnRunner, TurnState};
+
+    #[test]
+    fn repeated_successful_read_reuses_result_without_reexecuting() {
+        let tool = crate::RecordingTool::new("test.read", fluxdb_core::ToolRisk::Read)
+            .with_result(r#"{"value":1}"#);
+        let mut catalog = crate::ToolCatalog::new(Vec::new());
+        catalog.add_tool(Box::new(tool)).expect("add tool");
+        let call = |id: &str| {
+            fluxdb_core::ModelEvent::ToolCallRequested(fluxdb_core::ToolCallRequest {
+                provider_call_id: id.into(),
+                tool_id: "test.read".into(),
+                arguments_json: "{}".into(),
+            })
+        };
+        let provider = crate::ScriptedGenerationProvider::new(
+            fluxdb_core::ModelCapabilities::default(),
+            vec![
+                vec![call("call-1"), fluxdb_core::ModelEvent::Finished(fluxdb_core::FinishReason::ToolCalls)],
+                vec![call("call-2"), fluxdb_core::ModelEvent::Finished(fluxdb_core::FinishReason::ToolCalls)],
+                vec![
+                    fluxdb_core::ModelEvent::TextDelta("done".into()),
+                    fluxdb_core::ModelEvent::Finished(fluxdb_core::FinishReason::Stop),
+                ],
+            ],
+        );
+        let audit = crate::KernelAuditHook;
+        let runner = TurnRunner {
+            provider: &provider,
+            tools: &catalog,
+            limits: LoopLimits::default(),
+            permission: TurnPermissionContext::default(),
+            audit: &audit,
+            progress: None,
+        };
+        let state = TurnState {
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            model: "m".into(),
+            messages: Vec::new(),
+            max_output_tokens: None,
+            target_json: String::new(),
+        };
+        let mut events = Vec::new();
+        let mut steering = Vec::new();
+        let outcome = runner.run(state, &mut steering, &fluxdb_core::CancelFlag::new(), &mut |event| {
+            events.push(event)
+        });
+        assert!(matches!(outcome, TurnOutcome::Completed { .. }));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, LoopEvent::ToolFinished { receipt, .. } if receipt.tool_id == "test.read"))
+                .count(),
+            1
+        );
+        let third_request = provider.request_at(2).expect("third request");
+        let last_tool_result = third_request
+            .messages
+            .last()
+            .expect("tool result message");
+        assert!(last_tool_result.text.contains("duplicate_reused"));
     }
 }

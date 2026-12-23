@@ -446,6 +446,8 @@ fn close_workspace_modal(
             .replace("%{details}", &details.join(", ")),
         FirstLevelScope::AiChat => tr("app.confirm.close_ai_chat_message")
             .replace("%{details}", &details.join(", ")),
+        FirstLevelScope::Knowledge => tr("app.confirm.close_knowledge_message")
+            .replace("%{details}", &details.join(", ")),
     };
 
     div()

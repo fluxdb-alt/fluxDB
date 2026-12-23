@@ -258,7 +258,7 @@ fn topbar(
                 }),
             ),
         )
-        // 模块切换：数据库 / API 请求。侧边栏内容跟随活动标签所属模块；
+        // 模块切换：数据库 / API 请求 / 知识库。侧边栏内容跟随活动标签所属模块；
         // 这里只负责切到该模块最近打开的标签，没有则回到首页或新建一个请求。
         .when(state.settings.database_enabled, |this| {
             this.child(
@@ -292,6 +292,24 @@ fn topbar(
                     MouseButton::Left,
                     cx.listener(|this, _, _window, cx| {
                         this.open_http_module(cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+        })
+        .when(state.settings.knowledge_enabled, |this| {
+            this.child(
+                topbar_icon_button(
+                    AppIcon::BookOpen,
+                    tr("app.topbar.knowledge_module"),
+                    true,
+                    colors,
+                )
+                .debug_selector(|| "topbar-knowledge-module".into())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.open_knowledge_module(window, cx);
                         cx.stop_propagation();
                     }),
                 ),

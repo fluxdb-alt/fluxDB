@@ -183,6 +183,7 @@ impl AppController {
                     id: Some(id.clone()),
                     display_name: current.display_name,
                     enabled: *enabled,
+                    knowledge_enabled: crate::profile_knowledge_enabled(&current.options_json),
                     expected_revision: Some(revision()?),
                 })
             }

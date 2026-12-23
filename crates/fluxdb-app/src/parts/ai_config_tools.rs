@@ -297,12 +297,18 @@ impl ConfigInspectTool {
                     .as_ref()
                     .map(|settings| settings.http_enabled)
                     .unwrap_or(true);
+                let knowledge_enabled = loaded_settings
+                    .as_ref()
+                    .map(|settings| settings.knowledge_enabled)
+                    .unwrap_or(true);
                 let catalog = crate::AI_AGENT_TOOL_CATALOG
                     .iter()
                     .chain(crate::AI_MCP_ONLY_TOOL_CATALOG)
                     .filter(move |spec| {
                         (database_enabled || !crate::ai_tool_requires_database(spec.0, spec.1))
                             && (http_enabled || !crate::ai_tool_requires_http(spec.0))
+                            && (knowledge_enabled
+                                || !crate::ai_tool_requires_knowledge(spec.0))
                     });
                 let total = catalog.clone().count();
                 let items = catalog

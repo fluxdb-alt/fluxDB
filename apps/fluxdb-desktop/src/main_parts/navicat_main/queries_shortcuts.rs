@@ -940,6 +940,30 @@ impl NavicatMain {
             return;
         }
 
+        if self
+            .controller
+            .state()
+            .active_tab()
+            .is_some_and(|tab| matches!(tab.kind, TabKind::Knowledge(_)))
+        {
+            if self.knowledge_ui.save_folder_prompt.is_some()
+                || self.knowledge_ui.pending_delete.is_some()
+                || self.knowledge_ui.new_document_modal.is_some()
+                || self.knowledge_ui.move_folder_modal.is_some()
+                || self.knowledge_ui.pending_folder_delete.is_some()
+            {
+                return;
+            }
+            let knowledge = &self.controller.state().knowledge;
+            if knowledge.mode == KnowledgeMode::Document
+                && !self.knowledge_ui.show_list
+                && knowledge.document.is_some()
+            {
+                self.request_save_knowledge_document(window, cx);
+            }
+            return;
+        }
+
         if let Some((tab_id, request)) = self.controller.state().active_tab().and_then(|tab| {
             match &tab.kind {
                 TabKind::HttpRequest(request) => Some((tab.id, request.clone())),
@@ -1248,6 +1272,16 @@ impl NavicatMain {
     }
 
     fn cancel_dialog(&mut self, _: &CancelDialog, window: &mut Window, cx: &mut Context<Self>) {
+        if self.knowledge_ui.pending_delete.take().is_some()
+            || self.knowledge_ui.save_folder_prompt.take().is_some()
+            || self.knowledge_ui.folder_menu.take().is_some()
+            || self.knowledge_ui.new_document_modal.take().is_some()
+            || self.knowledge_ui.move_folder_modal.take().is_some()
+            || self.knowledge_ui.pending_folder_delete.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
         if self.http_history_clear_confirm {
             self.http_history_clear_confirm = false;
             cx.notify();

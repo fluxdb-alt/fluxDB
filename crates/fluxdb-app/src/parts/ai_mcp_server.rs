@@ -38,6 +38,8 @@ pub const MCP_TOOL_MAPPINGS: &[(&str, &str)] = &[
     ("fluxdb_http_describe_request", "http.describe_request"),
     ("fluxdb_http_send_request", "http.send_request"),
     ("fluxdb_http_create_request", "http.create_request"),
+    ("fluxdb_knowledge_search", KNOWLEDGE_MCP_SEARCH_TOOL_ID),
+    ("fluxdb_knowledge_read_document", KNOWLEDGE_MCP_READ_TOOL_ID),
 ];
 
 /// MCP 工具名 → 内部 ToolId；服务内实现的工具返回 `None`。
@@ -64,6 +66,34 @@ pub fn mcp_permission_tool_id(name: &str) -> Option<&'static str> {
         "fluxdb_operation_status" => Some("operation.status"),
         _ => None,
     })
+}
+
+/// Profile options 中显式授权知识库只读 MCP 工具的键；缺省关闭。
+pub const MCP_KNOWLEDGE_ENABLED_OPTION: &str = "knowledge_enabled";
+
+/// 读取 Profile 的知识库授权开关；损坏或缺失按未授权处理。
+pub fn profile_knowledge_enabled(options_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(options_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get(MCP_KNOWLEDGE_ENABLED_OPTION)
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
+/// 保留 Profile 的其它 options，只更新知识库授权开关。
+pub fn set_profile_knowledge_enabled(options_json: &str, enabled: bool) -> String {
+    let mut object = serde_json::from_str::<serde_json::Value>(options_json)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    object.insert(
+        MCP_KNOWLEDGE_ENABLED_OPTION.into(),
+        serde_json::Value::Bool(enabled),
+    );
+    serde_json::Value::Object(object).to_string()
 }
 
 /// 资源类型（决定暴露哪些工具，不做跨类型放行）。
@@ -354,6 +384,7 @@ pub fn visible_tools(
     database_enabled: bool,
     http_enabled: bool,
     http_available: bool,
+    knowledge_enabled: bool,
 ) -> fluxdb_core::Result<Vec<McpToolView>> {
     let has_relational = handles
         .iter()
@@ -418,6 +449,18 @@ pub fn visible_tools(
                     input_schema,
                     risk,
                 });
+            }
+        }
+    }
+    // 知识库只读工具：必须同时满足知识库模块开启与 Profile 显式授权。
+    if knowledge_enabled {
+        for descriptor in [
+            crate::knowledge_mcp_search_descriptor(),
+            crate::knowledge_mcp_read_document_descriptor(),
+        ] {
+            let spec = crate::ToolSpec::from_descriptor(&descriptor)?;
+            if let Some(view) = tool_view_from_internal(&spec.id, &spec)? {
+                views.push(view);
             }
         }
     }
@@ -537,6 +580,8 @@ pub struct McpExecutionService {
     http_enabled: bool,
     /// 本 Profile 已授权的 HTTP 文件夹数据源（与数据源表同源）。
     http_sources: Vec<McpHttpSourceHandle>,
+    /// 知识库只读工具授权：知识库模块开启且 Profile 显式开启时才为 true。
+    knowledge_enabled: bool,
 }
 
 impl McpExecutionService {
@@ -583,6 +628,7 @@ impl McpExecutionService {
             database_enabled: true,
             http_enabled: true,
             http_sources: Vec::new(),
+            knowledge_enabled: false,
         })
     }
 
@@ -616,6 +662,12 @@ impl McpExecutionService {
     /// 注入本 Profile 已授权的 HTTP 文件夹数据源。
     pub fn with_http_sources(mut self, sources: Vec<McpHttpSourceHandle>) -> Self {
         self.http_sources = sources;
+        self
+    }
+
+    /// 同步知识库只读工具授权（知识库模块开关与 Profile 授权同时满足）。
+    pub fn with_knowledge_enabled(mut self, enabled: bool) -> Self {
+        self.knowledge_enabled = enabled;
         self
     }
 
@@ -679,6 +731,14 @@ impl McpExecutionService {
                     "write_policy": if source.allows_write { "read_write" } else { "read_only" },
                 }));
             }
+        }
+        if self.knowledge_enabled {
+            resources.push(serde_json::json!({
+                "target": "knowledge",
+                "label": "个人知识库",
+                "kind": "knowledge",
+                "write_policy": "read_only",
+            }));
         }
         serde_json::json!({ "ok": true, "resources": resources })
     }
@@ -792,6 +852,19 @@ impl McpExecutionService {
         &self,
         internal_id: &str,
     ) -> std::result::Result<ToolCatalog, McpCallError> {
+        if internal_id.starts_with("knowledge.mcp_") {
+            let storage = self
+                .security
+                .as_ref()
+                .map(|security| security.storage.clone())
+                .ok_or_else(|| {
+                    McpCallError::new("tool_unavailable", "知识库工具未接入执行存储", false)
+                })?;
+            let mut catalog = ToolCatalog::new(Vec::new());
+            crate::add_ai_knowledge_mcp_tools(&mut catalog, storage)
+                .map_err(|error| McpCallError::new("catalog_error", error.message, false))?;
+            return Ok(catalog);
+        }
         if internal_id.starts_with("http.") {
             let storage = self
                 .security
@@ -855,6 +928,7 @@ impl McpExecutionService {
             self.database_enabled,
             self.http_enabled,
             self.http_available(),
+            self.knowledge_enabled,
         )
     }
 }
@@ -928,11 +1002,12 @@ mod database_module_mcp_tests {
     fn database_module_disabled_hides_and_rejects_mcp_database_tools() {
         let handles = vec![datasource_handle(1, "db".into(), None, false)];
         let views =
-            visible_tools(&handles, &BTreeSet::new(), false, false, false, false).expect("views");
+            visible_tools(&handles, &BTreeSet::new(), false, false, false, false, false)
+                .expect("views");
         let names: Vec<_> = views.iter().map(|view| view.name.as_str()).collect();
         assert_eq!(names, vec!["fluxdb_operation_status"]);
 
-        let enabled_views = visible_tools(&handles, &BTreeSet::new(), false, true, false, false)
+        let enabled_views = visible_tools(&handles, &BTreeSet::new(), false, true, false, false, false)
             .expect("views");
         assert!(enabled_views.iter().any(|view| view.name == "fluxdb_connections_list"));
         assert!(enabled_views.iter().any(|view| view.name == "fluxdb_run"));

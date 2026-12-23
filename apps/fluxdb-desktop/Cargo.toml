@@ -29,6 +29,8 @@ gpui = { package = "gpui-pre", version = "=0.3.8" }
 # 直接依赖的 facade（`gpui_kit::*` 即 GPUI），它重导出的正是同一份 gpui-pre 0.3.8 /
 # gpui-component 0.7.1，类型完全一致。因此 gpui-kit 声明在普通依赖中。
 gpui-kit = "=0.7.1"
+# GPUI 远程图片资源加载需要显式注入 HttpClient；适配器与 gpui-pre 同版本。
+reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.8" }
 # gpui-base 0.6.0 曾在其非 wasm 依赖中固定开启 gpui-platform 的 runtime_shaders；
 # 0.7.1 改为由使用方显式选择。不开启时 gpui-pre-apple 的 build.rs 会调用
 # `xcrun metal` 编译 shaders.metal，构建机因此被强制要求安装完整 Xcode

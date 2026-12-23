@@ -348,7 +348,15 @@ impl AppController {
         context: &str,
         editor_grant: Option<EditorGrant>,
     ) -> fluxdb_core::Result<AiConversationJob> {
-        self.prepare_ai_conversation_with_grants(prompt, target, context, editor_grant, None, None)
+        self.prepare_ai_conversation_with_grants(
+            prompt,
+            target,
+            context,
+            editor_grant,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn prepare_ai_conversation_page(
@@ -361,10 +369,18 @@ impl AppController {
             .as_ref()
             .map(|p| p.public_json().to_string())
             .unwrap_or_default();
-        let (editor, data, mongo) = page
-            .map(|p| (p.editor_grant, p.data_grant, p.mongo_grant))
+        let (editor, data, mongo, knowledge) = page
+            .map(|p| (p.editor_grant, p.data_grant, p.mongo_grant, p.knowledge_grant))
             .unwrap_or_default();
-        self.prepare_ai_conversation_with_grants(prompt, target, &context, editor, data, mongo)
+        self.prepare_ai_conversation_with_grants(
+            prompt,
+            target,
+            &context,
+            editor,
+            data,
+            mongo,
+            knowledge,
+        )
     }
 
     fn prepare_ai_conversation_with_grants(
@@ -375,6 +391,7 @@ impl AppController {
         editor_grant: Option<EditorGrant>,
         page_grant: Option<PageDataGrant>,
         mongo_grant: Option<MongoDocumentsGrant>,
+        knowledge_grant: Option<KnowledgePageGrant>,
     ) -> fluxdb_core::Result<AiConversationJob> {
         if context.len() > 64 * 1024 {
             return Err(fluxdb_core::Error::new(
@@ -593,6 +610,13 @@ impl AppController {
                     clear_editor_grant(&turn_id);
                     take_page_data_grant(&turn_id);
                     editor_error("文档快照登记失败")
+                })?;
+                registry.insert(turn_id.clone(), grant);
+            }
+            if let Some(grant) = knowledge_grant {
+                let mut registry = knowledge_page_registry().lock().map_err(|_| {
+                    clear_current_page_grants(&turn_id);
+                    editor_error("知识库快照登记失败")
                 })?;
                 registry.insert(turn_id.clone(), grant);
             }

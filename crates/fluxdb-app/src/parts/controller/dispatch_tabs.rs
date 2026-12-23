@@ -1,4 +1,57 @@
 impl AppController {
+    fn open_data_editor(&mut self, object: ObjectPath, activate: bool) -> AppEvent {
+        if let Some(existing_tab_id) = self.state.tabs.iter().find_map(|tab| {
+            if let TabKind::DataEditor(editor) = &tab.kind
+                && editor.object == object
+            {
+                return Some(tab.id);
+            }
+            None
+        }) {
+            if activate {
+                self.state.active_tab = Some(existing_tab_id);
+                return AppEvent::TabActivated(existing_tab_id);
+            }
+            return AppEvent::TabOpened(existing_tab_id);
+        }
+
+        let tab_id = self.next_tab_id();
+        let title = object.name.clone();
+        // 数据表默认每页行数来自「设置-数据」，与 SQL 查询结果的 page_size 无关。
+        // 经 Pagination::new 收敛到 1..=MAX_LIMIT，避免脏配置把页大小置成 0。
+        let pagination = Pagination::new(0, self.state.settings.data_table_page_size);
+
+        let tab = TabState {
+            id: tab_id,
+            title,
+            kind: TabKind::DataEditor(DataEditorState {
+                object,
+                local_file: None,
+                local_file_stamp: None,
+                page: None,
+                original_page: None,
+                pagination,
+                load_generation: 0,
+                changes: None,
+                editing_cell: None,
+                cell_detail_panel: CellDetailPanelState::default(),
+                table_info: TableInfoState::default(),
+                loading: true,
+                submitting: false,
+                error: None,
+            }),
+            dirty: false,
+        };
+        if activate {
+            self.push_tab(tab);
+        } else {
+            self.state.tabs.push(tab);
+        }
+        AppEvent::TabOpened(tab_id)
+    }
+}
+
+impl AppController {
     // 标签创建、激活与关闭操作独立成帧，避免无关命令长期占用公共分派器的小栈空间。
     fn dispatch_tab_command(&mut self, command: AppCommand) -> AppEvent {
         match command {
@@ -41,48 +94,8 @@ impl AppController {
                 });
                 AppEvent::TabOpened(tab_id)
             }
-            AppCommand::OpenDataEditor(object) => {
-                if let Some(existing_tab_id) = self.state.tabs.iter().find_map(|tab| {
-                    if let TabKind::DataEditor(editor) = &tab.kind
-                        && editor.object == object
-                    {
-                        return Some(tab.id);
-                    }
-                    None
-                }) {
-                    self.state.active_tab = Some(existing_tab_id);
-                    return AppEvent::TabActivated(existing_tab_id);
-                }
-
-                let tab_id = self.next_tab_id();
-                let title = object.name.clone();
-                // 数据表默认每页行数来自「设置-数据」，与 SQL 查询结果的 page_size 无关。
-                // 经 Pagination::new 收敛到 1..=MAX_LIMIT，避免脏配置把页大小置成 0。
-                let pagination = Pagination::new(0, self.state.settings.data_table_page_size);
-
-                self.push_tab(TabState {
-                    id: tab_id,
-                    title,
-                    kind: TabKind::DataEditor(DataEditorState {
-                        object,
-                        local_file: None,
-                        local_file_stamp: None,
-                        page: None,
-                        original_page: None,
-                        pagination,
-                        load_generation: 0,
-                        changes: None,
-                        editing_cell: None,
-                        cell_detail_panel: CellDetailPanelState::default(),
-                        table_info: TableInfoState::default(),
-                        loading: true,
-                        submitting: false,
-                        error: None,
-                    }),
-                    dirty: false,
-                });
-                AppEvent::TabOpened(tab_id)
-            }
+            AppCommand::OpenDataEditor(object) => self.open_data_editor(object, true),
+            AppCommand::OpenDataEditorInactive(object) => self.open_data_editor(object, false),
             AppCommand::OpenLocalDataFile { connection_id, path } => {
                 if let Some(existing_tab_id) = self.state.tabs.iter().find_map(|tab| {
                     if let TabKind::DataEditor(editor) = &tab.kind
@@ -572,6 +585,7 @@ enum TabHomeGroup {
     Http,
     Settings,
     AiChat,
+    Knowledge,
 }
 
 fn tab_home_group(kind: &TabKind) -> TabHomeGroup {
@@ -579,6 +593,7 @@ fn tab_home_group(kind: &TabKind) -> TabHomeGroup {
         TabKind::HttpRequest(_) => TabHomeGroup::Http,
         TabKind::Settings(_) => TabHomeGroup::Settings,
         TabKind::AiChat { .. } => TabHomeGroup::AiChat,
+        TabKind::Knowledge(_) => TabHomeGroup::Knowledge,
         _ => TabHomeGroup::Database,
     }
 }

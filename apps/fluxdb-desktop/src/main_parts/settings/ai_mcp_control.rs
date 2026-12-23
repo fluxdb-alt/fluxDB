@@ -50,6 +50,35 @@ fn ai_mcp_control_panel(
     panel
 }
 
+/// 知识库只读授权面板：显式开关，默认关闭；关闭时不列出也不执行知识库工具。
+fn ai_mcp_knowledge_panel(
+    state: &AppState,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> GroupBox {
+    let enabled = default_mcp_profile(state).is_some_and(|profile| profile.knowledge_enabled);
+    let control = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            Switch::new("ai-mcp-knowledge-enabled")
+                .checked(enabled)
+                .on_click(
+                    cx.listener(|this, checked, _, cx| {
+                        this.set_mcp_knowledge_enabled(*checked, cx)
+                    }),
+                ),
+        )
+        .into_any_element();
+    settings_panel_group(tr("app.ai.mcp.knowledge"), colors).child(ai_policy_row(
+        &tr("app.ai.mcp.knowledge_title"),
+        &tr("app.ai.mcp.knowledge_help"),
+        control,
+        colors,
+    ))
+}
+
 /// 当前默认 Profile；缺失表示还没初始化（进入页签时 `EnsureMcpControl` 会补建）。
 fn default_mcp_profile(state: &AppState) -> Option<&fluxdb_app::AiMcpServerProfileItem> {
     state
@@ -275,6 +304,9 @@ fn ai_mcp_panel(
         })
         .when(state.settings.http_enabled, |this| {
             this.child(ai_mcp_http_sources_panel(state, http_folders, colors, cx))
+        })
+        .when(state.settings.knowledge_enabled, |this| {
+            this.child(ai_mcp_knowledge_panel(state, colors, cx))
         })
         .child(ai_mcp_clients_panel(panel, colors, cx))
 }

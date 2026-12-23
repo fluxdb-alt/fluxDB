@@ -65,7 +65,8 @@ struct AiChatUi {
     pending_fix_prompt: Option<String>,
     pending_sql_edit: Option<fluxdb_app::SqlEditorEditGrant>,
     table_query_ran: bool,
-    table_page_binding: Option<AiTablePageBinding>,
+    /// 本轮已打开表页的绑定；按 page_ref 保留，后续打开其他表不会让旧句柄失效。
+    table_page_bindings: std::collections::BTreeMap<String, AiTablePageBinding>,
     table_page_task: Option<Task<()>>,
     /// 正在进行中的 AI 页面查询回桥；用户接管时立即结束等待，避免工具空等到超时。
     table_page_request: Option<std::sync::Arc<fluxdb_app::AiTablePageRequest>>,
@@ -209,7 +210,7 @@ impl AiChatUi {
             pending_fix_prompt: None,
             pending_sql_edit: None,
             table_query_ran: false,
-            table_page_binding: None,
+            table_page_bindings: std::collections::BTreeMap::new(),
             table_page_task: None,
             table_page_request: None,
             http_page_pending: None,

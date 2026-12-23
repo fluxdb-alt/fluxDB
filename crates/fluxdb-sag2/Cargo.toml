@@ -1,0 +1,16 @@
+[package]
+name = "fluxdb-sag2"
+version = "0.1.0"
+edition = "2024"
+description = "本地 SAG2 v10 检索内核（基于 Zleap-AI/SAG-Wiki 的 sag2_v10 实现，MIT License）"
+
+[dependencies]
+anyhow = "1"
+fancy-regex = "0.16"
+indexmap = "2"
+jieba-rs = "0.11"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"
+unicode-casefold = "0.2"
+unicode-normalization = "0.1"

@@ -235,8 +235,12 @@ impl Render for NavicatMain {
         let database_enabled = state.settings.database_enabled;
         let http_enabled = state.settings.http_enabled;
         // 首页默认占满工作区；点顶栏数据库模块可在首页展开侧边栏。
+        let active_tab_is_knowledge = matches!(
+            state.active_tab().map(|tab| &tab.kind),
+            Some(TabKind::Knowledge(_))
+        );
         let show_connection_browser = self.show_connection_browser
-            && (database_enabled || http_enabled)
+            && (database_enabled || http_enabled || active_tab_is_knowledge)
             && (!workbench_home_visible(&state) || self.home_sidebar_visible);
         // 首页点 API 模块时没有活动标签，也要显示 API 面板。
         let home_http_sidebar = workbench_home_visible(&state)
@@ -251,6 +255,7 @@ impl Render for NavicatMain {
         );
         let active_workspace_is_http = match active_tab_kind {
             Some(TabKind::Settings(_) | TabKind::AiChat { .. }) => None,
+            Some(TabKind::Knowledge(_)) => Some(false),
             Some(TabKind::HttpRequest(_) | TabKind::WebSocket(_)) => Some(true),
             Some(_) => Some(false),
             // 首页展开模块时也算一次模块切换；侧边栏未展开则保留上次模块。
@@ -309,7 +314,7 @@ impl Render for NavicatMain {
             .map(|message| app_message_overlay(message, window, cx, colors));
         let update_dialog = self.update_ui.open.then(|| self.update_dialog(colors, cx));
         let (sidebar_rows, sidebar_item_sizes) =
-            if show_connection_browser && !sidebar_is_http && database_enabled {
+            if show_connection_browser && !sidebar_is_http && !active_tab_is_knowledge && database_enabled {
                 self.sidebar_tree_rows(
                     &state,
                     &self.loading_databases,
@@ -513,6 +518,21 @@ impl Render for NavicatMain {
                             .min_h(px(0.))
                             .overflow_hidden()
                             .when(
+                                !self.popout_window
+                                    && show_connection_browser
+                                    && active_tab_is_knowledge,
+                                |this| {
+                                    this.child(knowledge_sidebar(
+                                        compact,
+                                        connection_browser_width,
+                                        &state,
+                                        &self.knowledge_ui,
+                                        colors,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .when(
                                 !self.popout_window && show_connection_browser && sidebar_is_http,
                                 |this| {
                                     this.child(http_sidebar(
@@ -548,6 +568,7 @@ impl Render for NavicatMain {
                                 !self.popout_window
                                     && show_connection_browser
                                     && !sidebar_is_http
+                                    && !active_tab_is_knowledge
                                     && database_enabled,
                                 |this| {
                                     this.child(sidebar(
@@ -628,11 +649,15 @@ impl Render for NavicatMain {
                     || self.data_row_context_menu.is_some()
                     || self.group_context_menu.is_some()
                     || self.http_sidebar_menu.is_some()
+                    || self.knowledge_ui.folder_menu.is_some()
                     || self.saved_query_context_menu.is_some(),
                 |this| this.child(context_menu_backdrop(cx)),
             )
             .when_some(self.http_sidebar_menu.clone(), |this, menu| {
                 this.child(http_sidebar_context_menu(menu, colors, cx))
+            })
+            .when_some(self.knowledge_ui.folder_menu.clone(), |this, menu| {
+                this.child(knowledge_folder_context_menu(menu, colors, cx))
             })
             .when_some(self.schema_context_menu.clone(), |this, menu| {
                 this.child(schema_context_menu(menu, colors, cx))
@@ -749,6 +774,51 @@ impl Render for NavicatMain {
             .when_some(self.pending_delete_database.clone(), |this, pending| {
                 this.child(delete_database_modal(
                     pending,
+                    self.focus_handle.clone(),
+                    colors,
+                    cx,
+                ))
+            })
+            .when_some(self.knowledge_ui.pending_delete.clone(), |this, id| {
+                this.child(knowledge_delete_modal(
+                    &state,
+                    &id,
+                    self.focus_handle.clone(),
+                    colors,
+                    cx,
+                ))
+            })
+            .when_some(self.knowledge_ui.save_folder_prompt.clone(), |this, prompt| {
+                this.child(knowledge_save_folder_modal(
+                    &state,
+                    &prompt,
+                    self.focus_handle.clone(),
+                    colors,
+                    cx,
+                ))
+            })
+            .when_some(self.knowledge_ui.new_document_modal.clone(), |this, draft| {
+                this.child(knowledge_new_document_modal(
+                    &state,
+                    draft,
+                    self.focus_handle.clone(),
+                    colors,
+                    cx,
+                ))
+            })
+            .when_some(self.knowledge_ui.move_folder_modal.clone(), |this, draft| {
+                this.child(knowledge_move_folder_modal(
+                    &state,
+                    draft,
+                    self.focus_handle.clone(),
+                    colors,
+                    cx,
+                ))
+            })
+            .when_some(self.knowledge_ui.pending_folder_delete.clone(), |this, id| {
+                this.child(knowledge_delete_folder_modal(
+                    &state,
+                    &id,
                     self.focus_handle.clone(),
                     colors,
                     cx,
@@ -1342,6 +1412,7 @@ fn render_state_snapshot(state: &AppState) -> AppState {
         tasks: state.tasks.clone(),
         query_history: state.query_history.clone(),
         redis_workbench_history: state.redis_workbench_history.clone(),
+        knowledge: state.knowledge.clone(),
         next_redis_workbench_history_id: state.next_redis_workbench_history_id,
         last_error: state.last_error.clone(),
     }
@@ -1366,6 +1437,7 @@ fn render_tab_kind_snapshot(kind: &TabKind) -> TabKind {
         TabKind::AiChat { workspace } => TabKind::AiChat {
             workspace: workspace.clone(),
         },
+        TabKind::Knowledge(_) => TabKind::Knowledge(KnowledgeTabState),
         TabKind::ObjectList(editor) => TabKind::ObjectList(ObjectListState {
             parent: editor.parent.clone(),
             objects: Vec::new(),

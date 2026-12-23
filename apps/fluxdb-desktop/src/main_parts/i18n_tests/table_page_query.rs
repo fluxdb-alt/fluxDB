@@ -204,10 +204,11 @@ fn ai_page_query_opens_sidebar_table_fills_conditions_and_shows_rows(cx: &mut Te
             });
         assert!(app.data_filter_panels.contains(&tab_id));
         assert!(app.show_connection_browser);
-        let bindings = &app
+        let bindings = app
             .ai_chat
-            .table_page_binding
-            .as_ref()
+            .table_page_bindings
+            .values()
+            .find(|binding| binding.tab_id == tab_id)
             .expect("page binding");
         assert_eq!(bindings.filters[0].field, "status");
         assert_eq!(bindings.sort[0].field, "id");

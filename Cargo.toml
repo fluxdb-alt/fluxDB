@@ -9,6 +9,7 @@ members = [
     "crates/fluxdb-er-layout",
     "crates/fluxdb-http-script",
     "crates/fluxdb-i18n",
+    "crates/fluxdb-sag2",
     "crates/fluxdb-storage",
 ]
 # Vendored third-party drivers: keep them out of workspace fmt/clippy/test gates.

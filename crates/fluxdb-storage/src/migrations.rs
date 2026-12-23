@@ -18,7 +18,7 @@ use fluxdb_core::{ACCESS_LEVEL_OPTION, DEFAULT_PROD_ACCESS_LEVEL_ID, Error, Erro
 use crate::sqlite::sqlite_error;
 
 /// 当前代码认识的最新结构版本。新增结构变化时 +1，并在 [`STEPS`] 末尾追加一步。
-pub const LATEST_VERSION: i64 = 7;
+pub const LATEST_VERSION: i64 = 11;
 
 /// 迁移前备份保留份数。
 const BACKUP_KEEP: usize = 3;
@@ -67,7 +67,98 @@ const STEPS: &[Migration] = &[
         name: "新增 MCP HTTP 文件夹数据源表",
         apply: create_mcp_http_source_table,
     },
+    Migration {
+        version: 8,
+        name: "新增个人知识库文档与索引表",
+        apply: create_knowledge_tables,
+    },
+    Migration {
+        version: 9,
+        name: "知识库文件夹、所属文件夹与收藏字段",
+        apply: add_knowledge_folders_and_metadata,
+    },
+    Migration {
+        version: 10,
+        name: "知识库文档持久化 Notebook 执行连接",
+        apply: add_knowledge_document_connection,
+    },
+    Migration {
+        version: 11,
+        name: "知识库文档侧边栏排序字段",
+        apply: add_knowledge_document_sort_order,
+    },
 ];
+
+/// v8：个人知识库文档与 SAG2 本地索引表。建表语句幂等。
+fn create_knowledge_tables(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS knowledge_documents (
+            id         TEXT PRIMARY KEY,
+            title      TEXT NOT NULL,
+            kind       TEXT NOT NULL,
+            content    TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+    )
+    .map_err(sqlite_error)?;
+    fluxdb_sag2::ensure_schema(tx).map_err(sqlite_error)
+}
+
+/// v9：知识库文件夹表与文档的 folder_id / favorite 字段。
+fn add_knowledge_folders_and_metadata(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS knowledge_folders (
+            id         TEXT PRIMARY KEY,
+            name       TEXT NOT NULL,
+            parent_id  TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );",
+    )
+    .map_err(sqlite_error)?;
+    add_column_if_missing(tx, "knowledge_documents", "folder_id", "TEXT")?;
+    add_column_if_missing(
+        tx,
+        "knowledge_documents",
+        "favorite",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+}
+
+/// v10：Notebook 文档绑定执行连接；旧文档保持 NULL，由用户重新选择。
+fn add_knowledge_document_connection(tx: &Transaction<'_>) -> Result<()> {
+    add_column_if_missing(tx, "knowledge_documents", "connection_id", "INTEGER")
+}
+
+/// v11：文档与文件夹共用同一父级排序序列；旧文档按原更新时间倒序排在文件夹之后。
+fn add_knowledge_document_sort_order(tx: &Transaction<'_>) -> Result<()> {
+    add_column_if_missing(
+        tx,
+        "knowledge_documents",
+        "sort_order",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    tx.execute_batch(
+        "UPDATE knowledge_documents
+            SET sort_order = COALESCE((
+                    SELECT MAX(folder.sort_order) + 1
+                      FROM knowledge_folders AS folder
+                     WHERE folder.parent_id IS knowledge_documents.folder_id
+                ), 0)
+                + (
+                    SELECT COUNT(*)
+                      FROM knowledge_documents AS other
+                     WHERE other.folder_id IS knowledge_documents.folder_id
+                       AND (
+                           other.updated_at > knowledge_documents.updated_at
+                           OR (
+                               other.updated_at = knowledge_documents.updated_at
+                               AND other.id < knowledge_documents.id
+                           )
+                       )
+                )",
+    )
+    .map_err(sqlite_error)
+}
 
 /// v3/v4：数据同步执行账本（`sync_runs` / `sync_run_tables` / `sync_run_chunks` /
 /// `sync_run_samples` / `sync_run_failures`）。建表语句幂等，旧库补齐空表即可。
@@ -679,6 +770,118 @@ mod tests {
                 "连接 {id} 旧选项必须删除"
             );
         }
+    }
+
+    #[test]
+    fn knowledge_v8_database_adds_folders_and_metadata_without_losing_documents() {
+        let root = temp_root("knowledge-v8");
+        let conn = crate::sqlite::open(&root).expect("open v8 db");
+        conn.execute_batch(
+            r##"CREATE TABLE kv (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE knowledge_documents (
+                id         TEXT PRIMARY KEY,
+                title      TEXT NOT NULL,
+                kind       TEXT NOT NULL,
+                content    TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO knowledge_documents (id, title, kind, content, updated_at)
+            VALUES ('doc-1', '旧文档', 'markdown', '旧正文', 1);"##,
+        )
+        .expect("seed v8 knowledge");
+        conn.pragma_update(None, "user_version", 8)
+            .expect("v8 version");
+        drop(conn);
+
+        let conn = crate::sqlite::open(&root).expect("reopen");
+        let version = crate::sqlite::create_schema(&conn).expect("upgrade v9");
+        assert_eq!(version, LATEST_VERSION);
+        let (title, folder_id, favorite, connection_id, sort_order): (
+            String,
+            Option<String>,
+            i64,
+            Option<i64>,
+            i64,
+        ) = conn
+            .query_row(
+                "SELECT title, folder_id, favorite, connection_id, sort_order FROM knowledge_documents WHERE id='doc-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .expect("legacy document survives");
+        assert_eq!(title, "旧文档");
+        assert_eq!(folder_id, None);
+        assert_eq!(favorite, 0);
+        assert_eq!(connection_id, None);
+        assert_eq!(sort_order, 0);
+        conn.execute(
+            "INSERT INTO knowledge_folders (id, name, parent_id, sort_order)
+             VALUES ('folder-1', '工作', NULL, 0)",
+            [],
+        )
+        .expect("v9 folder table exists");
+    }
+
+    #[test]
+    fn knowledge_v10_database_orders_documents_after_folders() {
+        let root = temp_root("knowledge-v10-sort");
+        let conn = crate::sqlite::open(&root).expect("open v10 db");
+        conn.execute_batch(
+            r##"CREATE TABLE kv (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE knowledge_folders (
+                id         TEXT PRIMARY KEY,
+                name       TEXT NOT NULL,
+                parent_id  TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE knowledge_documents (
+                id            TEXT PRIMARY KEY,
+                title         TEXT NOT NULL,
+                kind          TEXT NOT NULL,
+                content       TEXT NOT NULL,
+                updated_at    INTEGER NOT NULL,
+                folder_id     TEXT,
+                favorite      INTEGER NOT NULL DEFAULT 0,
+                connection_id INTEGER
+            );
+            INSERT INTO knowledge_folders (id, name, parent_id, sort_order) VALUES
+                ('f-root-1', '工作', NULL, 0),
+                ('f-root-2', '资料', NULL, 1),
+                ('f-child', '子目录', 'f-root-1', 5);
+            INSERT INTO knowledge_documents
+                (id, title, kind, content, updated_at, folder_id)
+            VALUES
+                ('d-root', '根文档', 'markdown', 'a', 10, NULL),
+                ('d-old', '旧文档', 'markdown', 'b', 2, 'f-root-1'),
+                ('d-new', '新文档', 'markdown', 'c', 3, 'f-root-1');"##,
+        )
+        .expect("seed v10 knowledge");
+        conn.pragma_update(None, "user_version", 10)
+            .expect("v10 version");
+        drop(conn);
+
+        let conn = crate::sqlite::open(&root).expect("reopen");
+        assert_eq!(
+            crate::sqlite::create_schema(&conn).expect("upgrade v11"),
+            LATEST_VERSION
+        );
+        let sort_order = |id: &str| -> i64 {
+            conn.query_row(
+                "SELECT sort_order FROM knowledge_documents WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .expect("sort order")
+        };
+        assert_eq!(sort_order("d-root"), 2);
+        assert_eq!(sort_order("d-new"), 6);
+        assert_eq!(sort_order("d-old"), 7);
     }
 
     #[test]

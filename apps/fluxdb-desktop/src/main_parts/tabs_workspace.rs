@@ -174,11 +174,15 @@ enum FirstLevelScope {
     Http,
     Settings,
     AiChat,
+    Knowledge,
 }
 
 /// 数据库、Redis 连接和 API 请求有二级标签；设置和 AI 是完整的全局页面。
 fn first_level_has_second_row(scope: Option<&FirstLevelScope>) -> bool {
-    !matches!(scope, Some(FirstLevelScope::Settings | FirstLevelScope::AiChat))
+    !matches!(
+        scope,
+        Some(FirstLevelScope::Settings | FirstLevelScope::AiChat | FirstLevelScope::Knowledge)
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -205,6 +209,9 @@ enum WorkspaceTabGroup {
     AiChat {
         first_tab_id: TabId,
     },
+    Knowledge {
+        first_tab_id: TabId,
+    },
 }
 
 impl WorkspaceTabGroup {
@@ -217,6 +224,7 @@ impl WorkspaceTabGroup {
             Self::Http { .. } => FirstLevelScope::Http,
             Self::Settings { .. } => FirstLevelScope::Settings,
             Self::AiChat { .. } => FirstLevelScope::AiChat,
+            Self::Knowledge { .. } => FirstLevelScope::Knowledge,
         }
     }
 
@@ -226,7 +234,8 @@ impl WorkspaceTabGroup {
             | Self::RedisConnection { first_tab_id, .. }
             | Self::Http { first_tab_id }
             | Self::Settings { first_tab_id }
-            | Self::AiChat { first_tab_id } => *first_tab_id,
+            | Self::AiChat { first_tab_id }
+            | Self::Knowledge { first_tab_id } => *first_tab_id,
         }
     }
 }
@@ -235,6 +244,7 @@ fn first_level_tab_groups(state: &AppState) -> Vec<WorkspaceTabGroup> {
     let mut groups = Vec::new();
     let mut settings_tab_id = None;
     let mut ai_chat_tab_id = None;
+    let mut knowledge_tab_id = None;
     let mut http_tab_id = None;
     for tab in &state.tabs {
         match tab_first_level_scope(tab) {
@@ -308,6 +318,10 @@ fn first_level_tab_groups(state: &AppState) -> Vec<WorkspaceTabGroup> {
                 ai_chat_tab_id = Some(tab.id);
             }
             Some(FirstLevelScope::AiChat) => {}
+            Some(FirstLevelScope::Knowledge) if knowledge_tab_id.is_none() => {
+                knowledge_tab_id = Some(tab.id);
+            }
+            Some(FirstLevelScope::Knowledge) => {}
             None => {}
         }
     }
@@ -321,6 +335,9 @@ fn first_level_tab_groups(state: &AppState) -> Vec<WorkspaceTabGroup> {
         groups.push(WorkspaceTabGroup::AiChat {
             first_tab_id: ai_tab_id,
         });
+    }
+    if let Some(first_tab_id) = knowledge_tab_id {
+        groups.push(WorkspaceTabGroup::Knowledge { first_tab_id });
     }
     groups
 }
@@ -389,8 +406,14 @@ enum TabKindDiscriminant {
 fn tab_workspace_available_width(app: &NavicatMain, window: &Window) -> f32 {
     let mut width = f32::from(window.bounds().size.width);
     let state = app.controller.state();
+    let active_tab_is_knowledge = matches!(
+        state.active_tab().map(|tab| &tab.kind),
+        Some(TabKind::Knowledge(_))
+    );
     let sidebar_visible = app.show_connection_browser
-        && (state.settings.database_enabled || state.settings.http_enabled)
+        && (state.settings.database_enabled
+            || state.settings.http_enabled
+            || active_tab_is_knowledge)
         && (!workbench_home_visible(state) || app.home_sidebar_visible);
     if sidebar_visible {
         width -= app.connection_browser_width;
@@ -753,6 +776,19 @@ fn first_level_tab_entries(
                     icon: AppIcon::Bot,
                 })
             }
+            WorkspaceTabGroup::Knowledge { first_tab_id } => {
+                let title = tr("app.tabs.knowledge");
+                if !query.is_empty() && !search_matches_text(&title, &query) {
+                    return None;
+                }
+                Some(TabSwitcherEntry {
+                    id: *first_tab_id,
+                    title: title.to_string(),
+                    detail: None,
+                    active: matches!(active_scope, Some(FirstLevelScope::Knowledge)),
+                    icon: AppIcon::Text,
+                })
+            }
         })
         .collect()
 }
@@ -809,6 +845,7 @@ fn tab_matches_workspace_scope(tab: &TabState, active_scope: Option<&FirstLevelS
             Some(FirstLevelScope::RedisConnection(tab_connection)),
         ) => *active_connection == tab_connection,
         (Some(FirstLevelScope::Http), Some(FirstLevelScope::Http)) => true,
+        (Some(FirstLevelScope::Knowledge), Some(FirstLevelScope::Knowledge)) => true,
         (None, None) => true,
         _ => false,
     }
@@ -837,6 +874,7 @@ fn tab_first_level_scope(tab: &TabState) -> Option<FirstLevelScope> {
         TabKind::Settings(_) => Some(FirstLevelScope::Settings),
         // AI 是全局一级标签，不继承数据库工作区；业务页面由 context_tab 单独记录。
         TabKind::AiChat { .. } => Some(FirstLevelScope::AiChat),
+        TabKind::Knowledge(_) => Some(FirstLevelScope::Knowledge),
         _ => tab_workspace_scope(tab).map(FirstLevelScope::Database),
     }
 }
@@ -849,7 +887,7 @@ fn database_scope(state: &AppState, scope: Option<&FirstLevelScope>) -> Option<W
             .and_then(TabState::workspace)
             .filter(|workspace| workspace.connection_id == *connection_id),
         FirstLevelScope::Http => None,
-        FirstLevelScope::Settings | FirstLevelScope::AiChat => None,
+        FirstLevelScope::Settings | FirstLevelScope::AiChat | FirstLevelScope::Knowledge => None,
     }
 }
 
@@ -1516,6 +1554,7 @@ fn first_level_tab_view(
         WorkspaceTabGroup::Http { .. } => tr("app.tabs.http_request").to_string(),
         WorkspaceTabGroup::Settings { .. } => tr("app.tabs.settings").to_string(),
         WorkspaceTabGroup::AiChat { .. } => tr("app.tabs.ai_chat").to_string(),
+        WorkspaceTabGroup::Knowledge { .. } => tr("app.tabs.knowledge").to_string(),
     };
     let subtitle = match group {
         WorkspaceTabGroup::Database { connection_name, .. } => connection_name.clone(),
@@ -1523,6 +1562,7 @@ fn first_level_tab_view(
         WorkspaceTabGroup::Http { .. } => tr("app.tabs.http").to_string(),
         WorkspaceTabGroup::Settings { .. } => tr("app.tabs.global").to_string(),
         WorkspaceTabGroup::AiChat { .. } => tr("app.tabs.global").to_string(),
+        WorkspaceTabGroup::Knowledge { .. } => tr("app.tabs.global").to_string(),
     };
     let (icon, accent) = match group {
         WorkspaceTabGroup::Database {
@@ -1542,6 +1582,7 @@ fn first_level_tab_view(
         WorkspaceTabGroup::Http { .. } => (AppIcon::Broadcast, colors.info),
         WorkspaceTabGroup::Settings { .. } => (AppIcon::Settings, colors.info),
         WorkspaceTabGroup::AiChat { .. } => (AppIcon::Bot, colors.info),
+        WorkspaceTabGroup::Knowledge { .. } => (AppIcon::Text, colors.info),
     };
     let dragged_workspace_tab = DraggedWorkspaceTab {
         scope: group.scope(),

@@ -56,6 +56,10 @@ impl AiRuntimeHandle {
                         .as_ref()
                         .map(|settings| settings.http_enabled)
                         .unwrap_or(true);
+                    let knowledge_enabled = loaded_settings
+                        .as_ref()
+                        .map(|settings| settings.knowledge_enabled)
+                        .unwrap_or(true);
                     let turn = with_ai_storage(storage, |conn| {
                         fluxdb_storage::ai_platform::sessions::load_turn(conn, &job.turn_id)
                     })?;
@@ -195,6 +199,15 @@ impl AiRuntimeHandle {
                         take_mongo_documents_grant(&job.turn_id),
                         job,
                     )?;
+                    // 知识库正文与检索片段同理：发送时登记、装配目录时取走，不预填进首条消息。
+                    // 模块关闭时仍取走授权，避免残留到后续轮次，但不装配工具。
+                    let knowledge_grant = take_knowledge_page_grant(&job.turn_id);
+                    if knowledge_enabled {
+                        add_ai_knowledge_tools(&mut tools, knowledge_grant, job)?;
+                        // 内置 Agent 也能调用本地个人知识库实时只读工具，
+                        // 不依赖当前知识库页面；模块关闭时整组工具不进入目录。
+                        add_ai_knowledge_mcp_tools(&mut tools, storage.clone())?;
+                    }
                     // 配置读取/提案是全局能力，不依赖当前页面。
                     if let Some(actions) = ui_actions.as_ref() {
                         add_ai_config_tools(&mut tools, storage.clone(), Arc::clone(actions))?;

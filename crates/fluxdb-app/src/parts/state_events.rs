@@ -557,4 +557,17 @@ pub enum AppEvent {
         result: std::result::Result<MongoShellResult, UserFacingError>,
     },
     Failed(UserFacingError),
+
+    /// 知识库状态已变化（文档列表 / 草稿 / 检索结果）。
+    KnowledgeChanged,
+    /// 知识库 SQL 单元格后台执行完成。
+    KnowledgeCellFinished {
+        cell_id: String,
+        result: std::result::Result<QueryExecutionResult, UserFacingError>,
+    },
+    /// 知识库深度检索后台执行完成。
+    KnowledgeSearchFinished {
+        generation: u64,
+        result: std::result::Result<Vec<KnowledgeSearchHit>, UserFacingError>,
+    },
 }

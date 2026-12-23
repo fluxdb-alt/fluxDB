@@ -73,6 +73,18 @@ fn main() {
         });
     }
     application.run(move |cx: &mut App| {
+            // GPUI 默认使用 NullHttpClient，远程 Markdown 图片会报
+            // “No HttpClient available”；启动时注入共享客户端。
+            // 不启用 read_timeout：其内部 tokio::time::sleep 在 GPUI 非 Tokio
+            // 执行器读取响应体时会 panic。
+            let user_agent = format!("FluxDB/{}", env!("CARGO_PKG_VERSION"));
+            match reqwest_client::ReqwestClient::user_agent(&user_agent) {
+                Ok(client) => cx.set_http_client(Arc::new(client)),
+                Err(error) => tracing::warn!(
+                    error = %error,
+                    "GPUI HTTP 客户端初始化失败，远程图片不可用"
+                ),
+            }
             set_dock_icon();
             // 组件库必须在首次查找组件文案前完成命名空间扩展。
             extend_component_i18n();
@@ -99,6 +111,8 @@ fn main() {
             controller.set_cell_content_storage(storage.clone());
             // 首帧后加载 AI 设置列表，避免阻塞开窗；空列表由设置页给出空状态。
             let _ = controller.dispatch(AppCommand::RefreshAiSettings);
+            // 工作台知识库模块统计需要文档列表；只读刷新，不打开知识库标签。
+            let _ = controller.dispatch(AppCommand::RefreshKnowledgeDocuments);
             controller.set_er_model_storage(storage.clone());
             // 数据同步执行账本：执行后回看块明细与样本。
             controller.set_sync_run_storage(storage.clone());
@@ -3367,6 +3381,7 @@ fn navicat_main_new(
     }));
     let mut app = NavicatMain {
         ai_chat: AiChatUi::new(window, cx),
+        knowledge_ui: KnowledgeUi::new(window, cx),
         focus_handle: cx.focus_handle(),
         controller,
         storage,

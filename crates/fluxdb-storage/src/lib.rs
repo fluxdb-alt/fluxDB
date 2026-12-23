@@ -22,6 +22,10 @@ pub use rusqlite::Connection as AiConnection;
 #[path = "parts/connection_secrets.rs"]
 mod connection_secrets;
 
+/// 个人知识库：文档、分块与本地词项索引。
+#[path = "parts/knowledge_store.rs"]
+pub mod knowledge_store;
+
 #[path = "parts/http_folder_settings.rs"]
 mod http_folder_settings;
 /// 已保存的 API 请求：加密 JSON 记录，单表。

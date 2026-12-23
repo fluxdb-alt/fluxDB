@@ -81,6 +81,7 @@ struct HttpScriptLogEntry {
 
 struct NavicatMain {
     ai_chat: AiChatUi,
+    knowledge_ui: KnowledgeUi,
     query_files: QueryFilesUi,
     /// 接收第二实例/冷启动转发的 `.sql` 打开请求；持有到窗口生命周期结束。
     _sql_open_task: Option<Task<()>>,

@@ -55,6 +55,7 @@ impl NavicatMain {
             id: Some(profile.id),
             display_name: profile.display_name,
             enabled,
+            knowledge_enabled: profile.knowledge_enabled,
             expected_revision: Some(profile.revision),
         };
         match self
@@ -65,6 +66,32 @@ impl NavicatMain {
             AppEvent::AiSettingsError(message) => {
                 self.show_message(&message, AppMessageKind::Error, cx);
                 // CAS 冲突时重新加载，让 UI 与后端回到同一事实。
+                let _ = self.controller.dispatch(AppCommand::RefreshAiSettings);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 切换默认 Profile 的知识库只读授权：保留启用状态与其它 options 字段。
+    fn set_mcp_knowledge_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(profile) = self.ensure_mcp_profile(cx) else {
+            return;
+        };
+        let input = fluxdb_app::AiMcpServerProfileSaveInput {
+            id: Some(profile.id),
+            display_name: profile.display_name,
+            enabled: profile.enabled,
+            knowledge_enabled: enabled,
+            expected_revision: Some(profile.revision),
+        };
+        match self
+            .controller
+            .dispatch(AppCommand::SaveAiMcpServerProfile(input))
+        {
+            AppEvent::AiMcpServerProfileSaved { .. } => {}
+            AppEvent::AiSettingsError(message) => {
+                self.show_message(&message, AppMessageKind::Error, cx);
                 let _ = self.controller.dispatch(AppCommand::RefreshAiSettings);
             }
             _ => {}

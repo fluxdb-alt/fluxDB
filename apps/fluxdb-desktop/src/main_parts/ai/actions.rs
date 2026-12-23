@@ -360,7 +360,7 @@ impl NavicatMain {
         self.ai_chat.cancel = Some(cancel.clone());
         self.ai_chat.running = Some(job.clone());
         self.ai_chat.table_query_ran = false;
-        self.ai_chat.table_page_binding = None;
+        self.ai_chat.table_page_bindings.clear();
         if let Some((request, _)) = self.ai_chat.http_page_pending.take() {
             let _ = request.complete(Err("http_page_cancelled"));
         }

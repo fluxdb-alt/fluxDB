@@ -58,3 +58,4 @@ include!("parts/er_rebind.rs");
 
 include!("parts/ai/mod.rs");
 include!("parts/backup_restore.rs");
+include!("parts/knowledge.rs");

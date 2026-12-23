@@ -259,6 +259,14 @@ fn content(
                     tab.id, websocket, this, window, colors, cx,
                 ))
         }
+        Some(tab) if matches!(tab.kind, TabKind::Knowledge(_)) => {
+            div()
+                .size_full()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(knowledge_content(state, this, window, colors, cx))
+        }
         Some(tab) if matches!(tab.kind, TabKind::Settings(_)) => settings_content(
             state,
             &this.update_ui,
@@ -387,12 +395,14 @@ enum HomeRecentFilter {
     All,
     Database,
     Http,
+    Knowledge,
 }
 
 fn active_home_recent_filter(filter: HomeRecentFilter, state: &AppState) -> HomeRecentFilter {
     match filter {
         HomeRecentFilter::Database if !state.settings.database_enabled => HomeRecentFilter::All,
         HomeRecentFilter::Http if !state.settings.http_enabled => HomeRecentFilter::All,
+        HomeRecentFilter::Knowledge if !state.settings.knowledge_enabled => HomeRecentFilter::All,
         filter => filter,
     }
 }
@@ -402,6 +412,7 @@ fn active_home_recent_filter(filter: HomeRecentFilter, state: &AppState) -> Home
 enum HomeModule {
     Database,
     Http,
+    Knowledge,
 }
 
 fn workbench_home_modules(state: &AppState) -> Vec<HomeModule> {
@@ -412,6 +423,9 @@ fn workbench_home_modules(state: &AppState) -> Vec<HomeModule> {
     if state.settings.http_enabled {
         modules.push(HomeModule::Http);
     }
+    if state.settings.knowledge_enabled {
+        modules.push(HomeModule::Knowledge);
+    }
     modules
 }
 
@@ -420,6 +434,7 @@ impl HomeModule {
         match self {
             Self::Database => AppIcon::Database,
             Self::Http => AppIcon::Broadcast,
+            Self::Knowledge => AppIcon::BookOpen,
         }
     }
 
@@ -427,6 +442,7 @@ impl HomeModule {
         match self {
             Self::Database => colors.info,
             Self::Http => rgb(0x8b5cf6),
+            Self::Knowledge => colors.warning,
         }
     }
 
@@ -434,6 +450,7 @@ impl HomeModule {
         match self {
             Self::Database => "home-module-database",
             Self::Http => "home-module-http",
+            Self::Knowledge => "home-module-knowledge",
         }
     }
 
@@ -441,6 +458,7 @@ impl HomeModule {
         match self {
             Self::Database => "home-open-database",
             Self::Http => "home-open-http",
+            Self::Knowledge => "home-open-knowledge",
         }
     }
 
@@ -448,6 +466,7 @@ impl HomeModule {
         match self {
             Self::Database => tr("app.home.database_title"),
             Self::Http => tr("app.home.api_title"),
+            Self::Knowledge => tr("app.home.knowledge_title"),
         }
     }
 
@@ -455,6 +474,7 @@ impl HomeModule {
         match self {
             Self::Database => tr("app.home.database_desc"),
             Self::Http => tr("app.home.api_desc"),
+            Self::Knowledge => tr("app.home.knowledge_desc"),
         }
     }
 
@@ -462,6 +482,7 @@ impl HomeModule {
         match self {
             Self::Database => HomeRecentFilter::Database,
             Self::Http => HomeRecentFilter::Http,
+            Self::Knowledge => HomeRecentFilter::Knowledge,
         }
     }
 }
@@ -676,6 +697,10 @@ fn home_module_open_button(
             module.open_selector(),
         ),
         HomeModule::Http => (tr("app.topbar.http_module"), module.open_selector()),
+        HomeModule::Knowledge => (
+            tr("app.topbar.knowledge_module"),
+            module.open_selector(),
+        ),
     };
     div()
         .id(selector)
@@ -700,10 +725,11 @@ fn home_module_open_button(
         .child(app_icon(AppIcon::ChevronRight, 12., colors.muted))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, _, window, cx| {
                 match module {
                     HomeModule::Database => this.open_database_module(cx),
                     HomeModule::Http => this.open_http_module(cx),
+                    HomeModule::Knowledge => this.open_knowledge_module(window, cx),
                 }
                 cx.stop_propagation();
             }),
@@ -830,6 +856,37 @@ fn home_module_stats(
                 row = row.child(home_stat_dot(colors));
                 row = row.child(home_stat_text("app.home.stat.current_env", name, colors));
             }
+            row
+        }
+        HomeModule::Knowledge => {
+            if state.knowledge.documents.is_empty() {
+                return home_muted_line(tr("app.home.knowledge_empty"), colors);
+            }
+            let markdown = state
+                .knowledge
+                .documents
+                .iter()
+                .filter(|doc| doc.kind == fluxdb_core::KnowledgeDocumentKind::Markdown)
+                .count();
+            let notebooks = state.knowledge.documents.len() - markdown;
+            let mut row = home_stat_row(colors);
+            row = row.child(home_stat_text(
+                "app.home.stat.documents",
+                state.knowledge.documents.len(),
+                colors,
+            ));
+            row = row.child(home_stat_dot(colors));
+            row = row.child(home_stat_text(
+                "app.home.stat.markdown",
+                markdown,
+                colors,
+            ));
+            row = row.child(home_stat_dot(colors));
+            row = row.child(home_stat_text(
+                "app.home.stat.notebooks",
+                notebooks,
+                colors,
+            ));
             row
         }
     }
@@ -1050,6 +1107,57 @@ fn home_module_actions(
                     ),
                 )
         }
+        HomeModule::Knowledge => {
+            let new_note = tr("app.home.new_knowledge_note");
+            let new_notebook = tr("app.home.new_knowledge_notebook");
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .flex_wrap()
+                .child(
+                    home_action_button(
+                        "home-new-knowledge-note",
+                        Some(AppIcon::Plus),
+                        Some(new_note.clone()),
+                        new_note,
+                        true,
+                        colors,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.create_knowledge_document(
+                                fluxdb_core::KnowledgeDocumentKind::Markdown,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    home_action_button(
+                        "home-new-knowledge-notebook",
+                        Some(AppIcon::FileSql),
+                        Some(new_notebook.clone()),
+                        new_notebook,
+                        false,
+                        colors,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.create_knowledge_document(
+                                fluxdb_core::KnowledgeDocumentKind::Notebook,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+        }
     }
 }
 
@@ -1094,6 +1202,7 @@ fn workbench_recent_panel(
         let count = match module {
             HomeModule::Database => state.connections.len(),
             HomeModule::Http => this.http_saved_requests.len(),
+            HomeModule::Knowledge => state.knowledge.documents.len(),
         };
         if count == 0 {
             continue;
@@ -1118,6 +1227,18 @@ fn workbench_recent_panel(
                     body = body.child(home_recent_http_row(&request, colors, cx));
                 }
             }
+            HomeModule::Knowledge => {
+                let documents: Vec<_> = state
+                    .knowledge
+                    .documents
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect();
+                for document in documents {
+                    body = body.child(home_recent_knowledge_row(&document, colors, cx));
+                }
+            }
         }
     }
 
@@ -1126,10 +1247,12 @@ fn workbench_recent_panel(
         let message = match target {
             HomeModule::Database => tr("app.home.no_connections"),
             HomeModule::Http => tr("app.home.api_empty"),
+            HomeModule::Knowledge => tr("app.home.knowledge_empty"),
         };
         let cta = match target {
             HomeModule::Database => tr("app.home.new_connection"),
             HomeModule::Http => tr("app.home.new_http_request"),
+            HomeModule::Knowledge => tr("app.home.new_knowledge_note"),
         };
         body = div()
             .py(px(40.))
@@ -1170,6 +1293,11 @@ fn workbench_recent_panel(
                             HomeModule::Http => {
                                 this.open_http_request_in_folder(None, window, cx)
                             }
+                            HomeModule::Knowledge => this.create_knowledge_document(
+                                fluxdb_core::KnowledgeDocumentKind::Markdown,
+                                window,
+                                cx,
+                            ),
                         }
                         cx.stop_propagation();
                     }),
@@ -1204,6 +1332,7 @@ fn home_recent_filter_seg(
         let id = match module {
             HomeModule::Database => "home-filter-database",
             HomeModule::Http => "home-filter-http",
+            HomeModule::Knowledge => "home-filter-knowledge",
         };
         options.push((module.filter(), id, module.title()));
     }
@@ -1448,6 +1577,81 @@ fn home_recent_http_row(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
                 this.open_http_saved_request(&open_id, window, cx);
+                cx.stop_propagation();
+            }),
+        )
+}
+
+fn home_recent_knowledge_row(
+    document: &fluxdb_core::KnowledgeDocumentSummary,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Stateful<Div> {
+    let document_id = document.id.clone();
+    let group = SharedString::from(format!("home-recent-knowledge-{}", document.id));
+    let group_hover = group.clone();
+    let (icon, kind_label) = match document.kind {
+        fluxdb_core::KnowledgeDocumentKind::Markdown => {
+            (AppIcon::Text, tr("app.knowledge.kind.markdown"))
+        }
+        fluxdb_core::KnowledgeDocumentKind::Notebook => {
+            (AppIcon::FileSql, tr("app.knowledge.kind.notebook"))
+        }
+    };
+    div()
+        .id(SharedString::from(format!(
+            "workbench-knowledge-recent-{}",
+            document.id
+        )))
+        .debug_selector({
+            let selector = format!("workbench-knowledge-recent:{}", document.id);
+            move || selector.clone()
+        })
+        .group(group)
+        .h(px(36.))
+        .px(px(14.))
+        .border_b_1()
+        .border_color(colors.border_soft)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(colors.hover))
+        .child(app_icon(icon, 15., colors.warning))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(ui_text_size(13.))
+                .text_color(colors.text)
+                .child(document.title.clone()),
+        )
+        .child(
+            div()
+                .h(px(19.))
+                .px(px(6.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(colors.border_soft)
+                .bg(colors.panel_alt)
+                .flex()
+                .items_center()
+                .text_size(ui_text_size(10.5))
+                .text_color(colors.muted)
+                .child(kind_label),
+        )
+        .child(
+            div()
+                .opacity(0.)
+                .group_hover(group_hover, |style| style.opacity(1.))
+                .child(app_icon(AppIcon::ChevronRight, 13., colors.muted)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.open_knowledge_document(&document_id, window, cx);
                 cx.stop_propagation();
             }),
         )

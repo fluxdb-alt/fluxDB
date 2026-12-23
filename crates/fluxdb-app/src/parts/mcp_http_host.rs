@@ -372,6 +372,11 @@ impl ServeTarget {
             .as_ref()
             .map(|settings| settings.http_enabled)
             .unwrap_or(true);
+        let knowledge_enabled = loaded_settings
+            .as_ref()
+            .map(|settings| settings.knowledge_enabled)
+            .unwrap_or(false)
+            && crate::profile_knowledge_enabled(&profile.options_json);
         let http_sources = load_http_sources(&storage, &profile.id, global_policy)?;
         let service = McpExecutionService::new(
             connections,
@@ -384,7 +389,8 @@ impl ServeTarget {
         .map_err(|e| e.message)?
         .with_database_enabled(database_enabled)
         .with_http_enabled(http_enabled)
-        .with_http_sources(http_sources);
+        .with_http_sources(http_sources)
+        .with_knowledge_enabled(knowledge_enabled);
         let host = Arc::new(StorageRequestHost {
             storage: storage.clone(),
             profile_id: profile.id.clone(),
@@ -458,6 +464,11 @@ impl ServeTarget {
             .as_ref()
             .map(|settings| settings.http_enabled)
             .unwrap_or(true);
+        let knowledge_enabled = loaded_settings
+            .as_ref()
+            .map(|settings| settings.knowledge_enabled)
+            .unwrap_or(false)
+            && crate::profile_knowledge_enabled(&profile.options_json);
         let http_sources = load_http_sources(&self.storage, &profile.id, global_policy)?;
         McpExecutionService::new(
             self.storage.load_connections().map_err(|e| e.message)?,
@@ -472,6 +483,7 @@ impl ServeTarget {
                 .with_database_enabled(database_enabled)
                 .with_http_enabled(http_enabled)
                 .with_http_sources(http_sources)
+                .with_knowledge_enabled(knowledge_enabled)
                 .with_request_host(Arc::new(StorageRequestHost {
                     storage: self.storage.clone(),
                     profile_id: self.profile_id.clone(),

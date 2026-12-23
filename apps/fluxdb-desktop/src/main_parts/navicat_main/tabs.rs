@@ -19,6 +19,7 @@ impl NavicatMain {
             || self.tab_switcher.take().is_some()
             || self.group_context_menu.take().is_some()
             || self.http_sidebar_menu.take().is_some()
+            || self.knowledge_ui.folder_menu.take().is_some()
             || self.saved_query_context_menu.take().is_some()
             || std::mem::take(&mut self.query_history_open)
             || std::mem::take(&mut self.query_history_quick_open)
@@ -286,6 +287,7 @@ impl NavicatMain {
 
     /// 是否存在未保存修改或运行中的查询。
     fn has_unsaved_work(&self) -> bool {
+        let knowledge = &self.controller.state().knowledge;
         self.controller.state().tabs.iter().any(|tab| {
             tab.dirty
                 || match &tab.kind {
@@ -293,6 +295,7 @@ impl NavicatMain {
                         editor.panes.iter().any(|pane| pane.running)
                     }
                     TabKind::RedisWorkbench(workbench) => workbench.running,
+                    TabKind::Knowledge(_) => knowledge.dirty,
                     _ => false,
                 }
         })
@@ -306,7 +309,7 @@ impl NavicatMain {
                 Some(connection_name(state, *connection_id))
             }
             FirstLevelScope::Http => Some(tr("app.tabs.http_request").to_string()),
-            FirstLevelScope::Settings | FirstLevelScope::AiChat => None,
+            FirstLevelScope::Settings | FirstLevelScope::AiChat | FirstLevelScope::Knowledge => None,
         };
         let mut pending = PendingCloseWorkspace {
             scope,
@@ -334,6 +337,9 @@ impl NavicatMain {
                     if workbench.running {
                         pending.running_queries += 1;
                     }
+                }
+                TabKind::Knowledge(_) if state.knowledge.dirty => {
+                    pending.unsaved_queries += 1;
                 }
                 _ => {}
             }

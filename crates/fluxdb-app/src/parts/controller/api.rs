@@ -18,6 +18,7 @@ impl AppController {
             er_catalog: Arc::new(Mutex::new(ErCatalogCache::default())),
             mcp_http: Arc::new(Mutex::new(None)),
             mcp_http_error: Arc::new(Mutex::new(None)),
+            knowledge_search_cancel: Arc::new(Mutex::new(None)),
         }
     }
 
