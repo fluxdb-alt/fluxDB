@@ -361,7 +361,13 @@ impl NavicatMain {
         self.ai_chat.running = Some(job.clone());
         self.ai_chat.table_query_ran = false;
         self.ai_chat.table_page_bindings.clear();
-        if let Some((request, _)) = self.ai_chat.http_page_pending.take() {
+        if self
+            .ai_chat
+            .http_page_pending
+            .as_ref()
+            .is_some_and(|(request, _)| request.requires_active_turn)
+            && let Some((request, _)) = self.ai_chat.http_page_pending.take()
+        {
             let _ = request.complete(Err("http_page_cancelled"));
         }
         // 新一轮开始：丢弃上一轮遗留的流缓冲与揭示任务，避免串行内容。

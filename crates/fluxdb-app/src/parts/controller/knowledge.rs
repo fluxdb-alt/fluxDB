@@ -74,6 +74,17 @@ fn knowledge_append_layout_updates(
     }
 }
 
+fn knowledge_is_builtin(id: &str) -> bool {
+    id == fluxdb_core::BUILTIN_USER_GUIDE_ID
+}
+
+fn knowledge_readonly_error(action: &str) -> fluxdb_core::Error {
+    fluxdb_core::Error::new(
+        fluxdb_core::ErrorKind::Internal,
+        format!("内置使用手册为只读文档，不能{action}"),
+    )
+}
+
 fn knowledge_io_error(error: impl std::fmt::Display) -> fluxdb_core::Error {
     fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, error.to_string())
 }
@@ -128,6 +139,17 @@ fn knowledge_import_folder(
     Ok(folder.id)
 }
 
+fn knowledge_is_markdown_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "md" | "markdown"
+            )
+        })
+}
+
 fn knowledge_import_document(
     conn: &rusqlite::Connection,
     parent_id: Option<String>,
@@ -135,18 +157,6 @@ fn knowledge_import_document(
     content: String,
     updated_at: i64,
 ) -> fluxdb_core::Result<()> {
-    let extension = std::path::Path::new(file_name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let kind = if extension == "json"
-        && serde_json::from_str::<Vec<fluxdb_core::KnowledgeCell>>(&content).is_ok()
-    {
-        KnowledgeDocumentKind::Notebook
-    } else {
-        KnowledgeDocumentKind::Markdown
-    };
     let title = std::path::Path::new(file_name)
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -157,7 +167,7 @@ fn knowledge_import_document(
     let document = KnowledgeDocument {
         id: uuid::Uuid::new_v4().to_string(),
         title,
-        kind,
+        kind: KnowledgeDocumentKind::Markdown,
         content,
         updated_at,
         folder_id: parent_id,
@@ -165,6 +175,55 @@ fn knowledge_import_document(
         connection_id: None,
     };
     knowledge_store::save_document(conn, &document)
+}
+
+/// 递归导入文件夹内 Markdown；跳过隐藏项和符号链接，子目录按相对结构建文件夹。
+fn knowledge_import_directory(
+    conn: &rusqlite::Connection,
+    folders: &mut Vec<fluxdb_core::KnowledgeFolder>,
+    parent_id: Option<&str>,
+    directory: &std::path::Path,
+    updated_at: i64,
+    count: &mut usize,
+) -> fluxdb_core::Result<()> {
+    let mut entries = std::fs::read_dir(directory)
+        .map_err(knowledge_io_error)?
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(knowledge_io_error)?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let file_type = entry.file_type().map_err(knowledge_io_error)?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "__MACOSX" {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
+            let child = knowledge_import_folder(conn, folders, parent_id, &name)?;
+            knowledge_import_directory(
+                conn,
+                folders,
+                Some(&child),
+                &path,
+                updated_at,
+                count,
+            )?;
+        } else if file_type.is_file() && knowledge_is_markdown_path(&path) {
+            let content = std::fs::read_to_string(&path).map_err(knowledge_io_error)?;
+            knowledge_import_document(
+                conn,
+                parent_id.map(str::to_string),
+                &name,
+                content,
+                updated_at,
+            )?;
+            *count += 1;
+        }
+    }
+    Ok(())
 }
 
 impl AppController {
@@ -217,6 +276,9 @@ impl AppController {
         target_id: Option<&str>,
         position: KnowledgeDropPosition,
     ) -> fluxdb_core::Result<()> {
+        if kind == KnowledgeNodeKind::Document && knowledge_is_builtin(id) {
+            return Err(knowledge_readonly_error("移动"));
+        }
         let (folder_updates, document_updates) = {
             let knowledge = &self.state.knowledge;
             let old_parent = match kind {
@@ -387,6 +449,9 @@ impl AppController {
         let Some(document) = self.state.knowledge.document.clone() else {
             return Ok(());
         };
+        if knowledge_is_builtin(&document.id) {
+            return Err(knowledge_readonly_error("修改"));
+        }
         let folder_id = match folder_id {
             Some(folder_id)
                 if self
@@ -416,12 +481,14 @@ impl AppController {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as i64)
             .unwrap_or(document.updated_at);
-        let draft = self
+        let mut draft = self
             .state
             .knowledge
             .build_document(document.id.clone(), updated_at, folder_id)?;
         let storage = self.knowledge_storage()?;
         with_ai_storage(&storage, |conn| knowledge_store::save_document(conn, &draft))?;
+        // 状态里的 document 只保留元数据，正文以 draft_content 为准。
+        draft.content.clear();
         self.state.knowledge.document = Some(draft);
         self.state.knowledge.is_new = false;
         self.state.knowledge.draft_folder_explicit = false;
@@ -452,62 +519,16 @@ impl AppController {
             let mut count = 0usize;
             for raw_path in paths {
                 let path = std::path::Path::new(&raw_path);
-                let extension = path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if extension == "zip" {
-                    let file = std::fs::File::open(path).map_err(knowledge_io_error)?;
-                    let mut archive =
-                        zip::ZipArchive::new(file).map_err(knowledge_io_error)?;
-                    for index in 0..archive.len() {
-                        let mut entry = archive.by_index(index).map_err(knowledge_io_error)?;
-                        if entry.is_dir() {
-                            continue;
-                        }
-                        let parts = std::path::Path::new(entry.name())
-                            .components()
-                            .filter_map(|component| match component {
-                                std::path::Component::Normal(value) => {
-                                    Some(value.to_string_lossy().to_string())
-                                }
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>();
-                        if parts.is_empty()
-                            || parts
-                                .iter()
-                                .any(|part| part == "__MACOSX" || part.starts_with("._"))
-                        {
-                            continue;
-                        }
-                        let file_name = parts.last().cloned().unwrap_or_default();
-                        let extension = std::path::Path::new(&file_name)
-                            .extension()
-                            .and_then(|extension| extension.to_str())
-                            .unwrap_or_default()
-                            .to_ascii_lowercase();
-                        if !matches!(extension.as_str(), "md" | "markdown" | "txt" | "json") {
-                            continue;
-                        }
-                        let mut content = String::new();
-                        if entry.read_to_string(&mut content).is_err() {
-                            continue;
-                        }
-                        let mut parent = folder_id.clone();
-                        for name in &parts[..parts.len() - 1] {
-                            parent = Some(knowledge_import_folder(
-                                conn,
-                                &mut folders,
-                                parent.as_deref(),
-                                name,
-                            )?);
-                        }
-                        knowledge_import_document(conn, parent, &file_name, content, updated_at)?;
-                        count += 1;
-                    }
-                } else if matches!(extension.as_str(), "md" | "markdown" | "txt" | "json") {
+                if path.is_dir() {
+                    knowledge_import_directory(
+                        conn,
+                        &mut folders,
+                        folder_id.as_deref(),
+                        path,
+                        updated_at,
+                        &mut count,
+                    )?;
+                } else if knowledge_is_markdown_path(path) {
                     let content = std::fs::read_to_string(path).map_err(knowledge_io_error)?;
                     let file_name = path
                         .file_name()
@@ -637,11 +658,13 @@ impl AppController {
                     .selected_id
                     .clone()
                     .filter(|id| {
-                        self.state
-                            .knowledge
-                            .documents
-                            .iter()
-                            .any(|document| &document.id == id)
+                        knowledge_is_builtin(id)
+                            || self
+                                .state
+                                .knowledge
+                                .documents
+                                .iter()
+                                .any(|document| &document.id == id)
                     })
                     .or_else(|| {
                         self.state
@@ -911,6 +934,9 @@ impl AppController {
                 Err(error) => self.fail(error),
             },
             AppCommand::ToggleKnowledgeFavorite { id } => {
+                if knowledge_is_builtin(&id) {
+                    return self.fail(knowledge_readonly_error("收藏"));
+                }
                 let current = self
                     .state
                     .knowledge
@@ -938,6 +964,35 @@ impl AppController {
                     Err(error) => self.fail(error),
                 }
             }
+            AppCommand::SetKnowledgeDocumentSag { id, enabled } => {
+                if knowledge_is_builtin(&id) {
+                    return self.fail(knowledge_readonly_error("修改 SAG 参与状态"));
+                }
+                if !self
+                    .state
+                    .knowledge
+                    .documents
+                    .iter()
+                    .any(|document| document.id == id)
+                {
+                    return self.fail(fluxdb_core::Error::new(
+                        fluxdb_core::ErrorKind::Internal,
+                        "文档不存在或已删除",
+                    ));
+                }
+                let result = self.knowledge_storage().and_then(|storage| {
+                    with_ai_storage(&storage, |conn| {
+                        knowledge_store::set_document_sag_enabled(conn, &id, enabled)
+                    })
+                });
+                if let Err(error) = result {
+                    return self.fail(error);
+                }
+                match self.reload_knowledge_documents() {
+                    Ok(()) => AppEvent::KnowledgeChanged,
+                    Err(error) => self.fail(error),
+                }
+            }
             AppCommand::SelectKnowledgeDocument { id } => {
                 // 切换前先落盘当前草稿，避免未保存内容静默丢失。
                 if self.state.knowledge.dirty
@@ -951,11 +1006,29 @@ impl AppController {
                 }
             }
             AppCommand::SetKnowledgeTitle { title } => {
+                if self
+                    .state
+                    .knowledge
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(knowledge_is_builtin)
+                {
+                    return AppEvent::KnowledgeChanged;
+                }
                 self.state.knowledge.draft_title = title;
                 self.state.knowledge.dirty = true;
                 AppEvent::KnowledgeChanged
             }
             AppCommand::SetKnowledgeContent { content } => {
+                if self
+                    .state
+                    .knowledge
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(knowledge_is_builtin)
+                {
+                    return AppEvent::KnowledgeChanged;
+                }
                 self.state.knowledge.draft_content = content;
                 if self.state.knowledge.document_kind() == KnowledgeDocumentKind::Notebook {
                     self.state.knowledge.sync_notebook_cells();
@@ -1069,6 +1142,9 @@ impl AppController {
                 AppEvent::KnowledgeChanged
             }
             AppCommand::DeleteKnowledgeDocument { id } => {
+                if knowledge_is_builtin(&id) {
+                    return self.fail(knowledge_readonly_error("删除"));
+                }
                 if self.state.knowledge.is_new
                     && self.state.knowledge.selected_id.as_deref() == Some(id.as_str())
                 {
@@ -1103,6 +1179,15 @@ impl AppController {
                 AppEvent::KnowledgeChanged
             }
             AppCommand::SetKnowledgeNotebookConnection { connection_id } => {
+                if self
+                    .state
+                    .knowledge
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(knowledge_is_builtin)
+                {
+                    return self.fail(knowledge_readonly_error("修改"));
+                }
                 if !self.state.knowledge.is_new
                     && let Some(document) = &self.state.knowledge.document
                 {

@@ -122,7 +122,8 @@ pub struct KnowledgeState {
     pub selected_id: Option<String>,
     pub document: Option<KnowledgeDocument>,
     pub draft_title: String,
-    pub draft_content: String,
+    /// 用 `Arc<str>` 使得渲染期快照克隆只增加引用计数，避免每帧复制整篇正文。
+    pub draft_content: Arc<str>,
     pub cells: Vec<KnowledgeCellState>,
     pub notebook_connection_id: Option<ConnectionId>,
     pub mode: KnowledgeMode,
@@ -151,7 +152,7 @@ impl Default for KnowledgeState {
             selected_id: None,
             document: None,
             draft_title: String::new(),
-            draft_content: String::new(),
+            draft_content: Arc::from(""),
             cells: Vec::new(),
             notebook_connection_id: None,
             mode: KnowledgeMode::Document,
@@ -172,13 +173,18 @@ impl Default for KnowledgeState {
 
 impl KnowledgeState {
     /// 把已加载文档展开为 Markdown 草稿，并从正文解析 Notebook 的 SQL 代码块。
-    pub fn apply_document(&mut self, document: KnowledgeDocument) {
+    ///
+    /// 正文只保留在 `draft_content`；`document` 仅作元数据快照，避免状态里存两份全文
+    /// 以及渲染期快照克隆整篇正文。
+    pub fn apply_document(&mut self, mut document: KnowledgeDocument) {
         let kind = document.kind;
         self.draft_title = document.title.clone();
         self.draft_content = match kind {
             KnowledgeDocumentKind::Markdown => document.content.clone(),
             KnowledgeDocumentKind::Notebook => document.notebook_markdown(),
-        };
+        }
+        .into();
+        document.content.clear();
         self.selected_id = Some(document.id.clone());
         self.notebook_connection_id = if document.kind == KnowledgeDocumentKind::Notebook {
             document.connection_id
@@ -236,7 +242,7 @@ impl KnowledgeState {
         self.selected_id = None;
         self.document = None;
         self.draft_title.clear();
-        self.draft_content.clear();
+        self.draft_content = Arc::from("");
         self.cells.clear();
         self.notebook_connection_id = None;
         self.dirty = false;
@@ -252,6 +258,15 @@ impl KnowledgeState {
             .unwrap_or_default()
     }
 
+    /// 参与本地 SAG 检索的文档；「已参与 SAG」与检索范围共用此口径。
+    pub fn sag_participating_documents(
+        &self,
+    ) -> impl Iterator<Item = &fluxdb_core::KnowledgeDocumentSummary> {
+        self.documents
+            .iter()
+            .filter(|document| document.sag_enabled)
+    }
+
     /// 从当前草稿构造待保存文档；Markdown 与 Notebook 正文均保存 Markdown 文本。
     pub fn build_document(
         &self,
@@ -262,7 +277,7 @@ impl KnowledgeState {
         let kind = self.document_kind();
         let title = self.draft_title.trim();
         let title = if title.is_empty() { "未命名文档" } else { title };
-        let content = self.draft_content.clone();
+        let content = self.draft_content.to_string();
         let favorite = self
             .document
             .as_ref()
@@ -320,7 +335,7 @@ mod knowledge_notebook_state_tests {
         ])
         .expect("encode");
         let mut state = notebook_state(&legacy);
-        assert_eq!(state.draft_content, "```sql\nSELECT 1\n```");
+        assert_eq!(state.draft_content.as_ref(), "```sql\nSELECT 1\n```");
         assert_eq!(state.cells.len(), 1);
         let first_id = state.cells[0].id.clone();
 
@@ -333,5 +348,20 @@ mod knowledge_notebook_state_tests {
         state.sync_notebook_cells();
         assert_eq!(state.cells.len(), 1);
         assert_ne!(state.cells[0].id, first_id);
+    }
+
+    #[test]
+    fn apply_document_keeps_body_only_in_draft_content() {
+        let state = notebook_state("```sql\nSELECT 1\n```");
+        let document = state.document.as_ref().expect("document metadata");
+        assert!(document.content.is_empty());
+        assert_eq!(state.draft_content.as_ref(), "```sql\nSELECT 1\n```");
+        assert_eq!(
+            state
+                .build_document("doc".into(), 0, None)
+                .expect("build document")
+                .content,
+            "```sql\nSELECT 1\n```"
+        );
     }
 }

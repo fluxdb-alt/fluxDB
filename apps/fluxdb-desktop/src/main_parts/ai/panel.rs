@@ -96,6 +96,32 @@ fn ai_chat_workspace(
             .into_any_element()
     }
 }
+/// 距底部不足该阈值时视为仍在跟随输出；滚回底部自动恢复跟随。
+fn ai_chat_scroll_near_bottom(offset_y: Pixels, max_scroll_y: Pixels) -> bool {
+    max_scroll_y <= px(0.) || max_scroll_y + offset_y <= px(32.)
+}
+
+fn ai_chat_scroll_at_bottom(scroll: &ScrollHandle) -> bool {
+    ai_chat_scroll_near_bottom(scroll.offset().y, scroll.max_offset().y)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AiChatScrollDirection {
+    Up,
+    Down,
+    None,
+}
+
+fn ai_chat_scroll_direction(delta: gpui::ScrollDelta) -> AiChatScrollDirection {
+    match delta {
+        gpui::ScrollDelta::Pixels(delta) if delta.y > px(0.) => AiChatScrollDirection::Up,
+        gpui::ScrollDelta::Pixels(delta) if delta.y < px(0.) => AiChatScrollDirection::Down,
+        gpui::ScrollDelta::Lines(delta) if delta.y > 0. => AiChatScrollDirection::Up,
+        gpui::ScrollDelta::Lines(delta) if delta.y < 0. => AiChatScrollDirection::Down,
+        _ => AiChatScrollDirection::None,
+    }
+}
+
 fn ai_chat_small_button(
     id: &'static str,
     icon: AppIcon,
@@ -255,9 +281,26 @@ fn ai_chat_panel(
         .min_h(px(0.))
         .overflow_y_scroll()
         .track_scroll(&scroll)
-        .on_scroll_wheel(cx.listener(|this, _, _, cx| {
-            this.ai_chat.follow_reply = false;
-            cx.notify();
+        .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, window, cx| {
+            match ai_chat_scroll_direction(event.delta) {
+                AiChatScrollDirection::Up => {
+                    // 上滚立即脱离跟随；不能延迟按 32px 阈值判断，否则小幅上滚会被判回底部并拉回。
+                    this.ai_chat.follow_reply = false;
+                    cx.notify();
+                }
+                AiChatScrollDirection::Down => {
+                    // 只有向下滚回底部才恢复跟随。
+                    cx.defer_in(window, |this, _, cx| {
+                        let at_bottom = ai_chat_scroll_at_bottom(&this.ai_chat.scroll);
+                        this.ai_chat.follow_reply = at_bottom;
+                        if at_bottom {
+                            this.ai_chat.new_reply = false;
+                        }
+                        cx.notify();
+                    });
+                }
+                AiChatScrollDirection::None => {}
+            }
         }))
         .px_4()
         .py_3()
@@ -822,20 +865,80 @@ fn ai_chat_panel(
                     colors,
                 ))
         )
-        .child(timeline)
-        .when(this.ai_chat.new_reply, |panel| {
-            panel.child(
-                Button::new("ai-chat-new-reply")
-                    .small()
-                    .ghost()
-                    .child(tr("app.ai.chat.new_reply"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ai_chat.scroll.scroll_to_bottom();
-                        this.ai_chat.follow_reply = true;
-                        this.ai_chat.new_reply = false;
-                        cx.notify();
-                    })),
-            )
-        })
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(timeline)
+                .when(
+                    !history && (this.ai_chat.new_reply || !this.ai_chat.follow_reply),
+                    |wrap| {
+                        wrap.child(
+                            div().absolute().bottom(px(12.)).right(px(16.)).child(
+                                Button::new("ai-chat-new-reply")
+                                    .debug_selector(|| "ai-chat-new-reply".into())
+                                    .ghost()
+                                    .cursor_pointer()
+                                    .rounded_full()
+                                    .size(px(32.))
+                                    .bg(colors.content_bg)
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .shadow_md()
+                                    .tooltip(tr("app.ai.chat.new_reply"))
+                                    .accessibility_label(tr("app.ai.chat.new_reply"))
+                                    .child(app_icon(AppIcon::ArrowDown, 16., colors.text))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ai_chat.scroll.scroll_to_bottom();
+                                        this.ai_chat.follow_reply = true;
+                                        this.ai_chat.new_reply = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    },
+                ),
+        )
         .child(ai_chat_composer(this, _window, colors, cx))
+}
+
+#[cfg(test)]
+mod ai_scroll_follow_tests {
+    use super::*;
+
+    #[test]
+    fn near_bottom_restores_follow_but_scrolled_up_keeps_off() {
+        assert!(ai_chat_scroll_near_bottom(px(0.), px(0.)));
+        assert!(ai_chat_scroll_near_bottom(px(-500.), px(500.)));
+        assert!(ai_chat_scroll_near_bottom(px(-480.), px(500.)));
+        assert!(!ai_chat_scroll_near_bottom(px(-460.), px(500.)));
+        assert!(!ai_chat_scroll_near_bottom(px(0.), px(500.)));
+    }
+
+    #[test]
+    fn wheel_direction_separates_up_down_and_horizontal() {
+        assert_eq!(
+            ai_chat_scroll_direction(gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(12.)))),
+            AiChatScrollDirection::Up
+        );
+        assert_eq!(
+            ai_chat_scroll_direction(gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-12.)))),
+            AiChatScrollDirection::Down
+        );
+        assert_eq!(
+            ai_chat_scroll_direction(gpui::ScrollDelta::Pixels(gpui::point(px(12.), px(0.)))),
+            AiChatScrollDirection::None
+        );
+        assert_eq!(
+            ai_chat_scroll_direction(gpui::ScrollDelta::Lines(gpui::point(0., 2.))),
+            AiChatScrollDirection::Up
+        );
+        assert_eq!(
+            ai_chat_scroll_direction(gpui::ScrollDelta::Lines(gpui::point(0., -2.))),
+            AiChatScrollDirection::Down
+        );
+    }
 }

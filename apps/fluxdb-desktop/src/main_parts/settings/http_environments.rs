@@ -1440,25 +1440,7 @@ impl NavicatMain {
         let _ = self
             .storage
             .save_settings(&self.controller.state().settings);
-        // 未自定义 Host 的请求跟随环境前置 URL；自定义 Host 保持不变。
-        let base = self.http_env_base_url(self.http_active_environment.as_deref());
-        let tab_ids: Vec<TabId> = self.http_host_inputs.keys().copied().collect();
-        for tab_id in tab_ids {
-            let custom = self
-                .controller
-                .state()
-                .tabs
-                .iter()
-                .find(|tab| tab.id == tab_id)
-                .and_then(|tab| match &tab.kind {
-                    TabKind::HttpRequest(request) => request.host_override.clone(),
-                    _ => None,
-                })
-                .is_some();
-            if !custom && let Some(input) = self.http_host_inputs.get(&tab_id).cloned() {
-                input.update(cx, |input, cx| input.set_value(base.clone(), window, cx));
-            }
-        }
+        self.sync_http_host_inputs_to_active_env(window, cx);
         cx.notify();
     }
 
@@ -1615,7 +1597,7 @@ impl NavicatMain {
         });
     }
 
-    /// 进入「API 环境」分区：未选环境时选第一个。
+    /// 进入「API 环境」分区：未选环境时优先当前激活环境，否则选第一个。
     fn http_env_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.http_network_load_inputs(window, cx);
         self.http_globals_ensure_loaded(window, cx);
@@ -1627,6 +1609,16 @@ impl NavicatMain {
                     .http_environments
                     .iter()
                     .any(|env| &env.id == id)
+            })
+            .or_else(|| {
+                self.http_active_environment
+                    .clone()
+                    .filter(|id| {
+                        self.settings_editor_draft
+                            .http_environments
+                            .iter()
+                            .any(|env| &env.id == id)
+                    })
             })
             .or_else(|| {
                 self.settings_editor_draft
@@ -1990,13 +1982,19 @@ impl NavicatMain {
         cx.notify();
     }
 
-    /// 保存：复用设置分区的保存链路（提交表格行 → 写设置）。
-    fn http_env_manager_save(&mut self, close: bool, cx: &mut Context<Self>) {
+    /// 保存：复用设置分区的保存链路（提交表格行 → 写设置），并同步请求 Host。
+    fn http_env_manager_save(
+        &mut self,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.http_env_commit_rows(cx);
         if close {
             self.http_env_manager_open = false;
         }
         save_settings_section_from_ui(self, SettingsPanelSection::HttpEnvironments, cx);
+        self.sync_http_host_inputs_to_active_env(window, cx);
         cx.notify();
     }
 
@@ -2125,8 +2123,8 @@ impl NavicatMain {
                                     .label(tr("app.http.env.save_and_close"))
                                     .small()
                                     .disabled(!dirty)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.http_env_manager_save(true, cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.http_env_manager_save(true, window, cx);
                                     })),
                             )
                             .child(
@@ -2136,8 +2134,8 @@ impl NavicatMain {
                                     .small()
                                     .primary()
                                     .disabled(!dirty)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.http_env_manager_save(false, cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.http_env_manager_save(false, window, cx);
                                     })),
                             ),
                     ),

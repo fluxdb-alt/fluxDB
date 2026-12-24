@@ -115,7 +115,9 @@ fn knowledge_sidebar_documents<'a>(
         .documents
         .iter()
         .filter(|document| match &knowledge_ui.sidebar_view {
-            KnowledgeSidebarView::All | KnowledgeSidebarView::Sag => true,
+            KnowledgeSidebarView::All => true,
+            KnowledgeSidebarView::Sag => document.sag_enabled,
+            KnowledgeSidebarView::BuiltinManual => false,
             KnowledgeSidebarView::Recent => knowledge
                 .documents
                 .iter()
@@ -151,6 +153,7 @@ fn knowledge_sidebar_view_label(
         KnowledgeSidebarView::All | KnowledgeSidebarView::Search => {
             tr("app.knowledge.sidebar.all_documents")
         }
+        KnowledgeSidebarView::BuiltinManual => tr("app.knowledge.sidebar.manual"),
         KnowledgeSidebarView::Recent => tr("app.knowledge.sidebar.recent"),
         KnowledgeSidebarView::Favorites => tr("app.knowledge.sidebar.favorites"),
         KnowledgeSidebarView::Sag => tr("app.knowledge.sidebar.sag_participated"),
@@ -199,6 +202,9 @@ fn knowledge_sidebar_doc_row(
     let id = document.id.clone();
     let delete_id = document.id.clone();
     let delete_debug_id = document.id.clone();
+    let sag_id = document.id.clone();
+    let sag_debug_id = document.id.clone();
+    let sag_enabled = document.sag_enabled;
     let drag_id = document.id.clone();
     let drag_hover_id = document.id.clone();
     let drop_id = document.id.clone();
@@ -207,6 +213,15 @@ fn knowledge_sidebar_doc_row(
         document.id
     ));
     let delete_tooltip = tr("app.knowledge.toolbar.delete");
+    let sag_button_id = SharedString::from(format!(
+        "knowledge-sidebar-doc-sag-{}",
+        document.id
+    ));
+    let sag_tooltip = if sag_enabled {
+        tr("app.knowledge.toolbar.remove_sag")
+    } else {
+        tr("app.knowledge.toolbar.add_sag")
+    };
     let group = SharedString::from(format!("knowledge-sidebar-doc-group-{}", document.id));
     let dot_color = if selected && dirty {
         colors.warning
@@ -286,6 +301,62 @@ fn knowledge_sidebar_doc_row(
                         .items_center()
                         .opacity(0.)
                         .group_hover(group, |style| style.opacity(1.))
+                        .child(
+                            div()
+                                .id(sag_button_id)
+                                .debug_selector(move || {
+                                    format!("knowledge-sidebar-doc-sag-{sag_debug_id}")
+                                })
+                                .aria_label(sag_tooltip.clone())
+                                .size(px(20.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(colors.radius)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(colors.border))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(sag_tooltip.clone()).build(window, cx)
+                                })
+                                .child(app_icon(
+                                    AppIcon::Sparkles,
+                                    12.,
+                                    if sag_enabled { colors.muted } else { colors.info },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let enabled = !sag_enabled;
+                                        let event = this.dispatch(
+                                            AppCommand::SetKnowledgeDocumentSag {
+                                                id: sag_id.clone(),
+                                                enabled,
+                                            },
+                                            cx,
+                                        );
+                                        if matches!(event, AppEvent::Failed(_)) {
+                                            this.show_message(
+                                                tr("app.knowledge.message.sag_update_failed")
+                                                    .as_ref(),
+                                                AppMessageKind::Error,
+                                                cx,
+                                            );
+                                        } else {
+                                            let message = if enabled {
+                                                tr("app.knowledge.message.sag_added")
+                                            } else {
+                                                tr("app.knowledge.message.sag_removed")
+                                            };
+                                            this.show_message(
+                                                message.as_ref(),
+                                                AppMessageKind::Success,
+                                                cx,
+                                            );
+                                        }
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
                         .child(
                             div()
                                 .id(delete_button_id)
@@ -866,6 +937,7 @@ fn knowledge_sidebar_nav_row(
     let id = item.id;
     let view = item.view.clone();
     let search_mode = matches!(view, KnowledgeSidebarView::Search);
+    let manual_mode = matches!(view, KnowledgeSidebarView::BuiltinManual);
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -882,7 +954,7 @@ fn knowledge_sidebar_nav_row(
         .hover(move |style| style.bg(colors.hover))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, _, window, cx| {
                 if search_mode {
                     this.knowledge_ui.sidebar_view = KnowledgeSidebarView::Search;
                     this.knowledge_ui.show_list = false;
@@ -890,6 +962,12 @@ fn knowledge_sidebar_nav_row(
                         AppCommand::SetKnowledgeMode {
                             mode: KnowledgeMode::Search,
                         },
+                        cx,
+                    );
+                } else if manual_mode {
+                    this.open_knowledge_document(
+                        fluxdb_core::BUILTIN_USER_GUIDE_ID,
+                        window,
                         cx,
                     );
                 } else {
@@ -963,6 +1041,7 @@ fn knowledge_sidebar(
         .filter(|document| document.favorite)
         .count();
     let doc_count = knowledge.documents.len();
+    let sag_count = knowledge.sag_participating_documents().count();
 
     let mut tree = div()
         .id("knowledge-sidebar-tree")
@@ -1044,6 +1123,13 @@ fn knowledge_sidebar(
 
     for (view, id, icon, label, count) in [
         (
+            KnowledgeSidebarView::BuiltinManual,
+            "knowledge-nav-manual",
+            AppIcon::BookOpen,
+            tr("app.knowledge.sidebar.manual"),
+            None,
+        ),
+        (
             KnowledgeSidebarView::All,
             "knowledge-nav-documents",
             AppIcon::List,
@@ -1069,7 +1155,7 @@ fn knowledge_sidebar(
             "knowledge-nav-sag",
             AppIcon::Sparkles,
             tr("app.knowledge.sidebar.sag_participated"),
-            Some(doc_count),
+            Some(sag_count),
         ),
         (
             KnowledgeSidebarView::Search,
@@ -1080,8 +1166,15 @@ fn knowledge_sidebar(
         ),
     ] {
         let search_mode = matches!(view, KnowledgeSidebarView::Search);
+        let manual_mode = matches!(view, KnowledgeSidebarView::BuiltinManual);
         let selected = search_mode && knowledge.mode == KnowledgeMode::Search
+            || manual_mode
+                && knowledge.mode == KnowledgeMode::Document
+                && !knowledge_ui.show_list
+                && knowledge.selected_id.as_deref()
+                    == Some(fluxdb_core::BUILTIN_USER_GUIDE_ID)
             || !search_mode
+                && !manual_mode
                 && knowledge.mode == KnowledgeMode::Document
                 && knowledge_ui.show_list
                 && knowledge_ui.sidebar_view == view;

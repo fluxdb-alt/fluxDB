@@ -166,14 +166,12 @@ impl AiRuntimeHandle {
                     tools = tools.with_hooks(ai_builtin_hooks(storage, job)?);
                     add_ai_file_tools(&mut tools, storage, job)?;
                     add_ai_reference_tools(&mut tools, storage, job)?;
-                    // 内置产品文档只读、无需授权：始终进入目录，避免模型凭记忆编操作路径。
-                    add_ai_docs_tools(&mut tools)?;
                     // HTTP 工作台模块关闭时不装配 http.* 工具；开启时仅操作已保存请求。
                     if http_enabled {
                         add_ai_http_tools(&mut tools, storage, HttpToolScope::unrestricted())?;
-                        // 直接操作桌面 HTTP 面板仅在内部 Agent 宿主可用；MCP 不暴露该动作。
+                        // 内部会话的桌面 HTTP 面板动作绑定当前 Turn；MCP 由独立宿主动作槽注入。
                         if let Some(actions) = ui_actions.as_ref() {
-                            add_ai_http_page_tool(&mut tools, storage, Arc::clone(actions))?;
+                            add_ai_http_page_tool(&mut tools, storage, Arc::clone(actions), true)?;
                         }
                     }
                     // 通用产物工具始终装配；来源兼容性由实际产物能力校验。
@@ -204,7 +202,7 @@ impl AiRuntimeHandle {
                     let knowledge_grant = take_knowledge_page_grant(&job.turn_id);
                     if knowledge_enabled {
                         add_ai_knowledge_tools(&mut tools, knowledge_grant, job)?;
-                        // 内置 Agent 也能调用本地个人知识库实时只读工具，
+                        // 内置 Agent 也能调用本地个人知识库实时工具，
                         // 不依赖当前知识库页面；模块关闭时整组工具不进入目录。
                         add_ai_knowledge_mcp_tools(&mut tools, storage.clone())?;
                     }

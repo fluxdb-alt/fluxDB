@@ -758,7 +758,7 @@ impl NavicatMain {
     ) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
+            directories: true,
             multiple: true,
             prompt: Some(tr("app.knowledge.import.choose_files")),
         });

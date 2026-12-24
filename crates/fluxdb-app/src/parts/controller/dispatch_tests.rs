@@ -1187,6 +1187,82 @@ mod controller_dispatch_tests {
     }
 
     #[test]
+    fn knowledge_builtin_manual_is_read_only_and_hidden_from_user_lists() {
+        let path = std::env::temp_dir().join(format!(
+            "fluxdb-knowledge-builtin-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = fluxdb_storage::FileStorage::new(path.clone());
+        storage
+            .save_settings(&fluxdb_core::Settings::default())
+            .expect("settings");
+        crate::ensure_bundled_manual(&storage, "0.1.24").expect("ensure manual");
+        let mut controller = AppController::new();
+        controller.set_ai_storage(storage.clone());
+        controller.dispatch(AppCommand::OpenKnowledge);
+        assert!(controller.state().knowledge.documents.is_empty());
+
+        controller.dispatch(AppCommand::SelectKnowledgeDocument {
+            id: fluxdb_core::BUILTIN_USER_GUIDE_ID.to_string(),
+        });
+        let original_title = controller.state().knowledge.draft_title.clone();
+        let original_content = controller.state().knowledge.draft_content.clone();
+        assert!(!original_content.is_empty());
+
+        controller.dispatch(AppCommand::SetKnowledgeTitle {
+            title: "改写".into(),
+        });
+        controller.dispatch(AppCommand::SetKnowledgeContent {
+            content: "# 改写".into(),
+        });
+        assert_eq!(controller.state().knowledge.draft_title, original_title);
+        assert_eq!(controller.state().knowledge.draft_content, original_content);
+        assert!(!controller.state().knowledge.dirty);
+
+        assert!(matches!(
+            controller.dispatch(AppCommand::SaveKnowledgeDocument { folder_id: None }),
+            AppEvent::Failed(_)
+        ));
+        assert!(matches!(
+            controller.dispatch(AppCommand::ToggleKnowledgeFavorite {
+                id: fluxdb_core::BUILTIN_USER_GUIDE_ID.to_string(),
+            }),
+            AppEvent::Failed(_)
+        ));
+        assert!(matches!(
+            controller.dispatch(AppCommand::SetKnowledgeDocumentSag {
+                id: fluxdb_core::BUILTIN_USER_GUIDE_ID.to_string(),
+                enabled: false,
+            }),
+            AppEvent::Failed(_)
+        ));
+        assert!(matches!(
+            controller.dispatch(AppCommand::DeleteKnowledgeDocument {
+                id: fluxdb_core::BUILTIN_USER_GUIDE_ID.to_string(),
+            }),
+            AppEvent::Failed(_)
+        ));
+        assert!(matches!(
+            controller.dispatch(AppCommand::MoveKnowledgeDocument {
+                id: fluxdb_core::BUILTIN_USER_GUIDE_ID.to_string(),
+                folder_id: None,
+            }),
+            AppEvent::Failed(_)
+        ));
+        let stored = storage
+            .with_ai_connection(|conn| {
+                fluxdb_storage::knowledge_store::load_document(
+                    conn,
+                    fluxdb_core::BUILTIN_USER_GUIDE_ID,
+                )
+            })
+            .expect("load manual")
+            .expect("manual still exists");
+        assert_eq!(stored.content, original_content.as_ref());
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
     fn knowledge_folder_actions_and_import_export_roundtrip() {
         let root = std::env::temp_dir().join(format!(
             "fluxdb-knowledge-folders-{}",
@@ -1302,12 +1378,53 @@ mod controller_dispatch_tests {
             .expect("target folder")
             .id
             .clone();
+        let import_root = root.join("import-root");
+        std::fs::create_dir_all(import_root.join("sub")).expect("import dirs");
+        std::fs::create_dir_all(import_root.join(".hidden")).expect("hidden dir");
+        std::fs::write(import_root.join("Root.MD"), "# root").expect("write root");
+        std::fs::write(import_root.join("ignored.txt"), "skip").expect("write txt");
+        std::fs::write(import_root.join("data.json"), "{}").expect("write json");
+        std::fs::write(import_root.join("archive.zip"), "not a zip").expect("write zip");
+        std::fs::write(import_root.join("sub/Child.Markdown"), "# child")
+            .expect("write child");
+        std::fs::write(import_root.join("sub/skip.json"), "{}").expect("write nested json");
+        std::fs::write(import_root.join(".hidden/secret.md"), "# secret")
+            .expect("write hidden");
         controller.dispatch(AppCommand::ImportKnowledgeDocuments {
             folder_id: Some(target_id.clone()),
-            paths: vec![archive_path.display().to_string()],
+            paths: vec![
+                import_root.display().to_string(),
+                archive_path.display().to_string(),
+            ],
         });
-        assert_eq!(controller.state().knowledge.documents.len(), 1);
-        assert_eq!(controller.state().knowledge.documents[0].title, "note");
+        let imported = controller.state().knowledge.documents.clone();
+        assert_eq!(imported.len(), 2);
+        let root_doc = imported
+            .iter()
+            .find(|document| document.title == "Root")
+            .expect("root markdown");
+        assert_eq!(root_doc.folder_id.as_deref(), Some(target_id.as_str()));
+        let child_doc = imported
+            .iter()
+            .find(|document| document.title == "Child")
+            .expect("child markdown");
+        let sub_folder = controller
+            .state()
+            .knowledge
+            .folders
+            .iter()
+            .find(|folder| folder.name == "sub")
+            .expect("sub folder");
+        assert_eq!(child_doc.folder_id.as_deref(), Some(sub_folder.id.as_str()));
+        assert_eq!(sub_folder.parent_id.as_deref(), Some(target_id.as_str()));
+        assert!(
+            controller
+                .state()
+                .knowledge
+                .folders
+                .iter()
+                .all(|folder| folder.name != ".hidden")
+        );
         controller.dispatch(AppCommand::DeleteKnowledgeFolder { id: target_id });
         assert!(controller.state().knowledge.documents.is_empty());
         assert_eq!(controller.state().knowledge.folders.len(), 1);
@@ -1484,6 +1601,79 @@ mod controller_dispatch_tests {
             .expect("folder b saved");
         assert_eq!(saved_folder_b.parent_id.as_deref(), Some(folder_a.as_str()));
         assert_eq!(saved_folder_b.sort_order, 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn knowledge_sag_participation_toggle_updates_summaries_and_index() {
+        let root = std::env::temp_dir().join(format!(
+            "fluxdb-knowledge-sag-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = fluxdb_storage::FileStorage::new(root.clone());
+        storage
+            .save_settings(&fluxdb_core::Settings::default())
+            .expect("settings");
+        let mut controller = AppController::new();
+        controller.set_ai_storage(storage.clone());
+        controller.dispatch(AppCommand::OpenKnowledge);
+        controller.dispatch(AppCommand::CreateKnowledgeDocument {
+            kind: fluxdb_core::KnowledgeDocumentKind::Markdown,
+            folder_id: None,
+            title: Some("SAG 开关".into()),
+        });
+        controller.dispatch(AppCommand::SetKnowledgeContent {
+            content: "alpha beta 检索内容".into(),
+        });
+        controller.dispatch(AppCommand::SaveKnowledgeDocument { folder_id: None });
+        let document_id = controller.state().knowledge.documents[0].id.clone();
+        assert!(controller.state().knowledge.documents[0].sag_enabled);
+        assert_eq!(controller.state().knowledge.sag_participating_documents().count(), 1);
+
+        assert!(matches!(
+            controller.dispatch(AppCommand::SetKnowledgeDocumentSag {
+                id: document_id.clone(),
+                enabled: false,
+            }),
+            AppEvent::KnowledgeChanged
+        ));
+        assert!(!controller.state().knowledge.documents[0].sag_enabled);
+        assert_eq!(controller.state().knowledge.sag_participating_documents().count(), 0);
+        let hits = storage
+            .with_ai_connection(|conn| {
+                fluxdb_storage::knowledge_store::search_documents(conn, "alpha", 10)
+            })
+            .expect("search");
+        assert!(hits.is_empty());
+
+        // 保存正文不会把已移出的文档自动加回索引。
+        controller.dispatch(AppCommand::SetKnowledgeContent {
+            content: "alpha gamma 检索内容".into(),
+        });
+        controller.dispatch(AppCommand::SaveKnowledgeDocument { folder_id: None });
+        assert!(!controller.state().knowledge.documents[0].sag_enabled);
+        let hits = storage
+            .with_ai_connection(|conn| {
+                fluxdb_storage::knowledge_store::search_documents(conn, "gamma", 10)
+            })
+            .expect("search");
+        assert!(hits.is_empty());
+
+        assert!(matches!(
+            controller.dispatch(AppCommand::SetKnowledgeDocumentSag {
+                id: document_id.clone(),
+                enabled: true,
+            }),
+            AppEvent::KnowledgeChanged
+        ));
+        assert!(controller.state().knowledge.documents[0].sag_enabled);
+        assert_eq!(controller.state().knowledge.sag_participating_documents().count(), 1);
+        let hits = storage
+            .with_ai_connection(|conn| {
+                fluxdb_storage::knowledge_store::search_documents(conn, "gamma", 10)
+            })
+            .expect("search");
+        assert_eq!(hits[0].document_id, document_id);
         let _ = std::fs::remove_dir_all(root);
     }
 }

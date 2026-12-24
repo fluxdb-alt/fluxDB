@@ -164,6 +164,7 @@ pub fn start(
     storage: FileStorage,
     profile_id: impl Into<String>,
     port: u16,
+    ui_actions: crate::McpUiActionSlot,
 ) -> Result<McpHttpHandle, String> {
     let profile_id = profile_id.into();
     let token = load_or_create_token(storage.root_dir())?;
@@ -193,8 +194,15 @@ pub fn start(
                 return;
             };
             runtime.block_on(async move {
-                if let Err(error) =
-                    serve(listener, storage, profile_id, thread_token, thread_shutdown).await
+                if let Err(error) = serve(
+                    listener,
+                    storage,
+                    profile_id,
+                    thread_token,
+                    thread_shutdown,
+                    ui_actions,
+                )
+                .await
                 {
                     tracing::error!(%error, "MCP HTTP 端点已停止");
                 }
@@ -218,6 +226,7 @@ async fn serve(
     profile_id: String,
     token: String,
     shutdown: CancellationToken,
+    ui_actions: crate::McpUiActionSlot,
 ) -> Result<(), String> {
     let listener = tokio::net::TcpListener::from_std(listener)
         .map_err(|error| format!("MCP 监听器初始化失败: {error}"))?;
@@ -227,7 +236,7 @@ async fn serve(
         .with_ai_connection(|conn| recover_server_requests_on_start(conn, now_ms()))
         .map_err(|error| error.message)?;
 
-    let target = Arc::new(ServeTarget::load(storage, profile_id)?);
+    let target = Arc::new(ServeTarget::load(storage, profile_id, ui_actions)?);
     let service = StreamableHttpService::new(
         {
             let target = target.clone();
@@ -328,13 +337,18 @@ pub struct ServeTarget {
     service: Arc<McpExecutionService>,
     profile_id: String,
     session_id: String,
+    ui_actions: crate::McpUiActionSlot,
 }
 
 impl ServeTarget {
     /// 从存储加载 Profile、授权与连接并装配执行服务。
     ///
     /// Profile 不存在/禁用 → 明确错误；不默认开放所有已有连接。
-    pub fn load(storage: FileStorage, profile_id: String) -> Result<Self, String> {
+    pub fn load(
+        storage: FileStorage,
+        profile_id: String,
+        ui_actions: crate::McpUiActionSlot,
+    ) -> Result<Self, String> {
         let (profile, datasources, global_policy, disabled) = storage
             .with_ai_connection(|conn| {
                 let profile = ai_platform::mcp_server::load_server_profile(conn, &profile_id)?
@@ -377,6 +391,8 @@ impl ServeTarget {
             .map(|settings| settings.knowledge_enabled)
             .unwrap_or(false)
             && crate::profile_knowledge_enabled(&profile.options_json);
+        let knowledge_write_enabled =
+            knowledge_enabled && crate::profile_knowledge_write_enabled(&profile.options_json);
         let http_sources = load_http_sources(&storage, &profile.id, global_policy)?;
         let service = McpExecutionService::new(
             connections,
@@ -390,7 +406,9 @@ impl ServeTarget {
         .with_database_enabled(database_enabled)
         .with_http_enabled(http_enabled)
         .with_http_sources(http_sources)
-        .with_knowledge_enabled(knowledge_enabled);
+        .with_ui_action_slot(Arc::clone(&ui_actions))
+        .with_knowledge_enabled(knowledge_enabled)
+        .with_knowledge_write_enabled(knowledge_write_enabled);
         let host = Arc::new(StorageRequestHost {
             storage: storage.clone(),
             profile_id: profile.id.clone(),
@@ -409,6 +427,7 @@ impl ServeTarget {
             service,
             profile_id: profile.id,
             session_id,
+            ui_actions,
         })
     }
 
@@ -469,6 +488,8 @@ impl ServeTarget {
             .map(|settings| settings.knowledge_enabled)
             .unwrap_or(false)
             && crate::profile_knowledge_enabled(&profile.options_json);
+        let knowledge_write_enabled =
+            knowledge_enabled && crate::profile_knowledge_write_enabled(&profile.options_json);
         let http_sources = load_http_sources(&self.storage, &profile.id, global_policy)?;
         McpExecutionService::new(
             self.storage.load_connections().map_err(|e| e.message)?,
@@ -483,7 +504,9 @@ impl ServeTarget {
                 .with_database_enabled(database_enabled)
                 .with_http_enabled(http_enabled)
                 .with_http_sources(http_sources)
+                .with_ui_action_slot(Arc::clone(&self.ui_actions))
                 .with_knowledge_enabled(knowledge_enabled)
+                .with_knowledge_write_enabled(knowledge_write_enabled)
                 .with_request_host(Arc::new(StorageRequestHost {
                     storage: self.storage.clone(),
                     profile_id: self.profile_id.clone(),
@@ -877,7 +900,7 @@ mod tests {
         let root = temp_root("auth");
         let storage = FileStorage::new(&root);
         seed_enabled_profile(&storage);
-        let handle = start(storage, "fluxdb.local", 0).expect("start endpoint");
+        let handle = start(storage, "fluxdb.local", 0, Default::default()).expect("start endpoint");
         let port = handle
             .endpoint()
             .url

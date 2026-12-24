@@ -83,7 +83,7 @@ pub fn knowledge_page_grant_from_state(
 
 fn knowledge_document_text(state: &KnowledgeState) -> String {
     match state.document_kind() {
-        KnowledgeDocumentKind::Markdown => state.draft_content.clone(),
+        KnowledgeDocumentKind::Markdown => state.draft_content.to_string(),
         KnowledgeDocumentKind::Notebook => state
             .cells
             .iter()
@@ -110,8 +110,21 @@ pub fn take_knowledge_page_grant(turn_id: &str) -> Option<KnowledgePageGrant> {
     knowledge_page_registry().lock().ok()?.remove(turn_id)
 }
 
-fn knowledge_error(message: impl Into<String>) -> fluxdb_core::Error {
-    fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, message)
+/// 页面快照工具失败：错误码用于 UI/诊断，message 给模型说明修正方式。
+type KnowledgeToolError = (&'static str, String);
+
+fn knowledge_error(code: &'static str, message: impl Into<String>) -> KnowledgeToolError {
+    (code, message.into())
+}
+
+/// 页面快照工具只接受当前页面 id（授权令牌），不是文档 id。
+fn knowledge_reference_schema(reference_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "string",
+        "description": format!(
+            "当前页面上下文中的 id（本页为 {reference_id}，形如 page:<tab_id>），不是文档 document_id"
+        )
+    })
 }
 
 fn char_slice(text: &str, offset: usize, limit: usize) -> String {
@@ -136,28 +149,37 @@ impl fluxdb_core::AiTool for KnowledgeReadDocumentTool {
     ) -> fluxdb_core::AiFuture<'_, ToolReceipt> {
         Box::pin(async move {
             let now = now_ms();
-            let result = (|| -> fluxdb_core::Result<serde_json::Value> {
+            let result = (|| -> Result<serde_json::Value, KnowledgeToolError> {
                 if ctx.cancel.is_cancelled() {
-                    return Err(knowledge_error("文档读取已取消"));
+                    return Err(knowledge_error("cancelled", "文档读取已取消"));
                 }
                 if ctx.session_id != self.session_id || ctx.turn_id != self.turn_id {
-                    return Err(knowledge_error("知识库快照不属于本轮任务"));
+                    return Err(knowledge_error(
+                        "knowledge_snapshot_mismatch",
+                        "知识库快照不属于本轮任务",
+                    ));
                 }
-                let args: serde_json::Value =
-                    serde_json::from_str(&arguments).map_err(|_| knowledge_error("参数无效"))?;
+                let args: serde_json::Value = serde_json::from_str(&arguments).map_err(|_| {
+                    knowledge_error("knowledge_invalid_arguments", "参数无效")
+                })?;
                 if args["reference_id"].as_str() != Some(self.grant.reference_id.as_str()) {
-                    return Err(knowledge_error("页面引用未授权"));
+                    return Err(knowledge_error(
+                        "knowledge_invalid_reference",
+                        "reference_id 必须是当前页面上下文中的 id（形如 page:<tab_id>），不是文档 document_id",
+                    ));
                 }
-                let document = self
-                    .grant
-                    .document
-                    .as_ref()
-                    .ok_or_else(|| knowledge_error("当前页面没有可读知识库文档"))?;
-                let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0))
-                    .map_err(|_| knowledge_error("偏移超限"))?;
+                let document = self.grant.document.as_ref().ok_or_else(|| {
+                    knowledge_error("knowledge_unavailable", "当前页面没有可读知识库文档")
+                })?;
+                let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0)).map_err(|_| {
+                    knowledge_error("knowledge_invalid_arguments", "偏移超限")
+                })?;
                 let total_chars = document.content.chars().count();
                 if offset > total_chars {
-                    return Err(knowledge_error("偏移超出文档长度"));
+                    return Err(knowledge_error(
+                        "knowledge_invalid_arguments",
+                        "偏移超出文档长度",
+                    ));
                 }
                 let limit = args["limit"].as_u64().unwrap_or(4096).clamp(1, 8192) as usize;
                 let mut take = limit;
@@ -188,14 +210,14 @@ impl fluxdb_core::AiTool for KnowledgeReadDocumentTool {
             })();
             let (status, value, code) = match result {
                 Ok(value) => (ToolReceiptStatus::Succeeded, value, None),
-                Err(error) => (
+                Err((code, message)) => (
                     if ctx.cancel.is_cancelled() {
                         ToolReceiptStatus::Cancelled
                     } else {
                         ToolReceiptStatus::Failed
                     },
-                    serde_json::json!({"error": error.message}),
-                    Some("knowledge_unavailable".into()),
+                    serde_json::json!({"error": message}),
+                    Some(code.to_string()),
                 ),
             };
             Ok(ToolReceipt {
@@ -230,22 +252,33 @@ impl fluxdb_core::AiTool for KnowledgeSearchResultsTool {
     ) -> fluxdb_core::AiFuture<'_, ToolReceipt> {
         Box::pin(async move {
             let now = now_ms();
-            let result = (|| -> fluxdb_core::Result<serde_json::Value> {
+            let result = (|| -> Result<serde_json::Value, KnowledgeToolError> {
                 if ctx.cancel.is_cancelled() {
-                    return Err(knowledge_error("检索结果读取已取消"));
+                    return Err(knowledge_error("cancelled", "检索结果读取已取消"));
                 }
                 if ctx.session_id != self.session_id || ctx.turn_id != self.turn_id {
-                    return Err(knowledge_error("知识库快照不属于本轮任务"));
+                    return Err(knowledge_error(
+                        "knowledge_snapshot_mismatch",
+                        "知识库快照不属于本轮任务",
+                    ));
                 }
-                let args: serde_json::Value =
-                    serde_json::from_str(&arguments).map_err(|_| knowledge_error("参数无效"))?;
+                let args: serde_json::Value = serde_json::from_str(&arguments).map_err(|_| {
+                    knowledge_error("knowledge_invalid_arguments", "参数无效")
+                })?;
                 if args["reference_id"].as_str() != Some(self.grant.reference_id.as_str()) {
-                    return Err(knowledge_error("页面引用未授权"));
+                    return Err(knowledge_error(
+                        "knowledge_invalid_reference",
+                        "reference_id 必须是当前页面上下文中的 id（形如 page:<tab_id>），不是文档 document_id",
+                    ));
                 }
-                let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0))
-                    .map_err(|_| knowledge_error("偏移超限"))?;
+                let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0)).map_err(|_| {
+                    knowledge_error("knowledge_invalid_arguments", "偏移超限")
+                })?;
                 if offset > self.grant.search_results.len() {
-                    return Err(knowledge_error("偏移超出已加载检索结果"));
+                    return Err(knowledge_error(
+                        "knowledge_invalid_arguments",
+                        "偏移超出已加载检索结果",
+                    ));
                 }
                 let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 20) as usize;
                 let mut results = Vec::new();
@@ -266,7 +299,10 @@ impl fluxdb_core::AiTool for KnowledgeSearchResultsTool {
                     });
                     let size = entry.to_string().len();
                     if size > 16 * 1024 && results.is_empty() {
-                        return Err(knowledge_error("单条检索结果超过输出预算"));
+                        return Err(knowledge_error(
+                            "knowledge_output_too_large",
+                            "单条检索结果超过输出预算",
+                        ));
                     }
                     if bytes + size > 16 * 1024 {
                         break;
@@ -288,14 +324,14 @@ impl fluxdb_core::AiTool for KnowledgeSearchResultsTool {
             })();
             let (status, value, code) = match result {
                 Ok(value) => (ToolReceiptStatus::Succeeded, value, None),
-                Err(error) => (
+                Err((code, message)) => (
                     if ctx.cancel.is_cancelled() {
                         ToolReceiptStatus::Cancelled
                     } else {
                         ToolReceiptStatus::Failed
                     },
-                    serde_json::json!({"error": error.message}),
-                    Some("knowledge_unavailable".into()),
+                    serde_json::json!({"error": message}),
+                    Some(code.to_string()),
                 ),
             };
             Ok(ToolReceipt {
@@ -320,6 +356,7 @@ pub fn add_ai_knowledge_tools(
     let Some(grant) = grant else {
         return Ok(());
     };
+    let reference_id = grant.reference_id.clone();
     if grant.document.is_some() {
         catalog.add_tool_with_shape(
             Box::new(KnowledgeReadDocumentTool {
@@ -327,11 +364,11 @@ pub fn add_ai_knowledge_tools(
                     id: "knowledge.read_document".into(),
                     version: 1,
                     risk: fluxdb_core::ToolRisk::Read,
-                    description: "按字符区间读取用户当前知识库页面的发送时文档草稿快照；不重新查库，也不读取未授权文档".into(),
+                    description: "按字符区间读取用户当前知识库页面的发送时文档草稿快照；reference_id 取当前页面上下文中的 id，不是文档 document_id；不重新查库，也不读取未授权文档".into(),
                     input_schema_json: serde_json::json!({
                         "type": "object",
                         "properties": {
-                            "reference_id": {"type": "string"},
+                            "reference_id": knowledge_reference_schema(&reference_id),
                             "offset": {"type": "integer", "minimum": 0},
                             "limit": {"type": "integer", "minimum": 1, "maximum": 8192}
                         },
@@ -354,11 +391,11 @@ pub fn add_ai_knowledge_tools(
                     id: "knowledge.search_results".into(),
                     version: 1,
                     risk: fluxdb_core::ToolRisk::Read,
-                    description: "按位置读取用户当前知识库页面的发送时检索结果快照；不重新检索，也不读取未授权结果".into(),
+                    description: "按位置读取用户当前知识库页面的发送时检索结果快照；reference_id 取当前页面上下文中的 id，不是文档 document_id；不重新检索，也不读取未授权结果".into(),
                     input_schema_json: serde_json::json!({
                         "type": "object",
                         "properties": {
-                            "reference_id": {"type": "string"},
+                            "reference_id": knowledge_reference_schema(&reference_id),
                             "offset": {"type": "integer", "minimum": 0},
                             "limit": {"type": "integer", "minimum": 1, "maximum": 20}
                         },
@@ -385,7 +422,7 @@ mod knowledge_context_tests {
         KnowledgeState {
             selected_id: Some("doc-1".into()),
             draft_title: "部署手册".into(),
-            draft_content: "部署".repeat(5000),
+            draft_content: "部署".repeat(5000).into(),
             search_query: "部署".into(),
             search_results: vec![fluxdb_core::KnowledgeSearchHit {
                 document_id: "doc-1".into(),
@@ -450,8 +487,17 @@ mod knowledge_context_tests {
         let wrong = run(
             serde_json::json!({"reference_id": "page:2", "offset": 0, "limit": 10}).to_string(),
         );
+        assert_eq!(wrong.status, ToolReceiptStatus::Failed);
+        assert_eq!(
+            wrong.error_code.as_deref(),
+            Some("knowledge_invalid_reference")
+        );
         let wrong: serde_json::Value = serde_json::from_str(&wrong.result_json).expect("json");
-        assert_eq!(wrong["error"], "页面引用未授权");
+        assert!(
+            wrong["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("page:<tab_id>"))
+        );
         assert!(wrong.get("content").is_none());
 
         let mut offset = 0u64;

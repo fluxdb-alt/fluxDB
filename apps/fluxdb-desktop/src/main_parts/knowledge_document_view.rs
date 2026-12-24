@@ -3,8 +3,6 @@
 // 视图只读 AppState.knowledge 并发送 AppCommand；正文不进入 AI 首条消息，
 // 只在用户于知识库页面发起 AI 对话时登记授权，由只读工具按需读取。
 
-use gpui_kit::base::text::{TextView as MarkdownTextView, TextViewStyle as MarkdownTextViewStyle};
-
 fn knowledge_document_view(
     state: &AppState,
     this: &mut NavicatMain,
@@ -21,6 +19,7 @@ fn knowledge_document_view(
     }
     let kind = knowledge.document_kind();
     let selected_id = knowledge.selected_id.clone();
+    let builtin_manual = selected_id.as_deref() == Some(fluxdb_core::BUILTIN_USER_GUIDE_ID);
     let accent = colors.warning;
     let status_color = if knowledge.dirty {
         colors.warning
@@ -70,31 +69,39 @@ fn knowledge_document_view(
                     Input::new(&this.knowledge_ui.title_input)
                         .appearance(false)
                         .focus_bordered(false)
+                        .disabled(builtin_manual)
                         .w_full()
                         .h_full()
                         .text_size(ui_text_size(13.)),
                 ),
-        )
-        .child(knowledge_status_chip(status_label, status_color, colors))
-        .child(
-            div()
-                .min_w(px(0.))
-                .max_w(px(220.))
-                .flex_none()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(ui_text_size(12.))
-                .text_color(colors.muted)
-                .child(SharedString::from(folder_path)),
-        )
-        .child(div().flex_1());
-    toolbar = toolbar.child(knowledge_view_mode_seg(
-        this.knowledge_ui.doc_view_mode,
-        colors,
-        cx,
-    ));
-    if let Some(id) = selected_id.clone() {
+        );
+    if !builtin_manual {
+        toolbar = toolbar
+            .child(knowledge_status_chip(status_label, status_color, colors))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .max_w(px(220.))
+                    .flex_none()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(ui_text_size(12.))
+                    .text_color(colors.muted)
+                    .child(SharedString::from(folder_path)),
+            );
+    }
+    toolbar = toolbar.child(div().flex_1());
+    if !builtin_manual {
+        toolbar = toolbar.child(knowledge_view_mode_seg(
+            this.knowledge_ui.doc_view_mode,
+            colors,
+            cx,
+        ));
+    }
+    if !builtin_manual
+        && let Some(id) = selected_id.clone()
+    {
         let favorite = knowledge
             .document
             .as_ref()
@@ -126,47 +133,50 @@ fn knowledge_document_view(
     }
     let aside_open = this.knowledge_ui.show_document_aside;
     toolbar = toolbar.child(knowledge_aside_toggle(aside_open, colors, cx));
-    toolbar = toolbar.child(
-        knowledge_icon_action(
-            "knowledge-save",
-            AppIcon::Save,
-            tr("app.knowledge.toolbar.save_tooltip"),
-            accent,
-            colors,
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, cx| {
-                this.request_save_knowledge_document(window, cx);
-                cx.stop_propagation();
-            }),
-        ),
-    );
-    toolbar = toolbar.child(
-        knowledge_icon_action(
-            "knowledge-delete",
-            AppIcon::Trash,
-            tr("app.knowledge.toolbar.delete"),
-            colors.muted,
-            colors,
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                if let Some(id) = selected_id.clone() {
-                    this.request_knowledge_delete(id, cx);
-                }
-                cx.stop_propagation();
-            }),
-        ),
-    );
+    if !builtin_manual {
+        toolbar = toolbar.child(
+            knowledge_icon_action(
+                "knowledge-save",
+                AppIcon::Save,
+                tr("app.knowledge.toolbar.save_tooltip"),
+                accent,
+                colors,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.request_save_knowledge_document(window, cx);
+                    cx.stop_propagation();
+                }),
+            ),
+        );
+        toolbar = toolbar.child(
+            knowledge_icon_action(
+                "knowledge-delete",
+                AppIcon::Trash,
+                tr("app.knowledge.toolbar.delete"),
+                colors.muted,
+                colors,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(id) = selected_id.clone() {
+                        this.request_knowledge_delete(id, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            ),
+        );
+    }
 
     let main = if kind == KnowledgeDocumentKind::Markdown {
         knowledge_markdown_main(knowledge, this, colors, cx)
     } else {
         knowledge_notebook_main(state, this, colors, cx)
     };
-    let aside = aside_open.then(|| knowledge_document_aside(state, knowledge, colors, cx));
+    let aside =
+        aside_open.then(|| knowledge_document_aside(state, knowledge, this, colors, cx));
 
     let mut body = div()
         .flex_1()
@@ -346,7 +356,14 @@ fn knowledge_markdown_main(
     colors: UiColors,
     _cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let mode = this.knowledge_ui.doc_view_mode;
+    let builtin_manual =
+        knowledge.selected_id.as_deref() == Some(fluxdb_core::BUILTIN_USER_GUIDE_ID);
+    // 使用手册只读展示，始终直接渲染预览，不保留源码/分栏入口。
+    let mode = if builtin_manual {
+        KnowledgeDocViewMode::Preview
+    } else {
+        this.knowledge_ui.doc_view_mode
+    };
     let split = mode == KnowledgeDocViewMode::Split;
     let mut root = div().flex_1().min_h(px(0.)).flex();
     if mode != KnowledgeDocViewMode::Preview {
@@ -354,12 +371,19 @@ fn knowledge_markdown_main(
             this,
             split,
             KnowledgeDocumentKind::Markdown,
+            builtin_manual,
             colors,
         ));
     }
     if mode != KnowledgeDocViewMode::Source {
+        let source = this.knowledge_ui.markdown_preview_source(&knowledge.draft_content);
+        let manual_images_root =
+            builtin_manual.then(|| fluxdb_app::builtin_manual_images_dir(&this.storage));
         root = root.child(knowledge_markdown_preview_pane(
-            knowledge, split, colors,
+            source,
+            split,
+            colors,
+            manual_images_root,
         ));
     }
     root
@@ -393,6 +417,7 @@ fn knowledge_editor_pane(
     this: &mut NavicatMain,
     split: bool,
     kind: KnowledgeDocumentKind,
+    readonly: bool,
     colors: UiColors,
 ) -> Div {
     let (icon, label, meta) = match kind {
@@ -426,6 +451,7 @@ fn knowledge_editor_pane(
                 .font_family(crate::PLATFORM_MONOSPACE_FONT)
                 .child(
                     Textarea::new(&this.knowledge_ui.editor)
+                        .readonly(readonly)
                         .w_full()
                         .h_full()
                         .text_size(ui_text_size(13.)),
@@ -433,123 +459,26 @@ fn knowledge_editor_pane(
         )
 }
 
-/// GitHub Markdown 预览配色：固定浅/深两套，不随应用主题的强调色漂移。
-#[derive(Clone, Copy)]
-struct GitHubMarkdownPalette {
-    text: gpui::Hsla,
-    muted: gpui::Hsla,
-    link: gpui::Hsla,
-    selection: gpui::Hsla,
-    border: gpui::Hsla,
-    code_bg: gpui::Hsla,
-    inline_code_bg: gpui::Hsla,
-    table_head_bg: gpui::Hsla,
-}
-
-fn github_markdown_palette(colors: UiColors) -> GitHubMarkdownPalette {
-    if colors.is_dark {
-        GitHubMarkdownPalette {
-            text: rgb(0xe6edf3).into(),
-            muted: rgb(0x8d96a0).into(),
-            link: rgb(0x4493f8).into(),
-            selection: rgb(0x264f78).into(),
-            border: rgb(0x30363d).into(),
-            code_bg: rgb(0x161b22).into(),
-            inline_code_bg: rgb(0x343942).into(),
-            table_head_bg: rgb(0x161b22).into(),
-        }
-    } else {
-        GitHubMarkdownPalette {
-            text: rgb(0x1f2328).into(),
-            muted: rgb(0x656d76).into(),
-            link: rgb(0x0969da).into(),
-            selection: rgb(0xb6e3ff).into(),
-            border: rgb(0xd0d7de).into(),
-            code_bg: rgb(0xf6f8fa).into(),
-            inline_code_bg: rgb(0xeff1f3).into(),
-            table_head_bg: rgb(0xf6f8fa).into(),
-        }
+fn manual_markdown_image_source(
+    root: &std::path::Path,
+    uri: &gpui::SharedUri,
+) -> gpui::ImageSource {
+    let raw: &str = uri.as_ref();
+    if let Some(path) = fluxdb_app::builtin_manual_image_path(root, raw) {
+        return path.into();
     }
-}
-
-/// 知识库 Markdown 预览的 GitHub 风格：标题层级、表格、代码块和链接配色。
-fn knowledge_github_markdown_style(
-    palette: GitHubMarkdownPalette,
-    is_dark: bool,
-) -> MarkdownTextViewStyle {
-    let heading_border = palette.border;
-    let code_block = gpui::StyleRefinement::default()
-        .p(px(16.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(palette.border);
-    let table = gpui::StyleRefinement::default().rounded(px(6.));
-    let table_head = gpui::StyleRefinement::default()
-        .bg(palette.table_head_bg)
-        .text_color(palette.text)
-        .font_weight(gpui::FontWeight::SEMIBOLD);
-    let table_cell = gpui::StyleRefinement::default()
-        .px(px(12.))
-        .py(px(6.));
-    MarkdownTextViewStyle::default()
-        .with_foreground(palette.text)
-        .with_muted_foreground(palette.muted)
-        .with_link(palette.link)
-        .with_selection(palette.selection)
-        .with_code_background(palette.code_bg)
-        .with_border(palette.border)
-        .with_paragraph_gap(ui_text_size(12.))
-        .with_heading(move |level| {
-            let (size, line_height, rule) = match level {
-                1 => (28., 36., true),
-                2 => (21., 28., true),
-                3 => (17.5, 25., false),
-                4 => (14., 22., false),
-                5 => (12.5, 20., false),
-                _ => (12., 20., false),
-            };
-            let mut style = gpui::StyleRefinement::default()
-                .text_size(ui_text_size(size))
-                .line_height(ui_text_size(line_height))
-                .font_weight(gpui::FontWeight::SEMIBOLD);
-            if rule {
-                style = style
-                    .pb(px(6.))
-                    .border_b_1()
-                    .border_color(heading_border);
-            }
-            style
-        })
-        .with_code_block(code_block)
-        .with_table(table)
-        .with_table_head(table_head)
-        .with_table_cell(table_cell)
-        .with_inline_code(gpui::HighlightStyle {
-            background_color: Some(palette.inline_code_bg),
-            color: Some(palette.text),
-            ..Default::default()
-        })
-        .with_dark(is_dark)
-}
-
-fn knowledge_github_markdown_view(
-    id: impl Into<gpui::ElementId>,
-    source: impl Into<SharedString>,
-    colors: UiColors,
-) -> MarkdownTextView {
-    let palette = github_markdown_palette(colors);
-    MarkdownTextView::markdown(id, source)
-        .style(knowledge_github_markdown_style(palette, colors.is_dark))
-        .selectable(true)
-        .text_size(ui_text_size(14.))
-        .line_height(ui_text_size(22.))
-        .text_color(palette.text)
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return uri.clone().into();
+    }
+    // 非法或缺失的本地图片指向缓存目录内不存在的文件，避免相对路径触发网络请求。
+    root.join(".missing-manual-image").into()
 }
 
 fn knowledge_markdown_preview_pane(
-    knowledge: &KnowledgeState,
+    source: SharedString,
     split: bool,
     colors: UiColors,
+    manual_images_root: Option<std::path::PathBuf>,
 ) -> Stateful<Div> {
     div()
         .id("knowledge-markdown-preview")
@@ -572,19 +501,35 @@ fn knowledge_markdown_preview_pane(
                 .id("knowledge-markdown-preview-scroll")
                 .flex_1()
                 .min_h(px(0.))
-                .overflow_y_scroll()
+                .overflow_hidden()
                 .bg(colors.content_bg)
+                .flex()
+                .justify_center()
                 .child(
                     div()
                         .w_full()
                         .max_w(px(780.))
+                        .h_full()
+                        .min_h(px(0.))
                         .px(px(32.))
                         .py(px(24.))
-                        .child(knowledge_github_markdown_view(
-                            "knowledge-markdown-preview-text",
-                            knowledge.draft_content.clone(),
-                            colors,
-                        )),
+                        .child({
+                            // TextView 自带滚动时按块虚拟化，长文档只布局并绘制可见块。
+                            let mut markdown = github_markdown_view(
+                                "knowledge-markdown-preview-text",
+                                source,
+                                colors,
+                                14.,
+                                22.,
+                            )
+                            .scrollable(true);
+                            if let Some(root) = manual_images_root {
+                                markdown = markdown.image_source(move |uri| {
+                                    manual_markdown_image_source(&root, uri)
+                                });
+                            }
+                            markdown
+                        }),
                 ),
         )
 }
@@ -603,11 +548,19 @@ fn knowledge_notebook_main(
             this,
             split,
             KnowledgeDocumentKind::Notebook,
+            false,
             colors,
         ));
     }
     if mode != KnowledgeDocViewMode::Source {
-        panes = panes.child(knowledge_notebook_preview_pane(state, split, colors, cx));
+        let cells_revision = this.knowledge_ui.notebook_cells_revision;
+        let blocks = this
+            .knowledge_ui
+            .notebook_preview_blocks(&state.knowledge.draft_content, cells_revision);
+        let list = this.knowledge_ui.notebook_preview_list();
+        panes = panes.child(knowledge_notebook_preview_pane(
+            blocks, list, split, colors, cx,
+        ));
     }
     panes
 }
@@ -623,52 +576,76 @@ fn knowledge_sql_code_fence(source: &str) -> String {
 }
 
 fn knowledge_notebook_preview_pane(
-    state: &AppState,
+    blocks: Rc<Vec<KnowledgePreviewBlock>>,
+    list_state: ListState,
     split: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
-    let blocks = fluxdb_core::parse_knowledge_content_blocks(&state.knowledge.draft_content);
-    let mut content = div()
-        .w_full()
-        .max_w(px(920.))
-        .px(px(24.))
-        .py(px(20.))
-        .flex()
-        .flex_col()
-        .gap_4();
-    let mut sql_index = 0usize;
-    for (block_index, block) in blocks.iter().enumerate() {
-        match block {
-            fluxdb_core::KnowledgeContentBlock::Markdown(text) => {
-                content = content.child(knowledge_github_markdown_view(
-                    SharedString::from(format!("knowledge-notebook-markdown-{block_index}")),
-                    text.clone(),
-                    colors,
-                ));
-            }
-            fluxdb_core::KnowledgeContentBlock::Sql(source) => {
-                let cell = state.knowledge.cells.get(sql_index);
-                content = content.child(knowledge_notebook_sql_card(
-                    block_index,
-                    sql_index,
-                    source,
-                    cell,
-                    colors,
-                    cx,
-                ));
-                sql_index += 1;
-            }
-        }
-    }
-    if blocks.is_empty() {
-        content = content.child(
-            div()
-                .text_size(ui_text_size(12.))
-                .text_color(colors.muted)
-                .child(tr("app.knowledge.notebook.empty_hint")),
-        );
-    }
+    let body = if blocks.is_empty() {
+        div()
+            .w_full()
+            .max_w(px(920.))
+            .px(px(24.))
+            .py(px(20.))
+            .text_size(ui_text_size(12.))
+            .text_color(colors.muted)
+            .child(tr("app.knowledge.notebook.empty_hint"))
+            .into_any_element()
+    } else {
+        let block_count = blocks.len();
+        let render_blocks = blocks;
+        list(
+            list_state.clone(),
+            cx.processor(move |this, block_index: usize, _window, cx| {
+                let (top, bottom) = if block_index == 0 {
+                    (px(20.), px(10.))
+                } else if block_index + 1 == block_count {
+                    (px(10.), px(20.))
+                } else {
+                    (px(10.), px(10.))
+                };
+                let block = match &render_blocks[block_index] {
+                    KnowledgePreviewBlock::Markdown(text) => github_markdown_view(
+                        SharedString::from(format!("knowledge-notebook-markdown-{block_index}")),
+                        text.clone(),
+                        colors,
+                        14.,
+                        22.,
+                    )
+                    .into_any_element(),
+                    KnowledgePreviewBlock::Sql {
+                        sql_index,
+                        source,
+                        fenced,
+                    } => {
+                        let cell = this.controller.state().knowledge.cells.get(*sql_index);
+                        knowledge_notebook_sql_card(
+                            block_index,
+                            *sql_index,
+                            source.as_ref(),
+                            fenced.clone(),
+                            cell,
+                            colors,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                };
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(px(24.))
+                    .pt(top)
+                    .pb(bottom)
+                    .child(div().w_full().max_w(px(920.)).child(block))
+                    .into_any_element()
+            }),
+        )
+        .size_full()
+        .into_any_element()
+    };
     div()
         .id("knowledge-notebook-preview")
         .flex_1()
@@ -690,9 +667,11 @@ fn knowledge_notebook_preview_pane(
                 .id("knowledge-notebook-preview-scroll")
                 .flex_1()
                 .min_h(px(0.))
-                .overflow_y_scroll()
+                .relative()
+                .overflow_hidden()
                 .bg(colors.content_bg)
-                .child(content),
+                .child(body)
+                .vertical_scrollbar(&list_state),
         )
 }
 
@@ -700,6 +679,7 @@ fn knowledge_notebook_sql_card(
     block_index: usize,
     sql_index: usize,
     source: &str,
+    fenced: SharedString,
     cell: Option<&KnowledgeCellState>,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
@@ -775,7 +755,7 @@ fn knowledge_notebook_sql_card(
             .child(
                 TextView::markdown(
                     SharedString::from(format!("knowledge-notebook-sql-{block_index}")),
-                    knowledge_sql_code_fence(source),
+                    fenced,
                 )
                 .selectable(true)
                 .text_size(ui_text_size(12.5))
@@ -806,6 +786,7 @@ fn knowledge_notebook_sql_card(
 fn knowledge_document_aside(
     state: &AppState,
     knowledge: &KnowledgeState,
+    this: &mut NavicatMain,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -829,19 +810,23 @@ fn knowledge_document_aside(
             colors,
         ));
     if kind == KnowledgeDocumentKind::Markdown {
+        let (chars, lines) = this.knowledge_ui.content_stats(&knowledge.draft_content);
         info = info
             .child(knowledge_prop_row(
                 tr("app.knowledge.document.chars"),
-                knowledge.draft_content.chars().count().to_string(),
+                chars.to_string(),
                 colors,
             ))
             .child(knowledge_prop_row(
                 tr("app.knowledge.document.lines"),
-                knowledge.draft_content.lines().count().to_string(),
+                lines.to_string(),
                 colors,
             ));
     } else {
-        let blocks = fluxdb_core::parse_knowledge_content_blocks(&knowledge.draft_content);
+        let cells_revision = this.knowledge_ui.notebook_cells_revision;
+        let blocks = this
+            .knowledge_ui
+            .notebook_preview_blocks(&knowledge.draft_content, cells_revision);
         info = info
             .child(knowledge_prop_row(
                 tr("app.knowledge.document.cells"),
@@ -854,6 +839,17 @@ fn knowledge_document_aside(
                 colors,
             ));
     }
+    let sag_enabled = knowledge
+        .selected_id
+        .as_deref()
+        .and_then(|id| {
+            knowledge
+                .documents
+                .iter()
+                .find(|document| document.id == id)
+                .map(|document| document.sag_enabled)
+        })
+        .unwrap_or(true);
     let index = div()
         .flex()
         .flex_col()
@@ -863,8 +859,21 @@ fn knowledge_document_aside(
             colors,
         ))
         .child(knowledge_prop_row(
+            tr("app.knowledge.document.index_participation"),
+            if sag_enabled {
+                tr("app.knowledge.document.index_participated")
+            } else {
+                tr("app.knowledge.document.index_excluded")
+            },
+            colors,
+        ))
+        .child(knowledge_prop_row(
             tr("app.knowledge.document.index_update"),
-            tr("app.knowledge.document.index_on_save"),
+            if sag_enabled {
+                tr("app.knowledge.document.index_on_save")
+            } else {
+                tr("app.knowledge.document.index_paused")
+            },
             colors,
         ));
     let current_folder = knowledge
@@ -931,6 +940,8 @@ fn knowledge_document_aside(
             colors,
         )),
     );
+    let builtin_manual =
+        knowledge.selected_id.as_deref() == Some(fluxdb_core::BUILTIN_USER_GUIDE_ID);
     let mut cards = div()
         .flex()
         .flex_col()
@@ -940,13 +951,15 @@ fn knowledge_document_aside(
             AppIcon::BookOpen,
             colors,
             info,
-        ))
-        .child(knowledge_aside_card(
+        ));
+    if !builtin_manual {
+        cards = cards.child(knowledge_aside_card(
             tr("app.knowledge.document.folder_section"),
             AppIcon::Folder,
             colors,
             folder_picker,
         ));
+    }
     if let Some(card) = connection_card {
         cards = cards.child(card);
     }
@@ -1109,6 +1122,13 @@ fn knowledge_list_row(
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
     let id = document.id.clone();
+    let sag_id = document.id.clone();
+    let sag_enabled = document.sag_enabled;
+    let sag_label = if sag_enabled {
+        tr("app.knowledge.toolbar.remove_sag")
+    } else {
+        tr("app.knowledge.toolbar.add_sag")
+    };
     let time = chrono::DateTime::from_timestamp_millis(document.updated_at)
         .map(|dt| dt.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
         .unwrap_or_default();
@@ -1179,6 +1199,64 @@ fn knowledge_list_row(
         .when(document.favorite, |this| {
             this.child(app_icon(AppIcon::Star, 12., colors.warning))
         })
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "knowledge-list-doc-sag-{}",
+                    document.id
+                )))
+                .h(px(22.))
+                .px(px(7.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(colors.border_soft)
+                .bg(colors.panel_alt)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .hover(move |style| style.bg(colors.hover))
+                .tooltip({
+                    let label = sag_label.clone();
+                    move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+                })
+                .child(app_icon(AppIcon::Sparkles, 11., colors.muted))
+                .child(
+                    div()
+                        .text_size(ui_text_size(10.5))
+                        .text_color(colors.muted)
+                        .child(sag_label),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        let enabled = !sag_enabled;
+                        let event = this.dispatch(
+                            AppCommand::SetKnowledgeDocumentSag {
+                                id: sag_id.clone(),
+                                enabled,
+                            },
+                            cx,
+                        );
+                        if matches!(event, AppEvent::Failed(_)) {
+                            this.show_message(
+                                tr("app.knowledge.message.sag_update_failed").as_ref(),
+                                AppMessageKind::Error,
+                                cx,
+                            );
+                        } else {
+                            let message = if enabled {
+                                tr("app.knowledge.message.sag_added")
+                            } else {
+                                tr("app.knowledge.message.sag_removed")
+                            };
+                            this.show_message(message.as_ref(), AppMessageKind::Success, cx);
+                        }
+                        cx.stop_propagation();
+                    }),
+                ),
+        )
         .child(
             div()
                 .flex_none()
@@ -1611,4 +1689,37 @@ fn knowledge_empty_state(colors: UiColors, cx: &mut Context<NavicatMain>) -> Sta
                         ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod manual_markdown_image_tests {
+    use super::*;
+
+    #[test]
+    fn manual_image_resolver_maps_relative_paths_to_local_cache() {
+        let root = std::path::Path::new("/tmp/manual-cache");
+        let relative = gpui::SharedUri::from("screenshots/manual/home.png");
+        match manual_markdown_image_source(root, &relative) {
+            gpui::ImageSource::Resource(gpui::Resource::Path(path)) => assert_eq!(
+                path.as_ref(),
+                root.join("screenshots/manual/home.png")
+            ),
+            _ => panic!("相对路径应映射到本地缓存文件"),
+        }
+        let invalid = gpui::SharedUri::from("../secret.png");
+        match manual_markdown_image_source(root, &invalid) {
+            gpui::ImageSource::Resource(gpui::Resource::Path(path)) => assert_eq!(
+                path.as_ref(),
+                root.join(".missing-manual-image")
+            ),
+            _ => panic!("非法相对路径不应触发网络请求"),
+        }
+        let remote = gpui::SharedUri::from("https://example.com/a.png");
+        match manual_markdown_image_source(root, &remote) {
+            gpui::ImageSource::Resource(gpui::Resource::Uri(uri)) => {
+                assert_eq!(uri.as_ref(), "https://example.com/a.png")
+            }
+            _ => panic!("远程图片保持 URI"),
+        }
+    }
 }

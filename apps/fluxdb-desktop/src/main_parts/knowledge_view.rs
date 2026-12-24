@@ -60,11 +60,169 @@ struct KnowledgeSaveFolderPrompt {
 enum KnowledgeSidebarView {
     #[default]
     All,
+    BuiltinManual,
     Recent,
     Favorites,
     Sag,
     Search,
     Folder(String),
+}
+
+/// 编辑器停止输入后延迟刷新 Markdown 预览，避免每次按键触发整篇重解析。
+const KNOWLEDGE_PREVIEW_DEBOUNCE: Duration = Duration::from_millis(120);
+
+/// Markdown 预览缓存：持有源 `Arc<str>` 比较身份，正文未变时复用同一个 `SharedString`，
+/// 让 TextView 跳过全文比较与重新解析。
+struct MarkdownPreviewCache {
+    source: Arc<str>,
+    preview: SharedString,
+}
+
+/// Notebook 预览块：Markdown 与 SQL 正文一次转换后复用，避免每帧解析与分配。
+enum KnowledgePreviewBlock {
+    Markdown(SharedString),
+    Sql {
+        sql_index: usize,
+        source: SharedString,
+        fenced: SharedString,
+    },
+}
+
+struct KnowledgePreviewBlocksCache {
+    source: Arc<str>,
+    blocks: Rc<Vec<KnowledgePreviewBlock>>,
+}
+
+struct KnowledgeContentStatsCache {
+    source: Arc<str>,
+    chars: usize,
+    lines: usize,
+}
+
+/// 知识库正文派生数据缓存：全部按 `Arc<str>` 身份失效，避免每次重绘重新解析与分配。
+struct KnowledgeContentCache {
+    markdown_preview: Option<MarkdownPreviewCache>,
+    notebook_preview_blocks: Option<KnowledgePreviewBlocksCache>,
+    content_stats: Option<KnowledgeContentStatsCache>,
+    /// Notebook 预览虚拟列表状态，正文变化时保留滚动锚点并重新测量改动块。
+    notebook_list: ListState,
+    /// 上次同步到虚拟列表的单元格状态版本；运行/结果变化后需重新测量 SQL 卡片高度。
+    notebook_cells_revision: u64,
+}
+
+impl Default for KnowledgeContentCache {
+    fn default() -> Self {
+        Self {
+            markdown_preview: None,
+            notebook_preview_blocks: None,
+            content_stats: None,
+            notebook_list: ListState::new(0, ListAlignment::Top, px(400.)),
+            notebook_cells_revision: 0,
+        }
+    }
+}
+
+impl KnowledgeContentCache {
+    fn set_markdown_preview(&mut self, content: &Arc<str>) {
+        self.markdown_preview = Some(MarkdownPreviewCache {
+            source: content.clone(),
+            preview: SharedString::from(content.clone()),
+        });
+    }
+
+    /// 取用于渲染的预览源；`allow_refresh` 为 false（防抖等待中）时保留上一份内容。
+    fn markdown_preview_source(&mut self, content: &Arc<str>, allow_refresh: bool) -> SharedString {
+        let stale = self
+            .markdown_preview
+            .as_ref()
+            .is_none_or(|cache| !Arc::ptr_eq(&cache.source, content));
+        if stale && (self.markdown_preview.is_none() || allow_refresh) {
+            self.set_markdown_preview(content);
+        }
+        self.markdown_preview
+            .as_ref()
+            .map(|cache| cache.preview.clone())
+            .unwrap_or_default()
+    }
+
+    fn notebook_preview_blocks(
+        &mut self,
+        content: &Arc<str>,
+        cells_revision: u64,
+    ) -> Rc<Vec<KnowledgePreviewBlock>> {
+        if let Some(cache) = &self.notebook_preview_blocks
+            && Arc::ptr_eq(&cache.source, content)
+        {
+            if self.notebook_cells_revision != cells_revision {
+                self.notebook_cells_revision = cells_revision;
+                let count = self.notebook_list.item_count();
+                if count > 0 {
+                    self.notebook_list.remeasure_items(0..count);
+                }
+            }
+            return cache.blocks.clone();
+        }
+        let mut sql_index = 0usize;
+        let blocks = fluxdb_core::parse_knowledge_content_blocks(content)
+            .into_iter()
+            .map(|block| match block {
+                fluxdb_core::KnowledgeContentBlock::Markdown(text) => {
+                    KnowledgePreviewBlock::Markdown(SharedString::from(text))
+                }
+                fluxdb_core::KnowledgeContentBlock::Sql(source) => {
+                    let fenced = knowledge_sql_code_fence(&source);
+                    let index = sql_index;
+                    sql_index += 1;
+                    KnowledgePreviewBlock::Sql {
+                        sql_index: index,
+                        source: SharedString::from(source),
+                        fenced: SharedString::from(fenced),
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        let blocks = Rc::new(blocks);
+        self.notebook_cells_revision = cells_revision;
+        let old_count = self.notebook_list.item_count();
+        let new_count = blocks.len();
+        if old_count == new_count {
+            if new_count > 0 {
+                self.notebook_list.remeasure_items(0..new_count);
+            }
+        } else {
+            let anchor = self.notebook_list.logical_scroll_top();
+            self.notebook_list.splice(0..old_count, new_count);
+            if old_count > 0 && anchor.item_ix > 0 && new_count > 0 {
+                let mut anchor = anchor;
+                if anchor.item_ix >= new_count {
+                    anchor.item_ix = new_count - 1;
+                    anchor.offset_in_item = px(0.);
+                }
+                self.notebook_list.scroll_to(anchor);
+            }
+        }
+        self.notebook_preview_blocks = Some(KnowledgePreviewBlocksCache {
+            source: content.clone(),
+            blocks: blocks.clone(),
+        });
+        blocks
+    }
+
+    fn content_stats(&mut self, content: &Arc<str>) -> (usize, usize) {
+        if let Some(cache) = &self.content_stats
+            && Arc::ptr_eq(&cache.source, content)
+        {
+            return (cache.chars, cache.lines);
+        }
+        let chars = content.chars().count();
+        let lines = content.lines().count();
+        self.content_stats = Some(KnowledgeContentStatsCache {
+            source: content.clone(),
+            chars,
+            lines,
+        });
+        (chars, lines)
+    }
 }
 
 struct KnowledgeUi {
@@ -99,6 +257,11 @@ struct KnowledgeUi {
     folder_name_input: Entity<InputState>,
     rename_folder_input: Entity<InputState>,
     doc_view_mode: KnowledgeDocViewMode,
+    content_cache: KnowledgeContentCache,
+    /// 每次知识库状态变化递增，用于让 Notebook 虚拟列表重测单元格卡片高度。
+    notebook_cells_revision: u64,
+    markdown_preview_debounce: Option<Task<()>>,
+    markdown_preview_debounce_until: Option<Instant>,
     _title_subscription: Subscription,
     _editor_subscription: Subscription,
     _search_subscription: Subscription,
@@ -135,9 +298,15 @@ impl KnowledgeUi {
             window,
             |this: &mut NavicatMain, input, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let value = input.read(cx).value().to_string();
-                    if this.controller.state().knowledge.draft_content != value {
-                        this.dispatch(AppCommand::SetKnowledgeContent { content: value }, cx);
+                    let value = input.read(cx).value();
+                    if this.controller.state().knowledge.draft_content.as_ref() != value.as_str() {
+                        this.dispatch(
+                            AppCommand::SetKnowledgeContent {
+                                content: value.into(),
+                            },
+                            cx,
+                        );
+                        this.schedule_knowledge_preview_refresh(cx);
                     }
                     cx.notify();
                 }
@@ -240,6 +409,10 @@ impl KnowledgeUi {
             folder_name_input,
             rename_folder_input,
             doc_view_mode: KnowledgeDocViewMode::Split,
+            content_cache: KnowledgeContentCache::default(),
+            notebook_cells_revision: 0,
+            markdown_preview_debounce: None,
+            markdown_preview_debounce_until: None,
             _title_subscription: title_subscription,
             _editor_subscription: editor_subscription,
             _search_subscription: search_subscription,
@@ -248,9 +421,57 @@ impl KnowledgeUi {
             _rename_folder_subscription: rename_folder_subscription,
         }
     }
+
+    fn set_markdown_preview(&mut self, content: &Arc<str>) {
+        self.content_cache.set_markdown_preview(content);
+    }
+
+    /// 取当前用于渲染的预览源；有防抖等待或源未变化时保留上一份 `SharedString`。
+    fn markdown_preview_source(&mut self, content: &Arc<str>) -> SharedString {
+        self.content_cache
+            .markdown_preview_source(content, self.markdown_preview_debounce_until.is_none())
+    }
+
+    fn notebook_preview_blocks(
+        &mut self,
+        content: &Arc<str>,
+        cells_revision: u64,
+    ) -> Rc<Vec<KnowledgePreviewBlock>> {
+        self.content_cache
+            .notebook_preview_blocks(content, cells_revision)
+    }
+
+    fn notebook_preview_list(&self) -> ListState {
+        self.content_cache.notebook_list.clone()
+    }
+
+    fn content_stats(&mut self, content: &Arc<str>) -> (usize, usize) {
+        self.content_cache.content_stats(content)
+    }
 }
 
 impl NavicatMain {
+    /// 编辑停顿后再刷新预览；旧计时器由 `until` 校验丢弃。
+    fn schedule_knowledge_preview_refresh(&mut self, cx: &mut Context<Self>) {
+        let until = Instant::now() + KNOWLEDGE_PREVIEW_DEBOUNCE;
+        self.knowledge_ui.markdown_preview_debounce_until = Some(until);
+        self.knowledge_ui.markdown_preview_debounce = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(KNOWLEDGE_PREVIEW_DEBOUNCE)
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                if this.knowledge_ui.markdown_preview_debounce_until != Some(until) {
+                    return;
+                }
+                this.knowledge_ui.markdown_preview_debounce_until = None;
+                this.knowledge_ui.markdown_preview_debounce = None;
+                let content = this.controller.state().knowledge.draft_content.clone();
+                this.knowledge_ui.set_markdown_preview(&content);
+                cx.notify();
+            });
+        }));
+    }
+
     fn open_knowledge_module(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_connection_browser = true;
         self.home_sidebar_visible = false;
@@ -400,6 +621,10 @@ impl NavicatMain {
         cx: &mut Context<Self>,
     ) {
         let knowledge = &self.controller.state().knowledge;
+        // 内置使用手册只读，不响应保存快捷键或命令。
+        if knowledge.selected_id.as_deref() == Some(fluxdb_core::BUILTIN_USER_GUIDE_ID) {
+            return;
+        }
         let needs_folder = knowledge.is_new
             && !knowledge.draft_folder_explicit
             && knowledge.document.is_some()
@@ -532,41 +757,53 @@ impl NavicatMain {
 
     /// 把 AppState 中的草稿同步到输入实体；Markdown 与 Notebook 共用同一个源码编辑器。
     fn sync_knowledge_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let knowledge = self.controller.state().knowledge.clone();
-        let valid_ids = knowledge
-            .documents
-            .iter()
-            .map(|document| document.id.as_str())
-            .chain(knowledge.selected_id.iter().map(String::as_str))
-            .collect::<BTreeSet<_>>();
+        let (valid_ids, mode, selected_id, title, content, search) = {
+            let knowledge = &self.controller.state().knowledge;
+            let valid_ids = knowledge
+                .documents
+                .iter()
+                .map(|document| document.id.as_str())
+                .chain(knowledge.selected_id.iter().map(String::as_str))
+                .chain(std::iter::once(fluxdb_core::BUILTIN_USER_GUIDE_ID))
+                .collect::<BTreeSet<_>>();
+            (
+                valid_ids,
+                knowledge.mode,
+                knowledge.selected_id.clone(),
+                knowledge.draft_title.clone(),
+                knowledge.draft_content.clone(),
+                knowledge.search_query.clone(),
+            )
+        };
         self.knowledge_ui
             .open_documents
             .retain(|id| valid_ids.contains(id.as_str()));
-        if knowledge.mode == KnowledgeMode::Document
-            && !self.knowledge_ui.show_list
-            && let Some(id) = knowledge.selected_id.clone()
+        let show_list = self.knowledge_ui.show_list;
+        if mode == KnowledgeMode::Document
+            && !show_list
+            && let Some(id) = selected_id
         {
             self.track_knowledge_document_tab(&id);
         }
-        let title = knowledge.draft_title.clone();
-        if self.knowledge_ui.title_input.read(cx).value() != title {
+        if self.knowledge_ui.title_input.read(cx).value().as_ref() != title.as_str() {
             self.knowledge_ui
                 .title_input
                 .update(cx, |input, cx| input.set_value(title, window, cx));
         }
-        let content = knowledge.draft_content.clone();
-        if self.knowledge_ui.editor.read(cx).value() != content {
-            self.knowledge_ui
-                .editor
-                .update(cx, |editor, cx| editor.set_value(content, window, cx));
+        if self.knowledge_ui.editor.read(cx).value().as_ref() != content.as_ref() {
+            self.knowledge_ui.editor.update(cx, |editor, cx| {
+                editor.set_value(content.clone(), window, cx)
+            });
         }
-        let search = knowledge.search_query.clone();
-        if self.knowledge_ui.search_input.read(cx).value() != search {
+        // 切换文档、保存等非逐键路径立即刷新预览，同时丢弃未触发的防抖计时器。
+        self.knowledge_ui.markdown_preview_debounce_until = None;
+        self.knowledge_ui.markdown_preview_debounce = None;
+        self.knowledge_ui.set_markdown_preview(&content);
+        if self.knowledge_ui.search_input.read(cx).value().as_ref() != search.as_str() {
             self.knowledge_ui
                 .search_input
                 .update(cx, |input, cx| input.set_value(search, window, cx));
         }
-
     }
 
     fn start_knowledge_cell_run(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -871,4 +1108,54 @@ fn knowledge_content(
         root = root.child(tabs_row);
     }
     root.child(body).into_any_element()
+}
+
+
+#[cfg(test)]
+mod knowledge_preview_cache_tests {
+    use super::*;
+
+    #[test]
+    fn debounce_keeps_previous_markdown_preview_until_allowed() {
+        let first: Arc<str> = "first line\n".repeat(8).into();
+        let second: Arc<str> = "second line\n".repeat(8).into();
+        let mut cache = KnowledgeContentCache::default();
+
+        assert_eq!(cache.markdown_preview_source(&first, true).as_ref(), &*first);
+        // 防抖等待中正文已变，仍返回上一份预览，TextView 不会逐键重解析。
+        assert_eq!(
+            cache.markdown_preview_source(&second, false).as_ref(),
+            &*first
+        );
+        assert_eq!(
+            cache.markdown_preview_source(&second, true).as_ref(),
+            &*second
+        );
+    }
+
+    #[test]
+    fn notebook_blocks_and_stats_reuse_unchanged_content() {
+        let first: Arc<str> = "note\n\n```sql\nselect 1\n```".into();
+        let second: Arc<str> = "note\n\n```sql\nselect 2\n```".into();
+        let mut cache = KnowledgeContentCache::default();
+
+        let blocks = cache.notebook_preview_blocks(&first, 0);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(cache.notebook_list.item_count(), 2);
+        assert!(Rc::ptr_eq(
+            &blocks,
+            &cache.notebook_preview_blocks(&first, 1)
+        ));
+        assert_eq!(cache.content_stats(&first), (25, 5));
+        assert_eq!(cache.content_stats(&first), (25, 5));
+
+        let next = cache.notebook_preview_blocks(&second, 1);
+        assert!(!Rc::ptr_eq(&blocks, &next));
+        assert_eq!(cache.notebook_list.item_count(), 2);
+        assert_eq!(cache.content_stats(&second), (25, 5));
+
+        let single: Arc<str> = "note only".into();
+        assert_eq!(cache.notebook_preview_blocks(&single, 1).len(), 1);
+        assert_eq!(cache.notebook_list.item_count(), 1);
+    }
 }

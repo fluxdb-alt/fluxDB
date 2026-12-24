@@ -700,3 +700,46 @@ fn format_bytes(bytes: u64) -> String {
         format!("{bytes} B")
     }
 }
+
+impl NavicatMain {
+    /// 首帧后后台拉取当前应用版本的内置使用手册；已同步版本只读本地 kv，不联网。
+    fn start_builtin_manual_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let storage = self.storage.clone();
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    fluxdb_app::fetch_builtin_manual(&storage, env!("CARGO_PKG_VERSION"))
+                })
+                .await;
+            let _ = view.update_in(cx, |this, window, cx| match result {
+                Ok(true) => {
+                    let selected_builtin = this
+                        .controller
+                        .state()
+                        .knowledge
+                        .selected_id
+                        .as_deref()
+                        == Some(fluxdb_core::BUILTIN_USER_GUIDE_ID);
+                    this.dispatch(AppCommand::RefreshKnowledgeDocuments, cx);
+                    if selected_builtin {
+                        this.dispatch(
+                            AppCommand::SelectKnowledgeDocument {
+                                id: fluxdb_core::BUILTIN_USER_GUIDE_ID.to_string(),
+                            },
+                            cx,
+                        );
+                    }
+                    this.sync_knowledge_inputs(window, cx);
+                    cx.notify();
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    target: "fluxdb_desktop",
+                    error = %error.message,
+                    "拉取内置使用手册失败，保留本地版本"
+                ),
+            });
+        });
+        self._manual_sync_task = Some(task);
+    }
+}

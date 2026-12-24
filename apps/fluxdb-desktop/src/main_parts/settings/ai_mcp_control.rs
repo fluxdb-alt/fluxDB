@@ -50,13 +50,16 @@ fn ai_mcp_control_panel(
     panel
 }
 
-/// 知识库只读授权面板：显式开关，默认关闭；关闭时不列出也不执行知识库工具。
+/// 知识库授权面板：只读与写入分别显式开关，默认关闭；写入依赖只读授权。
 fn ai_mcp_knowledge_panel(
     state: &AppState,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> GroupBox {
-    let enabled = default_mcp_profile(state).is_some_and(|profile| profile.knowledge_enabled);
+    let profile = default_mcp_profile(state);
+    let enabled = profile.is_some_and(|profile| profile.knowledge_enabled);
+    let write_enabled =
+        profile.is_some_and(|profile| profile.knowledge_enabled && profile.knowledge_write_enabled);
     let control = div()
         .flex()
         .items_center()
@@ -71,12 +74,34 @@ fn ai_mcp_knowledge_panel(
                 ),
         )
         .into_any_element();
-    settings_panel_group(tr("app.ai.mcp.knowledge"), colors).child(ai_policy_row(
-        &tr("app.ai.mcp.knowledge_title"),
-        &tr("app.ai.mcp.knowledge_help"),
-        control,
-        colors,
-    ))
+    let write_control = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            Switch::new("ai-mcp-knowledge-write-enabled")
+                .checked(write_enabled)
+                .disabled(!enabled)
+                .on_click(
+                    cx.listener(|this, checked, _, cx| {
+                        this.set_mcp_knowledge_write_enabled(*checked, cx)
+                    }),
+                ),
+        )
+        .into_any_element();
+    settings_panel_group(tr("app.ai.mcp.knowledge"), colors)
+        .child(ai_policy_row(
+            &tr("app.ai.mcp.knowledge_title"),
+            &tr("app.ai.mcp.knowledge_help"),
+            control,
+            colors,
+        ))
+        .child(ai_policy_row(
+            &tr("app.ai.mcp.knowledge_write_title"),
+            &tr("app.ai.mcp.knowledge_write_help"),
+            write_control,
+            colors,
+        ))
 }
 
 /// 当前默认 Profile；缺失表示还没初始化（进入页签时 `EnsureMcpControl` 会补建）。

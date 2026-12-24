@@ -742,7 +742,7 @@ impl<'a> TurnRunner<'a> {
                     plugin_digest: self.permission.plugin_digest.clone(),
                     globally_disabled_tools: self.permission.disabled_tools.clone(),
                     agent_allowed_tools: self.permission.agent_allowed_tools.clone(),
-                    policy: self.permission.policy,
+                    policy: kernel_policy_for_tool(&spec.id, self.permission.policy),
                     audit: Some(audit),
                 };
                 let mut automatic_approval = false;

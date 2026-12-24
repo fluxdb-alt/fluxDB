@@ -12,6 +12,7 @@ fn knowledge_search_view(
     let knowledge = &state.knowledge;
     let accent = colors.warning;
     let query_empty = knowledge.search_query.trim().is_empty();
+    let sag_document_count = knowledge.sag_participating_documents().count();
     let search_input = this.knowledge_ui.search_input.clone();
     let clear_disabled = query_empty && !knowledge.search_performed && !knowledge.searching;
     let highlight_terms = if query_empty {
@@ -69,7 +70,7 @@ fn knowledge_search_view(
                         .child(
                             tr("app.knowledge.search.scope_all").replace(
                                 "%{count}",
-                                &knowledge.documents.len().to_string(),
+                                &sag_document_count.to_string(),
                             ),
                         ),
                 )
@@ -384,12 +385,13 @@ fn knowledge_search_aside(knowledge: &KnowledgeState, colors: UiColors) -> Div {
     } else {
         "—".to_string()
     };
+    let sag_document_count = knowledge.sag_participating_documents().count();
     let scope_body = div()
         .flex()
         .flex_col()
         .child(knowledge_prop_row(
             tr("app.knowledge.search.aside_total_docs"),
-            knowledge.documents.len().to_string(),
+            sag_document_count.to_string(),
             colors,
         ))
         .child(knowledge_prop_row(
@@ -412,7 +414,7 @@ fn knowledge_search_aside(knowledge: &KnowledgeState, colors: UiColors) -> Div {
         );
 
     let mut docs_body = div().flex().flex_col();
-    if knowledge.documents.is_empty() {
+    if sag_document_count == 0 {
         docs_body = docs_body.child(
             div()
                 .py_1()
@@ -421,7 +423,7 @@ fn knowledge_search_aside(knowledge: &KnowledgeState, colors: UiColors) -> Div {
                 .child(tr("app.knowledge.search.aside_docs_empty")),
         );
     } else {
-        for document in &knowledge.documents {
+        for document in knowledge.sag_participating_documents() {
             docs_body = docs_body.child(
                 div()
                     .py_1()

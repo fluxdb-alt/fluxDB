@@ -56,6 +56,7 @@ impl NavicatMain {
             display_name: profile.display_name,
             enabled,
             knowledge_enabled: profile.knowledge_enabled,
+            knowledge_write_enabled: profile.knowledge_write_enabled,
             expected_revision: Some(profile.revision),
         };
         match self
@@ -83,6 +84,34 @@ impl NavicatMain {
             display_name: profile.display_name,
             enabled: profile.enabled,
             knowledge_enabled: enabled,
+            knowledge_write_enabled: profile.knowledge_write_enabled && enabled,
+            expected_revision: Some(profile.revision),
+        };
+        match self
+            .controller
+            .dispatch(AppCommand::SaveAiMcpServerProfile(input))
+        {
+            AppEvent::AiMcpServerProfileSaved { .. } => {}
+            AppEvent::AiSettingsError(message) => {
+                self.show_message(&message, AppMessageKind::Error, cx);
+                let _ = self.controller.dispatch(AppCommand::RefreshAiSettings);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 切换默认 Profile 的知识库写入授权：只在已允许只读访问时生效。
+    fn set_mcp_knowledge_write_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(profile) = self.ensure_mcp_profile(cx) else {
+            return;
+        };
+        let input = fluxdb_app::AiMcpServerProfileSaveInput {
+            id: Some(profile.id),
+            display_name: profile.display_name,
+            enabled: profile.enabled,
+            knowledge_enabled: profile.knowledge_enabled,
+            knowledge_write_enabled: enabled,
             expected_revision: Some(profile.revision),
         };
         match self

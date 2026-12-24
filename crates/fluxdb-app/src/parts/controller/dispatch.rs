@@ -49,6 +49,7 @@ impl AppController {
             | AppCommand::MoveKnowledgeDocument { .. }
             | AppCommand::MoveKnowledgeNode { .. }
             | AppCommand::ToggleKnowledgeFavorite { .. }
+            | AppCommand::SetKnowledgeDocumentSag { .. }
             | AppCommand::SelectKnowledgeDocument { .. }
             | AppCommand::SetKnowledgeTitle { .. }
             | AppCommand::SetKnowledgeContent { .. }

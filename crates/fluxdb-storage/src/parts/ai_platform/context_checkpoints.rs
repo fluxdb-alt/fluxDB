@@ -24,6 +24,7 @@ pub struct ContextCheckpointView {
     pub protected_items_json: String,
     pub source_hash: String,
     pub model_profile_id: Option<String>,
+    pub model_display_name: String,
     pub created_at_ms: i64,
 }
 
@@ -46,7 +47,8 @@ pub struct ContextCheckpointEdit {
 pub fn load_latest(conn: &Connection, session_id: &str) -> Result<Option<ContextCheckpointView>> {
     conn.query_row(
         "SELECT id, session_id, turn_id, generation, first_message_seq, last_message_seq,
-                summary_text, protected_items_json, source_hash, model_profile_id, created_at_ms
+                summary_text, protected_items_json, source_hash, model_profile_id,
+                model_display_name, created_at_ms
            FROM ai_context_checkpoints
           WHERE session_id=?1
           ORDER BY generation DESC
@@ -64,7 +66,8 @@ pub fn load_latest(conn: &Connection, session_id: &str) -> Result<Option<Context
                 protected_items_json: row.get(7)?,
                 source_hash: row.get(8)?,
                 model_profile_id: row.get(9)?,
-                created_at_ms: row.get(10)?,
+                model_display_name: row.get(10)?,
+                created_at_ms: row.get(11)?,
             })
         },
     )
@@ -107,11 +110,19 @@ pub fn insert(conn: &Connection, now_ms: i64, edit: &ContextCheckpointEdit) -> R
             "上下文摘要 generation 已改变或无进展",
         ));
     }
+    let model_display_name: String = tx
+        .query_row(
+            "SELECT COALESCE((SELECT display_name FROM ai_model_profiles WHERE id=?1), '')",
+            [edit.model_profile_id.as_deref()],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_error)?;
     tx.execute(
         "INSERT INTO ai_context_checkpoints
             (id, session_id, turn_id, generation, first_message_seq, last_message_seq,
-             summary_text, protected_items_json, source_hash, model_profile_id, created_at_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+             summary_text, protected_items_json, source_hash, model_profile_id,
+             model_display_name, created_at_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![
             edit.id,
             edit.session_id,
@@ -123,6 +134,7 @@ pub fn insert(conn: &Connection, now_ms: i64, edit: &ContextCheckpointEdit) -> R
             edit.protected_items_json,
             edit.source_hash,
             edit.model_profile_id,
+            model_display_name,
             now_ms,
         ],
     )

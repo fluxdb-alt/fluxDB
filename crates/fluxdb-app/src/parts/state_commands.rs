@@ -2154,6 +2154,11 @@ pub enum AppCommand {
     ToggleKnowledgeFavorite {
         id: String,
     },
+    /// 切换文档是否参与本地 SAG 检索。
+    SetKnowledgeDocumentSag {
+        id: String,
+        enabled: bool,
+    },
     /// 选择并加载一篇文档。
     SelectKnowledgeDocument {
         id: String,
@@ -2162,9 +2167,9 @@ pub enum AppCommand {
     SetKnowledgeTitle {
         title: String,
     },
-    /// 更新 Markdown 正文草稿。
+    /// 更新 Markdown 正文草稿；`Arc<str>` 让输入实体与状态共享大正文而不重复分配。
     SetKnowledgeContent {
-        content: String,
+        content: Arc<str>,
     },
     /// 切换知识库视图（文档 / 检索）。
     SetKnowledgeMode {

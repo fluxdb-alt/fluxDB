@@ -163,7 +163,7 @@ fn claim_ai_approved_call(
             plugin_digest: permission.plugin_digest.clone(),
             globally_disabled_tools: permission.disabled_tools.clone(),
             agent_allowed_tools: permission.agent_allowed_tools.clone(),
-            policy: permission.policy,
+            policy: kernel_policy_for_tool(&spec.id, permission.policy),
             audit: Some(facts.outcome),
         }),
         PermissionDecision::Deny { .. }

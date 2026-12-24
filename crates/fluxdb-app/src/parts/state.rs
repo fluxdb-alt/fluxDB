@@ -223,6 +223,8 @@ pub struct AiMcpServerProfileSaveInput {
     pub enabled: bool,
     /// Profile 是否允许外部 MCP 只读访问个人知识库；默认关闭。
     pub knowledge_enabled: bool,
+    /// Profile 是否允许外部 MCP 写入个人知识库；默认关闭，且依赖只读授权。
+    pub knowledge_write_enabled: bool,
     /// 新建忽略；编辑必须带上打开时的 revision 做对象级 CAS。
     pub expected_revision: Option<i64>,
 }
@@ -234,6 +236,7 @@ impl Default for AiMcpServerProfileSaveInput {
             display_name: String::new(),
             enabled: false,
             knowledge_enabled: false,
+            knowledge_write_enabled: false,
             expected_revision: None,
         }
     }
@@ -457,6 +460,8 @@ pub struct AiMcpServerProfileItem {
     pub enabled: bool,
     /// Profile 是否允许外部 MCP 只读访问个人知识库。
     pub knowledge_enabled: bool,
+    /// Profile 是否允许外部 MCP 写入个人知识库。
+    pub knowledge_write_enabled: bool,
     pub revision: i64,
 }
 
@@ -3001,6 +3006,8 @@ pub struct AppController {
     /// 端点最近一次启动失败的原因（端口占用等）；成功启动或关闭开关时清空。
     /// 用于设置页把「未开启」与「启动失败」区分开。
     mcp_http_error: Arc<Mutex<Option<String>>>,
+    /// 主窗口注入的 MCP UI 动作槽；端点重启时共享同一槽，不丢失宿主能力。
+    mcp_ui_actions: crate::McpUiActionSlot,
     /// 知识库深度检索的取消标志（按 generation 共享给后台任务）。
     knowledge_search_cancel: Arc<Mutex<Option<(u64, fluxdb_core::CancelFlag)>>>,
 }

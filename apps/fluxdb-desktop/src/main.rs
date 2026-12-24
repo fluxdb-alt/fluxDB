@@ -146,6 +146,7 @@ include!("main_parts/foundation.rs");
 include!("main_parts/task_center.rs");
 include!("main_parts/selectable_styled_text.rs");
 include!("main_parts/theme_registry.rs");
+include!("main_parts/github_markdown.rs");
 include!("main_parts/shortcuts.rs");
 include!("main_parts/editor_component.rs");
 include!("main_parts/sql_editor_adapter.rs");

@@ -2,6 +2,9 @@
 //
 // 文档正文只保存用户内容；索引与检索在存储层生成，不进入模型上下文或日志。
 
+/// 内置 FluxDB 使用手册的固定文档 id；只读、不进用户文档列表。
+pub const BUILTIN_USER_GUIDE_ID: &str = "builtin-user-guide";
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeDocumentKind {
@@ -67,9 +70,16 @@ pub struct KnowledgeDocumentSummary {
     pub folder_id: Option<String>,
     #[serde(default)]
     pub favorite: bool,
+    /// 是否参与本地 SAG 检索；旧数据默认参与。
+    #[serde(default = "default_sag_enabled")]
+    pub sag_enabled: bool,
     /// 同一父级内的排序序号，升序展示。
     #[serde(default)]
     pub sort_order: i64,
+}
+
+fn default_sag_enabled() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

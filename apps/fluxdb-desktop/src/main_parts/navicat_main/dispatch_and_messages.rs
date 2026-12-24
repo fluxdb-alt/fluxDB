@@ -14,8 +14,15 @@ impl NavicatMain {
         {
             self.discard_settings_preview(cx);
         }
-        let previous_query_history = self.controller.state().query_history.clone();
-        let previous_redis_history = self.controller.state().redis_workbench_history.clone();
+        // 知识库正文/标题编辑不会改查询历史；跳过逐键克隆整份历史，避免大历史下输入卡顿。
+        let track_history = !matches!(
+            &command,
+            AppCommand::SetKnowledgeContent { .. } | AppCommand::SetKnowledgeTitle { .. }
+        );
+        let previous_query_history = track_history
+            .then(|| self.controller.state().query_history.clone());
+        let previous_redis_history = track_history
+            .then(|| self.controller.state().redis_workbench_history.clone());
         let previous_tabs = self
             .controller
             .state()
@@ -44,7 +51,10 @@ impl NavicatMain {
             // 标签结构变化立即落盘；草稿文本在退出时统一保存。
             self.save_workspace_snapshot();
         }
-        if !self.popout_window && self.controller.state().query_history != previous_query_history {
+        if !self.popout_window
+            && let Some(previous) = &previous_query_history
+            && self.controller.state().query_history != *previous
+        {
             let _ = self.storage.save_query_history(
                 &self
                     .controller
@@ -55,7 +65,10 @@ impl NavicatMain {
                     .collect::<Vec<_>>(),
             );
         }
-        if !self.popout_window && self.controller.state().redis_workbench_history != previous_redis_history {
+        if !self.popout_window
+            && let Some(previous) = &previous_redis_history
+            && self.controller.state().redis_workbench_history != *previous
+        {
             let _ = self.storage.save_redis_workbench_history(
                 &self
                     .controller
@@ -964,6 +977,10 @@ impl NavicatMain {
                     result_editor.as_ref(),
                     cx,
                 );
+            }
+            AppEvent::KnowledgeChanged => {
+                self.knowledge_ui.notebook_cells_revision =
+                    self.knowledge_ui.notebook_cells_revision.wrapping_add(1);
             }
             AppEvent::QueryCompletionsLoaded(_tab_id, _pane_id, _request_seq, _result) => {
                 // 新编辑器改由内部 provider 异步驱动补全，宿主不再分发 QueryCompletionsLoaded 事件；

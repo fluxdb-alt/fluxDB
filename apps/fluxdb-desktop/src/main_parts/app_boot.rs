@@ -105,12 +105,21 @@ fn main() {
             // 从空连接启动：首启不注入 demo 假连接，侧边栏真实连接完全来自持久化存储，
             // 无持久连接时保持为空（空连接不造假数据显示）。
             let mut controller = AppController::new();
+            // MCP 端点跑在应用进程内，外部调用的 UI 动作由主窗口持续消费。
+            let (mcp_ui_actions_tx, mcp_ui_actions_rx) = fluxdb_app::ui_action_channel(16);
+            controller.install_mcp_ui_actions(Arc::new(mcp_ui_actions_tx));
             controller.set_completion_index_storage(storage.clone());
             controller.set_ai_storage(storage.clone());
             // 大字段完整内容的受控存储：连接器外置与详情分段读取共用。
             controller.set_cell_content_storage(storage.clone());
             // 首帧后加载 AI 设置列表，避免阻塞开窗；空列表由设置页给出空状态。
             let _ = controller.dispatch(AppCommand::RefreshAiSettings);
+            // 本地先写入随包手册，保证离线首启可用；联网更新在首帧后后台进行。
+            if let Err(error) =
+                fluxdb_app::ensure_bundled_manual(&storage, env!("CARGO_PKG_VERSION"))
+            {
+                tracing::warn!(error = %error.message, "初始化内置使用手册失败");
+            }
             // 工作台知识库模块统计需要文档列表；只读刷新，不打开知识库标签。
             let _ = controller.dispatch(AppCommand::RefreshKnowledgeDocuments);
             controller.set_er_model_storage(storage.clone());
@@ -160,8 +169,13 @@ fn main() {
                     install_close_to_tray(window, cx);
                     #[cfg(not(target_os = "macos"))]
                     install_close_quit_confirm(window, cx);
-                    let view =
-                        cx.new(|cx| navicat_main_new(window, cx, controller, storage, theme_mode));
+                    let view = cx.new(|cx| {
+                        let mut main =
+                            navicat_main_new(window, cx, controller, storage, theme_mode);
+                        main.mcp_ui_actions = Some(mcp_ui_actions_rx);
+                        main
+                    });
+                    view.update(cx, |this, cx| this.start_mcp_ui_action_pump(window, cx));
                     // 调试入口：首帧后聚焦请求体并打开查找/替换面板（仅 debug 构建，用于截图验证）。
                     if cfg!(debug_assertions)
                         && let Ok(mode) = std::env::var("FLUXDB_DEBUG_BODY_SEARCH")
@@ -3388,6 +3402,10 @@ fn navicat_main_new(
         theme_mode,
         update_ui: UpdateUiState::default(),
         update_auto_check_pending: auto_check_updates,
+        manual_sync_pending: true,
+        _manual_sync_task: None,
+        mcp_ui_actions: None,
+        _mcp_ui_action_pump: None,
         update_cancel: Arc::new(AtomicBool::new(false)),
         update_downloaded_bytes: Arc::new(AtomicU64::new(0)),
         update_total_bytes: Arc::new(AtomicU64::new(0)),

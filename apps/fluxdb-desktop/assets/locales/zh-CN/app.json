@@ -1527,7 +1527,7 @@
       "not_found": "模型不存在，可能已被删除",
       "delete_title": "删除模型",
       "delete_confirm_prefix": "确认删除",
-      "delete_confirm_detail": "模型配置及保存的 API Key 将一并删除，无法撤销。被默认设置、Agent 或历史会话引用的模型不能删除。",
+      "delete_confirm_detail": "模型配置及保存的 API Key 将一并删除，无法撤销。被默认设置或 Agent 引用的模型不能删除；历史会话不受影响。",
       "delete_action": "删除",
       "delete_failed": "删除模型失败，请刷新后重试",
       "deleted": "模型已删除"
@@ -1634,7 +1634,6 @@
         "editor": "编辑器",
         "knowledge": "知识库",
         "file": "文件",
-        "docs": "文档",
         "context": "引用",
         "result": "结果",
         "toolbox": "工具箱",
@@ -1701,14 +1700,14 @@
         "file_search_content": "搜索已授权附件正文",
         "file_read": "读取已授权附件正文",
         "context_read": "读取已授权引用",
-        "docs_search": "检索内置 FluxDB 产品文档",
-        "docs_read": "按小节读取内置产品文档正文",
         "plan_update": "更新公开执行计划",
         "mongo_read_documents": "有界读取已授权 MongoDB 集合页的文档快照，不重新查询数据库",
         "knowledge_read_document": "有界读取已授权知识库页面文档快照，不重新查询存储",
         "knowledge_search_results": "有界读取已授权知识库页面检索结果快照，不重新检索",
         "knowledge_mcp_search": "检索本地个人知识库 SAG2 索引，返回文档片段；不访问数据库连接",
         "knowledge_mcp_read_document": "按字符区间读取本地个人知识库文档正文；Notebook 返回 Markdown 与 fenced SQL",
+        "knowledge_mcp_list_folders": "列出本地个人知识库文件夹及完整路径，获取写入所需的 folder_id",
+        "knowledge_mcp_write_document": "新建、覆盖或追加本地个人知识库 Markdown 文档；不传 folder_id 放根目录",
         "http_search_requests": "搜索当前授权范围内已保存的 HTTP 请求（仅元数据）",
         "http_describe_request": "查看已保存 HTTP 请求的脱敏详情与可发送性",
         "http_send_request": "发送已保存 HTTP 请求；非只读方法属于写入风险",
@@ -1828,7 +1827,9 @@
       "http_source_removed": "HTTP 数据源已移除",
       "knowledge": "个人知识库授权",
       "knowledge_title": "允许外部 MCP 只读访问知识库",
-      "knowledge_help": "授权后外部客户端可检索个人知识库并读取文档正文；不开放编辑、删除或 SQL Notebook 执行。默认关闭。"
+      "knowledge_help": "授权后外部客户端可检索个人知识库、读取文档正文并列出文件夹；不开放 SQL Notebook 执行。默认关闭。",
+      "knowledge_write_title": "允许外部 MCP 写入知识库",
+      "knowledge_write_help": "授权后外部客户端可新建、更新或追加 Markdown 文档；不开放删除。需先开启只读授权，默认关闭。"
     },
     "policy": {
       "title": "安全策略",
@@ -6997,7 +6998,7 @@
     "storage_error_034": "计价不能为负",
     "storage_error_035": "Endpoint 不能包含凭据、查询串或控制字符",
     "storage_error_036": "模型不存在，请刷新列表",
-    "storage_error_037": "模型仍被默认设置、Agent 或历史会话引用，请先解除引用；历史会话引用的模型可改为停用",
+    "storage_error_037": "模型仍被默认设置或 Agent 引用，请先解除引用",
     "storage_error_038": "模型已变化，请刷新后重试",
     "storage_error_039": "模型已存在，请使用编辑",
     "storage_error_040": "当前认证方式不需要 API Key",
@@ -8124,6 +8125,7 @@
     "sidebar": {
       "title": "知识库",
       "group": "个人知识库",
+      "manual": "使用手册",
       "all_documents": "全部文档",
       "recent": "最近编辑",
       "favorites": "收藏",
@@ -8151,6 +8153,8 @@
       "save_tooltip": "保存并更新索引",
       "add_favorite": "加入收藏",
       "remove_favorite": "取消收藏",
+      "add_sag": "加入 SAG 检索",
+      "remove_sag": "移出 SAG 检索",
       "delete": "删除"
     },
     "delete": {
@@ -8185,8 +8189,12 @@
       "index": "SAG 索引",
       "index_location": "索引位置",
       "index_local": "本地",
+      "index_participation": "SAG 参与",
+      "index_participated": "已参与",
+      "index_excluded": "未参与",
       "index_update": "索引更新",
       "index_on_save": "保存时重建",
+      "index_paused": "不更新",
       "ai_boundary": "AI 上下文边界",
       "ai_boundary_note": "正文与检索片段不会预填进 AI 首条消息；仅在本页授权后由只读工具按需读取。"
     },
@@ -8217,7 +8225,7 @@
       "aside_mode_value": "本地索引 + 可选决策模型",
       "aside_docs": "文档清单",
       "aside_docs_empty": "还没有文档",
-      "aside_docs_note": "保存的文档会自动参与本地检索。",
+      "aside_docs_note": "保存的文档默认自动参与本地检索，可在「已参与 SAG」中移出。",
       "aside_boundary": "知识库索引保存在本地；凭据、密码和连接敏感配置不入库。只有授权的文档片段会被只读工具按需读取。"
     },
     "notebook": {
@@ -8241,6 +8249,9 @@
       "folder_move_failed": "移动文件夹失败",
       "move_failed": "移动失败",
       "folder_delete_failed": "删除文件夹失败",
+      "sag_added": "已加入 SAG 检索",
+      "sag_removed": "已移出 SAG 检索，文档仍保留",
+      "sag_update_failed": "更新 SAG 参与状态失败",
       "imported": "导入完成"
     },
     "folder_menu": {
@@ -8279,9 +8290,9 @@
       "inline_confirm": "↵ 确认"
     },
     "import": {
-      "choose_files": "选择要导入的 Markdown、Notebook 或 zip 文件",
+      "choose_files": "选择要导入的 Markdown 文件或文件夹",
       "failed": "导入失败：%{error}",
-      "empty": "未找到可导入的文件（支持 .md、.markdown、.txt、.json、.zip）"
+      "empty": "未找到可导入的 Markdown 文件（支持 .md、.markdown）"
     },
     "export": {
       "exported": "已导出到 %{path}",

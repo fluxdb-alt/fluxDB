@@ -38,7 +38,7 @@ fn localize_backend_storage_error_text(text: &str) -> Option<String> {
         "计价不能为负" => "app.backend_error.storage_error_034",
         "Endpoint 不能包含凭据、查询串或控制字符" => "app.backend_error.storage_error_035",
         "模型不存在，请刷新列表" => "app.backend_error.storage_error_036",
-        "模型仍被默认设置、Agent 或历史会话引用，请先解除引用；历史会话引用的模型可改为停用" => "app.backend_error.storage_error_037",
+        "模型仍被默认设置或 Agent 引用，请先解除引用" => "app.backend_error.storage_error_037",
         "模型已变化，请刷新后重试" => "app.backend_error.storage_error_038",
         "模型已存在，请使用编辑" => "app.backend_error.storage_error_039",
         "当前认证方式不需要 API Key" => "app.backend_error.storage_error_040",

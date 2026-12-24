@@ -40,6 +40,10 @@ impl Render for NavicatMain {
             self.update_auto_check_pending = false;
             self.start_update_check(false, cx);
         }
+        if self.manual_sync_pending {
+            self.manual_sync_pending = false;
+            self.start_builtin_manual_sync(window, cx);
+        }
         // 调试入口：首帧后打开模型弹框（需要 window 创建 Input 实体；仅 debug 构建会置位）。
         if self.ai_model_dialog_debug_pending && self.ai_model_dialog.is_none() {
             self.ai_model_dialog_debug_pending = false;

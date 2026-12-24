@@ -174,17 +174,9 @@ fn ai_chat_part_text(part: &fluxdb_app::AiConversationPart) -> String {
         .unwrap_or_default()
 }
 
-/// 统一的 Markdown 正文样式：跟随组件主题配色，正文 12px、行高 18px。
+/// 统一的 GitHub 风格 Markdown 正文：固定明暗配色，正文 12px、行高 18px，
+/// 标题/表格/代码块按 14px 基准等比例缩放。
 ///
-/// 代码块/表格/链接的配色与边框由 gpui-component 主题（已由宿主
-/// `apply_component_theme_colors` 对齐 UiColors）提供，这里只调正文尺寸与前景色。
-fn ai_chat_markdown_style(view: TextView, colors: UiColors) -> TextView {
-    view.selectable(true)
-        .text_size(ui_text_size(12.))
-        .line_height(ui_text_size(18.))
-        .text_color(colors.text)
-}
-
 /// 用稳定 id 渲染一段 Markdown 源文本（用户消息/已完成的助手正文）。
 ///
 /// 用外层 `div` 承载 debug selector：`TextView` 的 `debug_selector` 只影响它自己
@@ -200,7 +192,7 @@ fn ai_chat_markdown_source(
             let selector = selector.clone();
             move || selector.to_string()
         })
-        .child(ai_chat_markdown_style(TextView::markdown(id, source), colors))
+        .child(github_markdown_view(id, source, colors, 12., 18.))
         .into_any_element()
 }
 
@@ -213,7 +205,12 @@ fn ai_chat_markdown_stream(
 ) -> gpui::AnyElement {
     div()
         .debug_selector(|| "ai-chat-stream-text".into())
-        .child(ai_chat_markdown_style(TextView::new(view), colors))
+        .child(style_github_markdown_view(
+            MarkdownTextView::new(view),
+            colors,
+            12.,
+            18.,
+        ))
         .into_any_element()
 }
 

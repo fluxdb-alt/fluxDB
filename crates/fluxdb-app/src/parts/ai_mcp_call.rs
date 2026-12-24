@@ -143,6 +143,8 @@ impl McpExecutionService {
                 }
                 Err(error) => return McpCallOutcome::failure(error),
             }
+        } else if is_knowledge_tool {
+            policy.write_allowed = self.knowledge_write_enabled;
         } else if !target_str.is_empty() {
             match self.datasources.resolve(target_str) {
                 Ok(handle) => {
@@ -170,6 +172,7 @@ impl McpExecutionService {
         // 允许读写也不放开结构/管理类写入：DDL、GRANT、脚本/管理命令仍按内核白名单拒绝。
         if effective_risk == fluxdb_core::ToolRisk::Write
             && !is_http_tool
+            && !is_knowledge_tool
             && let Err(error) = self.validate_data_write(internal_id, &prepared)
         {
             return McpCallOutcome::failure(error);

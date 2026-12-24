@@ -64,7 +64,12 @@ impl AppController {
             handle.stop();
             slot.take();
         }
-        match crate::mcp_http_host::start(storage, crate::DEFAULT_MCP_PROFILE_ID, port) {
+        match crate::mcp_http_host::start(
+            storage,
+            crate::DEFAULT_MCP_PROFILE_ID,
+            port,
+            Arc::clone(&self.mcp_ui_actions),
+        ) {
             Ok(handle) => {
                 *slot = Some(handle);
                 if let Ok(mut error) = self.mcp_http_error.lock() {
@@ -487,6 +492,7 @@ pub fn refresh_ai_settings(
             display_name: profile.display_name,
             enabled: profile.enabled,
             knowledge_enabled: crate::profile_knowledge_enabled(&profile.options_json),
+            knowledge_write_enabled: crate::profile_knowledge_write_enabled(&profile.options_json),
             revision: profile.revision,
         })
         .collect();
@@ -1229,6 +1235,7 @@ pub fn save_ai_mcp_server_profile(
             "Server Profile 名称不能为空",
         ));
     }
+    let knowledge_write_enabled = input.knowledge_enabled && input.knowledge_write_enabled;
     let options_json = if let Some(id) = &input.id {
         let existing = with_ai_storage(storage, |conn| {
             fluxdb_storage::ai_platform::mcp_server::load_server_profile(conn, id)
@@ -1237,9 +1244,11 @@ pub fn save_ai_mcp_server_profile(
             .as_ref()
             .map(|profile| profile.options_json.as_str())
             .unwrap_or("{}");
-        crate::set_profile_knowledge_enabled(base, input.knowledge_enabled)
+        let options = crate::set_profile_knowledge_enabled(base, input.knowledge_enabled);
+        crate::set_profile_knowledge_write_enabled(&options, knowledge_write_enabled)
     } else {
-        crate::set_profile_knowledge_enabled("{}", input.knowledge_enabled)
+        let options = crate::set_profile_knowledge_enabled("{}", input.knowledge_enabled);
+        crate::set_profile_knowledge_write_enabled(&options, knowledge_write_enabled)
     };
     let edit = ServerProfileEdit {
         id: input.id.clone().unwrap_or_else(|| new_entity_id("mcp-server")),
@@ -1260,6 +1269,7 @@ pub fn save_ai_mcp_server_profile(
         display_name: saved.display_name,
         enabled: saved.enabled,
         knowledge_enabled: crate::profile_knowledge_enabled(&saved.options_json),
+        knowledge_write_enabled: crate::profile_knowledge_write_enabled(&saved.options_json),
         revision: saved.revision,
     };
     // 新建 push、编辑就地替换 revision，避免整页重载闪烁。

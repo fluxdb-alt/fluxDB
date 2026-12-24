@@ -1,12 +1,15 @@
-//! 个人知识库持久化：文档存储与 SAG2 v10 本地索引委托。
+//! 个人知识库持久化：文档元数据在 SQLite，正文以文件存磁盘，SAG2 v10 本地索引委托。
 //!
 //! 索引随文档保存事务重建；检索默认在本地 FTS5 完成，也可由应用层注入决策模型评分。
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use fluxdb_core::{
-    ConnectionId, KnowledgeDocument, KnowledgeDocumentKind, KnowledgeDocumentSummary,
-    KnowledgeFolder, KnowledgeSearchHit, Result,
+    BUILTIN_USER_GUIDE_ID, ConnectionId, KnowledgeDocument, KnowledgeDocumentKind,
+    KnowledgeDocumentSummary, KnowledgeFolder, KnowledgeSearchHit, Result,
 };
 
 use crate::sqlite::sqlite_error;
@@ -14,6 +17,12 @@ use crate::sqlite::sqlite_error;
 pub use fluxdb_sag2::{
     ScoreCandidate as KnowledgeScoreCandidate, ScoreRequest as KnowledgeScoreRequest,
 };
+
+/// 知识库正文目录名，位于 SQLite 数据库所在目录下。
+const KNOWLEDGE_DIR: &str = "knowledge";
+/// kv 中记录内置手册已同步的应用版本；与当前版本一致时启动不再拉取。
+const BUILTIN_MANUAL_VERSION_KEY: &str = "knowledge.builtin_manual.version";
+const BUILTIN_MANUAL_IMAGES_VERSION_KEY: &str = "knowledge.builtin_manual.images_version";
 
 /// 检索片段高亮词项：与本地索引使用同一套分词与停用词规则。
 pub fn search_highlight_terms(query: &str) -> Vec<String> {
@@ -25,10 +34,11 @@ CREATE TABLE IF NOT EXISTS knowledge_documents (
     id         TEXT PRIMARY KEY,
     title      TEXT NOT NULL,
     kind       TEXT NOT NULL,
-    content    TEXT NOT NULL,
+    file_path  TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     folder_id  TEXT,
     favorite   INTEGER NOT NULL DEFAULT 0,
+    sag_enabled INTEGER NOT NULL DEFAULT 1,
     connection_id INTEGER,
     sort_order INTEGER NOT NULL DEFAULT 0
 );
@@ -45,16 +55,121 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<()> {
     fluxdb_sag2::ensure_schema(conn).map_err(sqlite_error)
 }
 
+/// 数据库所在目录（知识库正文相对路径的根）；内存库没有文件位置，直接报错。
+fn storage_root(conn: &Connection) -> Result<PathBuf> {
+    let db_file: String = conn
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name = 'main'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_error)?;
+    if db_file.is_empty() {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "知识库文件存储需要磁盘数据库",
+        ));
+    }
+    Path::new(&db_file)
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, "无法解析知识库存储目录")
+        })
+}
+
+/// 文档 id 只允许安全字符，避免正文文件名越出知识库目录。
+fn document_file_relative(id: &str, kind: KnowledgeDocumentKind) -> Result<String> {
+    let valid = !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    if !valid {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "知识库文档 id 含非法字符",
+        ));
+    }
+    let extension = match kind {
+        KnowledgeDocumentKind::Markdown => "md",
+        KnowledgeDocumentKind::Notebook => "json",
+    };
+    Ok(format!("{KNOWLEDGE_DIR}/{id}.{extension}"))
+}
+
+/// 解析数据库里记录的相对路径，只接受知识库目录下的普通路径。
+fn document_file_path(conn: &Connection, relative: &str) -> Result<PathBuf> {
+    let path = Path::new(relative);
+    let mut components = path.components();
+    let valid = !path.is_absolute()
+        && matches!(components.next(), Some(Component::Normal(first)) if first == KNOWLEDGE_DIR)
+        && components.all(|component| matches!(component, Component::Normal(_)));
+    if !valid {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "知识库文档路径无效",
+        ));
+    }
+    Ok(storage_root(conn)?.join(path))
+}
+
+fn write_document_file(conn: &Connection, relative: &str, content: &str) -> Result<()> {
+    let path = document_file_path(conn, relative)?;
+    let parent = path.parent().ok_or_else(|| {
+        fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, "无法解析知识库文档路径")
+    })?;
+    fs::create_dir_all(parent).map_err(|error| {
+        fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, error.to_string())
+    })?;
+    // 先写同目录临时文件再原子替换，避免写入中断留下半截正文。
+    let temp = parent.join(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    fs::write(&temp, content)
+        .and_then(|()| fs::rename(&temp, &path))
+        .map_err(|error| {
+            let _ = fs::remove_file(&temp);
+            fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, error.to_string())
+        })
+}
+
+fn read_document_file(conn: &Connection, relative: &str) -> Result<String> {
+    let path = document_file_path(conn, relative)?;
+    fs::read_to_string(&path).map_err(|error| {
+        fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            format!("读取知识库文档失败：{error}"),
+        )
+    })
+}
+
+fn remove_document_file(conn: &Connection, relative: &str) {
+    let Ok(path) = document_file_path(conn, relative) else {
+        tracing::warn!(path = relative, "知识库文档路径无效，跳过删除正文文件");
+        return;
+    };
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "删除知识库正文文件失败");
+        }
+    }
+}
+
 pub fn list_documents(conn: &Connection) -> Result<Vec<KnowledgeDocumentSummary>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, title, kind, updated_at, folder_id, favorite, sort_order
+            "SELECT id, title, kind, updated_at, folder_id, favorite, sag_enabled, sort_order
                FROM knowledge_documents
+              WHERE id != ?1
               ORDER BY updated_at DESC, id ASC",
         )
         .map_err(sqlite_error)?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map(params![BUILTIN_USER_GUIDE_ID], |row| {
             let kind: String = row.get(2)?;
             Ok((
                 row.get::<_, String>(0)?,
@@ -63,7 +178,8 @@ pub fn list_documents(conn: &Connection) -> Result<Vec<KnowledgeDocumentSummary>
                 row.get::<_, i64>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, i64>(5)? != 0,
-                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(6)? != 0,
+                row.get::<_, i64>(7)?,
             ))
         })
         .map_err(sqlite_error)?
@@ -72,7 +188,7 @@ pub fn list_documents(conn: &Connection) -> Result<Vec<KnowledgeDocumentSummary>
     Ok(rows
         .into_iter()
         .map(
-            |(id, title, kind, updated_at, folder_id, favorite, sort_order)| {
+            |(id, title, kind, updated_at, folder_id, favorite, sag_enabled, sort_order)| {
                 KnowledgeDocumentSummary {
                     id,
                     title,
@@ -80,6 +196,7 @@ pub fn list_documents(conn: &Connection) -> Result<Vec<KnowledgeDocumentSummary>
                     updated_at,
                     folder_id,
                     favorite,
+                    sag_enabled,
                     sort_order,
                 }
             },
@@ -125,36 +242,86 @@ pub fn save_folder(conn: &Connection, folder: &KnowledgeFolder) -> Result<()> {
 }
 
 pub fn load_document(conn: &Connection, id: &str) -> Result<Option<KnowledgeDocument>> {
-    conn.query_row(
-        "SELECT id, title, kind, content, updated_at, folder_id, favorite, connection_id
-           FROM knowledge_documents
-          WHERE id = ?1",
-        params![id],
-        |row| {
-            let kind: String = row.get(2)?;
-            Ok(KnowledgeDocument {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                kind: KnowledgeDocumentKind::parse(&kind).unwrap_or_default(),
-                content: row.get(3)?,
-                updated_at: row.get(4)?,
-                folder_id: row.get(5)?,
-                favorite: row.get::<_, i64>(6)? != 0,
-                connection_id: row
-                    .get::<_, Option<i64>>(7)?
-                    .map(|id| ConnectionId(id as u64)),
-            })
-        },
-    )
-    .optional()
-    .map_err(sqlite_error)
+    let row = conn
+        .query_row(
+            "SELECT id, title, kind, file_path, updated_at, folder_id, favorite, connection_id
+               FROM knowledge_documents
+              WHERE id = ?1",
+            params![id],
+            |row| {
+                let kind: String = row.get(2)?;
+                Ok((
+                    KnowledgeDocument {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        kind: KnowledgeDocumentKind::parse(&kind).unwrap_or_default(),
+                        content: String::new(),
+                        updated_at: row.get(4)?,
+                        folder_id: row.get(5)?,
+                        favorite: row.get::<_, i64>(6)? != 0,
+                        connection_id: row
+                            .get::<_, Option<i64>>(7)?
+                            .map(|id| ConnectionId(id as u64)),
+                    },
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sqlite_error)?;
+    let Some((mut document, file_path)) = row else {
+        return Ok(None);
+    };
+    document.content = read_document_file(conn, &file_path)?;
+    Ok(Some(document))
 }
 
 pub fn save_document(conn: &Connection, document: &KnowledgeDocument) -> Result<()> {
+    if document.id == BUILTIN_USER_GUIDE_ID {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "内置使用手册为只读文档，不能修改",
+        ));
+    }
+    save_document_inner(conn, document)
+}
+
+/// 保存内置使用手册（固定 id、只读），供启动同步使用。
+pub fn save_builtin_document(
+    conn: &Connection,
+    title: &str,
+    content: &str,
+    updated_at: i64,
+) -> Result<()> {
+    let document = KnowledgeDocument {
+        id: BUILTIN_USER_GUIDE_ID.to_string(),
+        title: title.to_string(),
+        kind: KnowledgeDocumentKind::Markdown,
+        content: content.to_string(),
+        updated_at,
+        folder_id: None,
+        favorite: false,
+        connection_id: None,
+    };
+    save_document_inner(conn, &document)
+}
+
+fn save_document_inner(conn: &Connection, document: &KnowledgeDocument) -> Result<()> {
+    let file_path = document_file_relative(&document.id, document.kind)?;
+    let previous_path: Option<String> = conn
+        .query_row(
+            "SELECT file_path FROM knowledge_documents WHERE id = ?1",
+            params![document.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_error)?;
+    // 正文先落文件再写元数据与索引；磁盘写失败时不改动数据库。
+    write_document_file(conn, &file_path, &document.content)?;
     let tx = conn.unchecked_transaction().map_err(sqlite_error)?;
     tx.execute(
         "INSERT INTO knowledge_documents
-             (id, title, kind, content, updated_at, folder_id, favorite, connection_id, sort_order)
+             (id, title, kind, file_path, updated_at, folder_id, favorite, connection_id, sort_order)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
              COALESCE((
                  SELECT MAX(sort_order) FROM (
@@ -166,7 +333,7 @@ pub fn save_document(conn: &Connection, document: &KnowledgeDocument) -> Result<
          ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
              kind = excluded.kind,
-             content = excluded.content,
+             file_path = excluded.file_path,
              updated_at = excluded.updated_at,
              folder_id = excluded.folder_id,
              favorite = excluded.favorite,
@@ -175,7 +342,7 @@ pub fn save_document(conn: &Connection, document: &KnowledgeDocument) -> Result<
             document.id,
             document.title,
             document.kind.as_str(),
-            document.content,
+            file_path,
             document.updated_at,
             document.folder_id,
             i64::from(document.favorite),
@@ -183,9 +350,26 @@ pub fn save_document(conn: &Connection, document: &KnowledgeDocument) -> Result<
         ],
     )
     .map_err(sqlite_error)?;
-    fluxdb_sag2::index_document(&tx, &document.id, &document.title, &document.index_text())
+    let sag_enabled: bool = tx
+        .query_row(
+            "SELECT sag_enabled FROM knowledge_documents WHERE id = ?1",
+            params![document.id],
+            |row| Ok(row.get::<_, i64>(0)? != 0),
+        )
         .map_err(sqlite_error)?;
-    tx.commit().map_err(sqlite_error)
+    if sag_enabled {
+        fluxdb_sag2::index_document(&tx, &document.id, &document.title, &document.index_text())
+            .map_err(sqlite_error)?;
+    } else {
+        fluxdb_sag2::delete_document(&tx, &document.id).map_err(sqlite_error)?;
+    }
+    tx.commit().map_err(sqlite_error)?;
+    if let Some(previous_path) = previous_path
+        && previous_path != file_path
+    {
+        remove_document_file(conn, &previous_path);
+    }
+    Ok(())
 }
 
 /// 删除文件夹及其子孙文件夹，同时清理其中文档与 SAG 索引。
@@ -207,7 +391,7 @@ pub fn delete_folder_tree(conn: &Connection, folder_id: &str) -> Result<()> {
             }
         }
     }
-    let document_ids = list_documents(&tx)?
+    let document_files = list_documents(&tx)?
         .into_iter()
         .filter(|document| {
             document
@@ -216,8 +400,19 @@ pub fn delete_folder_tree(conn: &Connection, folder_id: &str) -> Result<()> {
                 .is_some_and(|id| folder_ids.contains(id))
         })
         .map(|document| document.id)
-        .collect::<Vec<_>>();
-    for id in &document_ids {
+        .map(|id| -> Result<(String, Option<String>)> {
+            let file_path = tx
+                .query_row(
+                    "SELECT file_path FROM knowledge_documents WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_error)?;
+            Ok((id, file_path))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (id, _) in &document_files {
         fluxdb_sag2::delete_document(&tx, id).map_err(sqlite_error)?;
         tx.execute("DELETE FROM knowledge_documents WHERE id = ?1", params![id])
             .map_err(sqlite_error)?;
@@ -226,7 +421,13 @@ pub fn delete_folder_tree(conn: &Connection, folder_id: &str) -> Result<()> {
         tx.execute("DELETE FROM knowledge_folders WHERE id = ?1", params![id])
             .map_err(sqlite_error)?;
     }
-    tx.commit().map_err(sqlite_error)
+    tx.commit().map_err(sqlite_error)?;
+    for (_, file_path) in document_files {
+        if let Some(file_path) = file_path {
+            remove_document_file(conn, &file_path);
+        }
+    }
+    Ok(())
 }
 
 /// 同一父级内下一个排序序号；文件夹与文档共用序列。
@@ -282,6 +483,12 @@ pub fn apply_node_layout(
 }
 
 pub fn set_document_folder(conn: &Connection, id: &str, folder_id: Option<&str>) -> Result<()> {
+    if id == BUILTIN_USER_GUIDE_ID {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "内置使用手册为只读文档，不能修改",
+        ));
+    }
     conn.execute(
         "UPDATE knowledge_documents SET folder_id = ?2 WHERE id = ?1",
         params![id, folder_id],
@@ -295,6 +502,12 @@ pub fn set_document_connection(
     id: &str,
     connection_id: Option<ConnectionId>,
 ) -> Result<()> {
+    if id == BUILTIN_USER_GUIDE_ID {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "内置使用手册为只读文档，不能修改",
+        ));
+    }
     conn.execute(
         "UPDATE knowledge_documents SET connection_id = ?2 WHERE id = ?1",
         params![id, connection_id.map(|id| id.0 as i64)],
@@ -304,6 +517,12 @@ pub fn set_document_connection(
 }
 
 pub fn set_document_favorite(conn: &Connection, id: &str, favorite: bool) -> Result<()> {
+    if id == BUILTIN_USER_GUIDE_ID {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "内置使用手册为只读文档，不能修改",
+        ));
+    }
     conn.execute(
         "UPDATE knowledge_documents SET favorite = ?2 WHERE id = ?1",
         params![id, i64::from(favorite)],
@@ -312,12 +531,94 @@ pub fn set_document_favorite(conn: &Connection, id: &str, favorite: bool) -> Res
     Ok(())
 }
 
+/// 查询文档是否参与本地 SAG 检索；文档不存在返回 `None`。
+pub fn document_sag_enabled(conn: &Connection, id: &str) -> Result<Option<bool>> {
+    conn.query_row(
+        "SELECT sag_enabled FROM knowledge_documents WHERE id = ?1",
+        params![id],
+        |row| Ok(row.get::<_, i64>(0)? != 0),
+    )
+    .optional()
+    .map_err(sqlite_error)
+}
+
+/// 切换文档是否参与 SAG 检索；关闭时清理索引，开启时按当前正文重建索引。
+///
+/// 不改 `updated_at`，也不触碰正文文件。
+pub fn set_document_sag_enabled(conn: &Connection, id: &str, enabled: bool) -> Result<()> {
+    if id == BUILTIN_USER_GUIDE_ID {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "内置使用手册为只读文档，不能修改",
+        ));
+    }
+    let tx = conn.unchecked_transaction().map_err(sqlite_error)?;
+    let changed = tx
+        .execute(
+            "UPDATE knowledge_documents SET sag_enabled = ?2 WHERE id = ?1",
+            params![id, i64::from(enabled)],
+        )
+        .map_err(sqlite_error)?;
+    if changed != 1 {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "文档不存在或已删除",
+        ));
+    }
+    if enabled {
+        let document = load_document(&tx, id)?.ok_or_else(|| {
+            fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, "文档不存在或已删除")
+        })?;
+        fluxdb_sag2::index_document(&tx, &document.id, &document.title, &document.index_text())
+            .map_err(sqlite_error)?;
+    } else {
+        fluxdb_sag2::delete_document(&tx, id).map_err(sqlite_error)?;
+    }
+    tx.commit().map_err(sqlite_error)
+}
+
 pub fn delete_document(conn: &Connection, id: &str) -> Result<()> {
+    if id == BUILTIN_USER_GUIDE_ID {
+        return Err(fluxdb_core::Error::new(
+            fluxdb_core::ErrorKind::Internal,
+            "内置使用手册为只读文档，不能删除",
+        ));
+    }
+    let file_path: Option<String> = conn
+        .query_row(
+            "SELECT file_path FROM knowledge_documents WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_error)?;
     let tx = conn.unchecked_transaction().map_err(sqlite_error)?;
     fluxdb_sag2::delete_document(&tx, id).map_err(sqlite_error)?;
     tx.execute("DELETE FROM knowledge_documents WHERE id = ?1", params![id])
         .map_err(sqlite_error)?;
-    tx.commit().map_err(sqlite_error)
+    tx.commit().map_err(sqlite_error)?;
+    if let Some(file_path) = file_path {
+        remove_document_file(conn, &file_path);
+    }
+    Ok(())
+}
+
+/// 已同步的内置使用手册应用版本；缺失表示尚未从远端拉取成功。
+pub fn builtin_manual_version(conn: &Connection) -> Result<Option<String>> {
+    crate::sqlite::get_json(conn, BUILTIN_MANUAL_VERSION_KEY)
+}
+
+pub fn set_builtin_manual_version(conn: &Connection, version: &str) -> Result<()> {
+    crate::sqlite::put_json(conn, BUILTIN_MANUAL_VERSION_KEY, &version)
+}
+
+/// 已同步的内置使用手册图片版本；缺失表示当前版本图片尚未全部下载完成。
+pub fn builtin_manual_images_version(conn: &Connection) -> Result<Option<String>> {
+    crate::sqlite::get_json(conn, BUILTIN_MANUAL_IMAGES_VERSION_KEY)
+}
+
+pub fn set_builtin_manual_images_version(conn: &Connection, version: &str) -> Result<()> {
+    crate::sqlite::put_json(conn, BUILTIN_MANUAL_IMAGES_VERSION_KEY, &version)
 }
 
 pub fn search_documents(
@@ -397,10 +698,20 @@ fn snippet_around(content: &str, query_lower: &str, terms: &[String], max_chars:
 mod tests {
     use super::*;
 
+    fn test_conn(tag: &str) -> (Connection, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "fluxdb-knowledge-store-{tag}-{}",
+            rand::random::<u64>()
+        ));
+        let conn = crate::sqlite::open(&root).expect("open disk sqlite");
+        ensure_schema(&conn).expect("schema");
+        (conn, root)
+    }
+
     #[test]
     fn save_indexes_and_searches_markdown_and_notebook() {
-        let conn = Connection::open_in_memory().expect("open memory sqlite");
-        ensure_schema(&conn).expect("schema");
+        let (conn, root) = test_conn("save");
+        let markdown_path = root.join("knowledge").join("doc-1.md");
         let markdown = KnowledgeDocument {
             id: "doc-1".into(),
             title: "连接排障".into(),
@@ -413,6 +724,14 @@ mod tests {
             connection_id: None,
         };
         save_document(&conn, &markdown).expect("save markdown");
+        assert_eq!(
+            fs::read_to_string(&markdown_path).expect("markdown file"),
+            markdown.content
+        );
+        let loaded = load_document(&conn, "doc-1")
+            .expect("load markdown")
+            .expect("exists");
+        assert_eq!(loaded.content, markdown.content);
         let hits = search_documents(&conn, "防火墙", 10).expect("search");
         assert!(!hits.is_empty());
         assert_eq!(hits[0].document_id, "doc-1");
@@ -465,12 +784,14 @@ mod tests {
             .expect("count sag chunks");
         assert_eq!(sag_documents, 0);
         assert_eq!(sag_chunks, 0);
+        assert!(!root.join("knowledge").join("doc-2.json").exists());
+        drop(conn);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn folders_and_favorites_round_trip() {
-        let conn = Connection::open_in_memory().expect("open memory sqlite");
-        ensure_schema(&conn).expect("schema");
+        let (conn, root) = test_conn("folders");
         save_folder(
             &conn,
             &KnowledgeFolder {
@@ -514,12 +835,13 @@ mod tests {
             .expect("load")
             .expect("exists");
         assert_eq!(loaded.connection_id, Some(ConnectionId(12)));
+        drop(conn);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn delete_folder_tree_removes_descendants_documents_and_sag() {
-        let conn = Connection::open_in_memory().expect("memory db");
-        ensure_schema(&conn).expect("schema");
+        let (conn, root) = test_conn("delete-tree");
         let parent = KnowledgeFolder {
             id: "folder-parent".into(),
             name: "parent".into(),
@@ -556,5 +878,81 @@ mod tests {
             .expect("sag chunks");
         assert_eq!(sag_documents, 0);
         assert_eq!(sag_chunks, 0);
+        assert!(!root.join("knowledge").join("doc-in-child.md").exists());
+        drop(conn);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sag_participation_toggle_persists_across_save_and_rebuilds_index() {
+        let (conn, root) = test_conn("sag-toggle");
+        let mut document = KnowledgeDocument {
+            id: "doc-sag".into(),
+            title: "SAG 开关".into(),
+            kind: KnowledgeDocumentKind::Markdown,
+            content: "alpha beta gamma".into(),
+            updated_at: 1,
+            folder_id: None,
+            favorite: false,
+            connection_id: None,
+        };
+        save_document(&conn, &document).expect("save document");
+        assert!(document_sag_enabled(&conn, "doc-sag").expect("flag") == Some(true));
+        assert!(
+            !search_documents(&conn, "alpha", 10)
+                .expect("search")
+                .is_empty()
+        );
+
+        set_document_sag_enabled(&conn, "doc-sag", false).expect("exclude");
+        assert_eq!(
+            document_sag_enabled(&conn, "doc-sag").expect("flag"),
+            Some(false)
+        );
+        assert!(
+            search_documents(&conn, "alpha", 10)
+                .expect("search")
+                .is_empty()
+        );
+        assert_eq!(
+            list_documents(&conn).expect("summaries")[0].sag_enabled,
+            false
+        );
+        assert!(
+            load_document(&conn, "doc-sag")
+                .expect("load")
+                .expect("document kept")
+                .content
+                .contains("alpha")
+        );
+        let sag_documents: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sag2_documents", [], |row| row.get(0))
+            .expect("sag docs");
+        assert_eq!(sag_documents, 0);
+
+        // 再次保存保留退出状态，不会自动重新入索引。
+        document.content = "alpha beta delta".into();
+        document.updated_at = 2;
+        save_document(&conn, &document).expect("save excluded");
+        assert_eq!(
+            document_sag_enabled(&conn, "doc-sag").expect("flag"),
+            Some(false)
+        );
+        assert!(
+            search_documents(&conn, "delta", 10)
+                .expect("search")
+                .is_empty()
+        );
+
+        set_document_sag_enabled(&conn, "doc-sag", true).expect("include");
+        assert_eq!(
+            document_sag_enabled(&conn, "doc-sag").expect("flag"),
+            Some(true)
+        );
+        let hits = search_documents(&conn, "delta", 10).expect("search");
+        assert_eq!(hits[0].document_id, "doc-sag");
+        assert_eq!(hits[0].document_title, "SAG 开关");
+        drop(conn);
+        let _ = fs::remove_dir_all(root);
     }
 }

@@ -54,6 +54,18 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     (
+        "knowledge.mcp_list_folders",
+        "knowledge",
+        "List local personal knowledge base folders with stable IDs and full paths",
+        false,
+    ),
+    (
+        "knowledge.mcp_write_document",
+        "knowledge",
+        "Create, replace, or append a local personal knowledge base Markdown document",
+        true,
+    ),
+    (
         "file.search",
         "file",
         "Find authorized attachments",
@@ -75,18 +87,6 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
         "context.read",
         "context",
         "Read an authorized reference",
-        false,
-    ),
-    (
-        "docs.search",
-        "docs",
-        "Search bundled FluxDB product documentation",
-        false,
-    ),
-    (
-        "docs.read",
-        "docs",
-        "Read a bounded section of bundled FluxDB product documentation",
         false,
     ),
     (
@@ -386,12 +386,12 @@ mod ai_tool_management_tests {
             "knowledge.search_results",
             "knowledge.mcp_search",
             "knowledge.mcp_read_document",
+            "knowledge.mcp_list_folders",
+            "knowledge.mcp_write_document",
             "file.read",
             "file.search",
             "file.search_content",
             "context.read",
-            "docs.search",
-            "docs.read",
             "plan.update",
         ] {
             assert!(ids.contains(&id), "{id}");
@@ -408,7 +408,12 @@ mod ai_tool_management_tests {
 
     #[test]
     fn knowledge_live_tools_belong_to_internal_agent_catalog() {
-        for id in ["knowledge.mcp_search", "knowledge.mcp_read_document"] {
+        for id in [
+            "knowledge.mcp_search",
+            "knowledge.mcp_read_document",
+            "knowledge.mcp_list_folders",
+            "knowledge.mcp_write_document",
+        ] {
             assert!(AI_AGENT_TOOL_CATALOG.iter().any(|entry| entry.0 == id), "{id}");
             assert!(
                 !AI_MCP_ONLY_TOOL_CATALOG
@@ -455,7 +460,6 @@ mod ai_tool_management_tests {
             "editor.search",
             "er.propose_relationships",
             "file.read",
-            "docs.search",
             "operation.status",
         ]
         .into_iter()
@@ -484,7 +488,7 @@ mod ai_tool_management_tests {
         ] {
             assert!(!ids.contains(&hidden), "database tool should be removed: {hidden}");
         }
-        for kept in ["file.read", "docs.search", "operation.status"] {
+        for kept in ["file.read", "operation.status"] {
             assert!(ids.contains(&kept), "non-database tool should remain: {kept}");
         }
     }

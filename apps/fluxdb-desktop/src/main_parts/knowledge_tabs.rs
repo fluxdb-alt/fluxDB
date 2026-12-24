@@ -19,10 +19,11 @@ fn knowledge_second_tabs(
         .open_documents
         .iter()
         .filter(|id| {
-            knowledge
-                .documents
-                .iter()
-                .any(|document| &document.id == *id)
+            *id == fluxdb_core::BUILTIN_USER_GUIDE_ID
+                || knowledge
+                    .documents
+                    .iter()
+                    .any(|document| &document.id == *id)
                 || active_document.is_some_and(|document| &document.id == *id)
         })
         .cloned()
@@ -63,6 +64,14 @@ fn knowledge_second_tabs(
             .map(|document| (document.title.clone(), document.kind))
             .or_else(|| {
                 draft_document.map(|document| (document.title.clone(), document.kind))
+            })
+            .or_else(|| {
+                (id == fluxdb_core::BUILTIN_USER_GUIDE_ID).then(|| {
+                    (
+                        tr("app.knowledge.sidebar.manual").to_string(),
+                        fluxdb_core::KnowledgeDocumentKind::Markdown,
+                    )
+                })
             })
         else {
             continue;
