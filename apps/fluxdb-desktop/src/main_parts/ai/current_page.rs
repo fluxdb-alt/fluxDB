@@ -36,6 +36,7 @@ impl NavicatMain {
             editor_grant: None,
             data_grant: None,
             mongo_grant: None,
+            knowledge_grant: None,
         };
         let Some(tab) = self.ai_context_source_tab() else {
             return page;
@@ -452,6 +453,41 @@ impl NavicatMain {
                             filter: collection.applied_query.filter.clone(),
                         });
                     }
+                }
+            }
+            TabKind::Knowledge(_) => {
+                // 知识库页只给模式、选中文档元数据与检索状态；正文与检索片段不进首条消息，
+                // 发送时登记快照，由 knowledge.read_document / knowledge.search_results 按需读取。
+                page.kind = PageContextKind::Knowledge;
+                let knowledge = &self.controller.state().knowledge;
+                page.details = serde_json::json!({
+                    "mode": match knowledge.mode {
+                        fluxdb_app::KnowledgeMode::Document => "document",
+                        fluxdb_app::KnowledgeMode::Search => "search",
+                    },
+                    "selected_id": knowledge.selected_id,
+                    "title": knowledge.draft_title.chars().take(512).collect::<String>(),
+                    "document_kind": knowledge.document_kind().as_str(),
+                    "dirty": knowledge.dirty,
+                    "document_count": knowledge.documents.len(),
+                    "notebook_cell_count": knowledge.cells.len(),
+                    "search_query": knowledge.search_query.chars().take(512).collect::<String>(),
+                    "searching": knowledge.searching,
+                    "search_performed": knowledge.search_performed,
+                    "search_result_count": knowledge.search_results.len(),
+                    "loading": knowledge.loading,
+                    "saving": knowledge.saving,
+                    "error": knowledge.error.as_ref().map(|error| error.message.chars().take(512).collect::<String>()),
+                    "read_scope": "只含模式、文档元数据与检索状态；文档正文与检索片段经只读工具按需读取，本页引用不构成额外授权",
+                });
+                page.snapshot.notes = vec![
+                    "知识库正文与检索片段不进入首条消息；工具只读取发送时快照".into(),
+                ];
+                if sending {
+                    page.knowledge_grant = fluxdb_app::knowledge_page_grant_from_state(
+                        page.reference_id(),
+                        knowledge,
+                    );
                 }
             }
             TabKind::RedisWorkbench(workbench) => {

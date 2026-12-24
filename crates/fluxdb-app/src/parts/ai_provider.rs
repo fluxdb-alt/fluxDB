@@ -129,8 +129,11 @@ fn emit_host_model_event(
             return Err(fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal,
                 "模型未声明工具能力却返回工具调用"));
         }
-        let host_id = mapper.to_host(&call.tool_id).ok_or_else(||
-            fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, "模型返回了未注册的工具"))?;
+        // 未识别的工具名不在这里中断整轮：交给主循环按未注册工具生成受控
+        // tool_result，让模型看到错误后可重新选择工具。
+        let host_id = mapper
+            .to_host(&call.tool_id)
+            .unwrap_or(call.tool_id.as_str());
         emit(&fluxdb_core::ModelEvent::ToolCallRequested(fluxdb_core::ToolCallRequest {
             provider_call_id: call.provider_call_id.clone(),
             tool_id: host_id.into(),
@@ -175,11 +178,11 @@ impl ToolNameMapper {
             .map(|(_, provider)| provider.as_str())
     }
 
-    /// Provider 名称 → 宿主 ID（回程只认宿主 ID）。
+    /// Provider 名称 → 宿主 ID；同时兼容模型直接返回宿主 ID 的情况。
     pub fn to_host(&self, provider_name: &str) -> Option<&str> {
         self.pairs
             .iter()
-            .find(|(_, provider)| provider == provider_name)
+            .find(|(host, provider)| provider == provider_name || host == provider_name)
             .map(|(host, _)| host.as_str())
     }
 }
@@ -516,5 +519,55 @@ impl fluxdb_core::GenerationProvider for HttpChatProvider {
             if let Some(error) = mapping_error { return Err(error); }
             result
         })
+    }
+}
+
+#[cfg(test)]
+mod tool_name_mapper_tests {
+    use super::*;
+
+    fn descriptor(id: &str) -> fluxdb_core::ToolDescriptor {
+        fluxdb_core::ToolDescriptor {
+            id: id.into(),
+            version: 1,
+            description: String::new(),
+            risk: fluxdb_core::ToolRisk::Read,
+            input_schema_json: r#"{"type":"object"}"#.into(),
+        }
+    }
+
+    #[test]
+    fn mapper_accepts_provider_and_host_names() {
+        let mapper = ToolNameMapper::new(&[descriptor("knowledge.mcp_search")]).expect("mapper");
+        assert_eq!(
+            mapper.to_provider("knowledge.mcp_search"),
+            Some("knowledge_mcp_search")
+        );
+        assert_eq!(
+            mapper.to_host("knowledge_mcp_search"),
+            Some("knowledge.mcp_search")
+        );
+        assert_eq!(
+            mapper.to_host("knowledge.mcp_search"),
+            Some("knowledge.mcp_search")
+        );
+        assert_eq!(mapper.to_host("knowledge.unknown"), None);
+    }
+
+    #[test]
+    fn unknown_tool_call_is_forwarded_for_controlled_rejection() {
+        let mapper = ToolNameMapper::new(&[descriptor("knowledge.mcp_search")]).expect("mapper");
+        let event = fluxdb_core::ModelEvent::ToolCallRequested(fluxdb_core::ToolCallRequest {
+            provider_call_id: "call-1".into(),
+            tool_id: "model.hallucinated_tool".into(),
+            arguments_json: "{}".into(),
+        });
+        let mut forwarded = Vec::new();
+        emit_host_model_event(&event, &mapper, true, &mut |event| forwarded.push(event.clone()))
+            .expect("unknown tool should be forwarded");
+        let fluxdb_core::ModelEvent::ToolCallRequested(call) = &forwarded[0] else {
+            panic!("expected tool call event");
+        };
+        assert_eq!(call.tool_id, "model.hallucinated_tool");
     }
 }

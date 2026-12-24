@@ -1,68 +1,92 @@
 /// 内置 Agent 工具；数据库/Redis 工具同时供 MCP 使用，产物工具不对外暴露。
 /// 第二列是稳定分组码，第三列是未知工具 id 的英文兜底；已知 id 走 `ai_tool_text` 翻译。
 pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
-    ("page.find_table", "common", "Find tables by name, table comment, or column name across saved SQL connections without reading rows", false),
-    ("page.browse_objects", "common", "Expand configured SQL connections in the sidebar and discover real objects", false),
-    ("page.open_table", "common", "Open a discovered table without querying rows", false),
-    ("page.query_table", "common", "Fill visible filters and optionally query the table page once", false),
+    ("page.find_table", "page", "Find tables by name, table comment, or column name across saved SQL connections without reading rows", false),
+    ("page.browse_objects", "page", "Expand configured SQL connections in the sidebar and discover real objects", false),
+    ("page.open_table", "page", "Open a discovered table without querying rows", false),
+    ("page.query_table", "page", "Fill visible filters and optionally query the table page once", false),
     (
         "editor.apply_edit",
-        "common",
+        "editor",
         "Replace the explicitly authorized SQL editor range without executing SQL",
         false,
     ),
     (
         "editor.search",
-        "common",
+        "editor",
         "Search the authorized editor snapshot",
         false,
     ),
     (
         "editor.read_range",
-        "common",
+        "editor",
         "Read a bounded range of the authorized editor",
         false,
     ),
     (
         "page.read_rows",
-        "common",
+        "page",
         "Read bounded rows from the authorized page snapshot",
         false,
     ),
     (
+        "knowledge.read_document",
+        "knowledge",
+        "Read a bounded character range from the authorized knowledge page document snapshot",
+        false,
+    ),
+    (
+        "knowledge.search_results",
+        "knowledge",
+        "Read bounded search results from the authorized knowledge page snapshot",
+        false,
+    ),
+    (
+        "knowledge.mcp_search",
+        "knowledge",
+        "Search the local personal knowledge base SAG2 index; returns document snippets without touching database connections",
+        false,
+    ),
+    (
+        "knowledge.mcp_read_document",
+        "knowledge",
+        "Read a bounded character range of a local knowledge base document; notebooks are returned as Markdown with fenced SQL",
+        false,
+    ),
+    (
+        "knowledge.mcp_list_folders",
+        "knowledge",
+        "List local personal knowledge base folders with stable IDs and full paths",
+        false,
+    ),
+    (
+        "knowledge.mcp_write_document",
+        "knowledge",
+        "Create, replace, or append a local personal knowledge base Markdown document",
+        true,
+    ),
+    (
         "file.search",
-        "common",
+        "file",
         "Find authorized attachments",
         false,
     ),
     (
         "file.search_content",
-        "common",
+        "file",
         "Search authorized attachment content",
         false,
     ),
     (
         "file.read",
-        "common",
+        "file",
         "Read an authorized attachment",
         false,
     ),
     (
         "context.read",
-        "common",
+        "context",
         "Read an authorized reference",
-        false,
-    ),
-    (
-        "docs.search",
-        "common",
-        "Search bundled FluxDB product documentation",
-        false,
-    ),
-    (
-        "docs.read",
-        "common",
-        "Read a bounded section of bundled FluxDB product documentation",
         false,
     ),
     (
@@ -97,37 +121,37 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "plan.update",
-        "common",
+        "plan",
         "Update the public execution plan",
         false,
     ),
     (
         "connections.list",
-        "common",
+        "connection",
         "List authorized connection resources",
         false,
     ),
     (
         "toolbox.inspect",
-        "common",
+        "toolbox",
         "Inspect live non-sensitive host state",
         false,
     ),
     (
         "toolbox.search",
-        "common",
+        "toolbox",
         "Search long-tail operations without loading their schemas",
         false,
     ),
     (
         "toolbox.load",
-        "common",
+        "toolbox",
         "Load selected operation schemas for the current turn",
         false,
     ),
     (
         "config.propose",
-        "common",
+        "config",
         "Allow toolbox-loaded configuration actions; persistence still requires confirmation",
         true,
     ),
@@ -205,13 +229,13 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "result.read_page",
-        "common",
+        "result",
         "Read a result snapshot already obtained",
         false,
     ),
     (
         "diagnostics.read_turns",
-        "common",
+        "diagnostics",
         "Read redacted failure facts from recent turns (terminal state, stage, error code, timing, failing tool)",
         false,
     ),
@@ -236,12 +260,9 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
 ];
 
 /// 仅 MCP 提供的工具仍受全局开关控制，不进入内置 Agent 的配置。
-///
-/// 关系/路径工具对外复用同名内部 ID（`db.get_relationships` / `db.find_join_paths`），
-/// 因此它们的全局开关与内置 AI 是同一份，无需在此重复列出。
 pub const AI_MCP_ONLY_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[(
     "operation.status",
-    "common",
+    "operation",
     "Query the current caller's operation status, including unknown results after interruption",
     false,
 )];
@@ -251,6 +272,43 @@ pub fn is_known_ai_tool(id: &str) -> bool {
         .iter()
         .chain(AI_MCP_ONLY_TOOL_CATALOG)
         .any(|item| item.0 == id)
+}
+
+/// 工具在运行时进入模型目录的方式。
+///
+/// `Core` 常驻；`Scene` 仅在对应连接、模块或页面授权装配时出现；`Deferred`
+/// 默认隐藏，必须由 `toolbox.search` / `toolbox.load` 显式加载。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AiToolExposure {
+    Core,
+    Scene,
+    Deferred,
+}
+
+/// 根据工具 id 与分组码给出暴露层级；分组码只用于管理页展示和模块过滤。
+pub fn ai_tool_exposure(id: &str, group: &str) -> AiToolExposure {
+    if id.starts_with("http.")
+        || matches!(
+            id,
+            "plan.update" | "er.propose_relationships" | "diagnostics.read_turns"
+        )
+        || group == "artifact"
+    {
+        AiToolExposure::Deferred
+    } else if matches!(group, "sql" | "toolbox" | "connection" | "knowledge" | "result") {
+        AiToolExposure::Core
+    } else {
+        AiToolExposure::Scene
+    }
+}
+
+/// 该工具是否默认隐藏、需要经 toolbox 延迟加载。
+pub fn ai_tool_is_deferred(id: &str) -> bool {
+    AI_AGENT_TOOL_CATALOG
+        .iter()
+        .chain(AI_MCP_ONLY_TOOL_CATALOG)
+        .find(|entry| entry.0 == id)
+        .is_some_and(|(id, group, _, _)| ai_tool_exposure(id, group) == AiToolExposure::Deferred)
 }
 
 /// 数据库模块关闭时需要隐藏/拒绝的工具：SQL、关系、Redis、MongoDB，
@@ -268,6 +326,11 @@ pub fn ai_tool_requires_database(id: &str, group: &str) -> bool {
 /// HTTP 模块关闭时需要隐藏/拒绝的工具。
 pub fn ai_tool_requires_http(id: &str) -> bool {
     id.starts_with("http.")
+}
+
+/// 知识库模块关闭时需要隐藏/拒绝的工具。
+pub fn ai_tool_requires_knowledge(id: &str) -> bool {
+    id.starts_with("knowledge.")
 }
 
 /// 按工具 id 从内置目录取分组后判定是否依赖数据库模块。
@@ -319,12 +382,16 @@ mod ai_tool_management_tests {
             "editor.search",
             "page.read_rows",
             "mongo.read_documents",
+            "knowledge.read_document",
+            "knowledge.search_results",
+            "knowledge.mcp_search",
+            "knowledge.mcp_read_document",
+            "knowledge.mcp_list_folders",
+            "knowledge.mcp_write_document",
             "file.read",
             "file.search",
             "file.search_content",
             "context.read",
-            "docs.search",
-            "docs.read",
             "plan.update",
         ] {
             assert!(ids.contains(&id), "{id}");
@@ -340,6 +407,49 @@ mod ai_tool_management_tests {
     }
 
     #[test]
+    fn knowledge_live_tools_belong_to_internal_agent_catalog() {
+        for id in [
+            "knowledge.mcp_search",
+            "knowledge.mcp_read_document",
+            "knowledge.mcp_list_folders",
+            "knowledge.mcp_write_document",
+        ] {
+            assert!(AI_AGENT_TOOL_CATALOG.iter().any(|entry| entry.0 == id), "{id}");
+            assert!(
+                !AI_MCP_ONLY_TOOL_CATALOG
+                    .iter()
+                    .any(|entry| entry.0 == id),
+                "{id}"
+            );
+            assert!(ai_tool_requires_knowledge(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn catalog_groups_use_specific_names_and_expose_deferred_http() {
+        assert!(
+            AI_AGENT_TOOL_CATALOG
+                .iter()
+                .chain(AI_MCP_ONLY_TOOL_CATALOG)
+                .all(|(_, group, _, _)| *group != "common")
+        );
+        assert_eq!(
+            ai_tool_exposure("db.describe_object", "sql"),
+            AiToolExposure::Core
+        );
+        assert_eq!(
+            ai_tool_exposure("page.find_table", "page"),
+            AiToolExposure::Scene
+        );
+        assert_eq!(
+            ai_tool_exposure("http.search_requests", "http"),
+            AiToolExposure::Deferred
+        );
+        assert!(ai_tool_is_deferred("http.send_request"));
+        assert!(!ai_tool_is_deferred("db.run"));
+    }
+
+    #[test]
     fn removing_database_tools_keeps_non_database_tools() {
         let specs = [
             "db.run",
@@ -350,7 +460,6 @@ mod ai_tool_management_tests {
             "editor.search",
             "er.propose_relationships",
             "file.read",
-            "docs.search",
             "operation.status",
         ]
         .into_iter()
@@ -379,7 +488,7 @@ mod ai_tool_management_tests {
         ] {
             assert!(!ids.contains(&hidden), "database tool should be removed: {hidden}");
         }
-        for kept in ["file.read", "docs.search", "operation.status"] {
+        for kept in ["file.read", "operation.status"] {
             assert!(ids.contains(&kept), "non-database tool should remain: {kept}");
         }
     }

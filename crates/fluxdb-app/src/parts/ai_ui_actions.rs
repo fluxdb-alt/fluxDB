@@ -103,6 +103,10 @@ pub trait UiActionSink: Send + Sync {
     fn submit(&self, action: UiAction) -> Result<(), UiActionError>;
 }
 
+/// MCP 端点启动早于主窗口装配，因此共享一个可后置注入的 UI 动作槽，调用时再读取。
+pub type McpUiActionSlot =
+    std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<dyn UiActionSink>>>>;
+
 pub struct UiActionSender {
     sender: mpsc::SyncSender<UiAction>,
 }

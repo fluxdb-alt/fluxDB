@@ -90,6 +90,7 @@ pub fn create_schema(conn: &Connection) -> Result<i64> {
     crate::http_global_params::ensure_schema(conn)?;
     crate::workspace_store::ensure_schema(conn)?;
     crate::ai_platform::ensure_schema(conn)?;
+    crate::knowledge_store::ensure_schema(conn)?;
     let version = if fresh {
         crate::migrations::stamp_latest(conn)?;
         crate::migrations::LATEST_VERSION

@@ -61,7 +61,7 @@ pub fn start_request(conn: &Connection, now: i64, request: &UsageRequest) -> Res
             "计量请求归属或任务状态无效",
         ));
     }
-    super::models::load_model(&tx, &request.model_profile_id)?;
+    let model = super::models::load_model(&tx, &request.model_profile_id)?;
     let policy_id: Option<String> = tx
         .query_row(
             "SELECT a.budget_policy_id FROM ai_sessions s JOIN ai_agents a ON a.id=s.agent_id WHERE s.id=?1",
@@ -86,13 +86,14 @@ pub fn start_request(conn: &Connection, now: i64, request: &UsageRequest) -> Res
     }
     tx.execute(
         "INSERT INTO ai_usage_ledger(id,session_id,turn_id,request_id,attempt,model_profile_id,
-            budget_policy_id,purpose,measurement,title,created_at_ms,updated_at_ms)
-         VALUES(?1,?2,?3,?1,1,?4,?5,?6,'pending',?7,?8,?8)",
+            model_display_name,budget_policy_id,purpose,measurement,title,created_at_ms,updated_at_ms)
+         VALUES(?1,?2,?3,?1,1,?4,?5,?6,?7,'pending',?8,?9,?9)",
         params![
             request.request_id,
             request.session_id,
             request.turn_id,
             request.model_profile_id,
+            model.display_name,
             policy_id,
             request.purpose,
             request.title,
@@ -169,7 +170,8 @@ pub fn finish_request(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageDigest {
     pub purpose: String,
-    pub model_profile_id: String,
+    pub model_profile_id: Option<String>,
+    pub model_display_name: String,
     pub attempt: i64,
     pub measurement: String,
     pub total_tokens: Option<i64>,
@@ -181,7 +183,7 @@ pub struct UsageDigest {
 pub fn list_digests_for_turn(conn: &Connection, turn_id: &str) -> Result<Vec<UsageDigest>> {
     let mut stmt = conn
         .prepare(
-            "SELECT purpose, model_profile_id, attempt, measurement, total_tokens
+            "SELECT purpose, model_profile_id, model_display_name, attempt, measurement, total_tokens
                FROM ai_usage_ledger WHERE turn_id=?1
               ORDER BY created_at_ms, id",
         )
@@ -191,9 +193,10 @@ pub fn list_digests_for_turn(conn: &Connection, turn_id: &str) -> Result<Vec<Usa
             Ok(UsageDigest {
                 purpose: row.get(0)?,
                 model_profile_id: row.get(1)?,
-                attempt: row.get(2)?,
-                measurement: row.get(3)?,
-                total_tokens: row.get(4)?,
+                model_display_name: row.get(2)?,
+                attempt: row.get(3)?,
+                measurement: row.get(4)?,
+                total_tokens: row.get(5)?,
             })
         })
         .map_err(sqlite_error)?

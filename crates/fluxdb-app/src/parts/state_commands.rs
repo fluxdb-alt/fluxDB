@@ -122,6 +122,8 @@ pub enum AppCommand {
         search: String,
     },
     OpenDataEditor(ObjectPath),
+    /// 打开数据表标签但不切换活动标签；AI 预打开表页时延迟到查询或用户切换再加载数据。
+    OpenDataEditorInactive(ObjectPath),
     /// 以只读表数据页打开本地数据文件；连接仅作为文件型连接器上下文。
     OpenLocalDataFile {
         connection_id: ConnectionId,
@@ -2093,5 +2095,127 @@ pub enum AppCommand {
     ToggleMongoWorkbenchRecordCollapse {
         tab_id: TabId,
         execution_id: u64,
+    },
+
+    // —— 个人知识库 ——
+    /// 打开（或复用）知识库全局标签，并加载文档列表。
+    OpenKnowledge,
+    /// 仅刷新知识库文档列表（工作台统计与模块设置使用，不切换标签）。
+    RefreshKnowledgeDocuments,
+    /// 新建文档草稿（Markdown 或 SQL Notebook），保存前不写入存储；可指定标题与所属文件夹。
+    CreateKnowledgeDocument {
+        kind: fluxdb_core::KnowledgeDocumentKind,
+        folder_id: Option<String>,
+        title: Option<String>,
+    },
+    /// 新建文件夹，`parent_id` 为空时创建在根级。
+    CreateKnowledgeFolder {
+        parent_id: Option<String>,
+        name: String,
+    },
+    /// 重命名文件夹。
+    RenameKnowledgeFolder {
+        id: String,
+        name: String,
+    },
+    /// 移动文件夹；`parent_id` 为空时移到根级。
+    MoveKnowledgeFolder {
+        id: String,
+        parent_id: Option<String>,
+    },
+    /// 删除文件夹及其子孙文件夹、文档与 SAG 索引。
+    DeleteKnowledgeFolder {
+        id: String,
+    },
+    /// 从本地文件或导出压缩包导入文档到指定文件夹。
+    ImportKnowledgeDocuments {
+        folder_id: Option<String>,
+        paths: Vec<String>,
+    },
+    /// 导出文件夹及其子孙文件夹中的文档为 zip 压缩包。
+    ExportKnowledgeFolder {
+        folder_id: String,
+        path: String,
+    },
+    /// 移动文档到指定文件夹；`folder_id` 为空时移回根级。
+    MoveKnowledgeDocument {
+        id: String,
+        folder_id: Option<String>,
+    },
+    /// 拖拽移动/排序文件夹或文档；`target_id` 为空时移到根级末尾，
+    /// `position` 决定落在目标前、拖入文件夹或落在目标后。
+    MoveKnowledgeNode {
+        id: String,
+        kind: KnowledgeNodeKind,
+        target_id: Option<String>,
+        position: KnowledgeDropPosition,
+    },
+    /// 切换文档收藏状态。
+    ToggleKnowledgeFavorite {
+        id: String,
+    },
+    /// 切换文档是否参与本地 SAG 检索。
+    SetKnowledgeDocumentSag {
+        id: String,
+        enabled: bool,
+    },
+    /// 选择并加载一篇文档。
+    SelectKnowledgeDocument {
+        id: String,
+    },
+    /// 更新标题草稿。
+    SetKnowledgeTitle {
+        title: String,
+    },
+    /// 更新 Markdown 正文草稿；`Arc<str>` 让输入实体与状态共享大正文而不重复分配。
+    SetKnowledgeContent {
+        content: Arc<str>,
+    },
+    /// 切换知识库视图（文档 / 检索）。
+    SetKnowledgeMode {
+        mode: KnowledgeMode,
+    },
+    /// 更新检索词并执行本地检索。
+    SetKnowledgeSearchQuery {
+        query: String,
+    },
+    /// 开始深度检索：决策模型可用时进入后台评分，否则保持本地检索。
+    BeginKnowledgeSearch,
+    /// 后台执行带决策模型评分的检索（不修改 AppState）。
+    RunKnowledgeSearch {
+        query: String,
+        generation: u64,
+    },
+    /// 主线程回写深度检索结果；generation 不匹配时丢弃过期结果。
+    FinishKnowledgeSearch {
+        generation: u64,
+        result: std::result::Result<Vec<KnowledgeSearchHit>, UserFacingError>,
+    },
+    /// 保存当前文档并重建本地索引；`folder_id` 可覆盖首次保存的所属文件夹。
+    SaveKnowledgeDocument {
+        folder_id: Option<String>,
+    },
+    /// 丢弃尚未保存的新文档草稿（不写存储与 SAG 索引）。
+    DiscardKnowledgeDraft,
+    /// 删除一篇文档。
+    DeleteKnowledgeDocument {
+        id: String,
+    },
+    /// 选择 Notebook SQL 代码块使用的连接。
+    SetKnowledgeNotebookConnection {
+        connection_id: Option<ConnectionId>,
+    },
+    /// 主线程标记单元格运行中，随后由后台任务执行。
+    BeginKnowledgeCellRun {
+        index: usize,
+    },
+    /// 后台执行一个 SQL 单元格（不修改 AppState）。
+    RunKnowledgeCell {
+        cell_id: String,
+    },
+    /// 主线程回写单元格执行结果；按单元格 ID 定位，避免后台期间切换文档或增删单元格写错位置。
+    FinishKnowledgeCell {
+        cell_id: String,
+        result: std::result::Result<QueryExecutionResult, UserFacingError>,
     },
 }

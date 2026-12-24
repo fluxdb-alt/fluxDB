@@ -308,7 +308,7 @@ CREATE TABLE IF NOT EXISTS ai_context_references (
 CREATE TABLE IF NOT EXISTS ai_session_model_selections (
     scope_id TEXT PRIMARY KEY,
     session_id TEXT REFERENCES ai_sessions(id) ON DELETE CASCADE,
-    model_profile_id TEXT REFERENCES ai_model_profiles(id) ON DELETE RESTRICT,
+    model_profile_id TEXT REFERENCES ai_model_profiles(id) ON DELETE SET NULL,
     revision INTEGER NOT NULL CHECK (revision >= 1),
     CHECK ((session_id IS NULL AND scope_id='draft') OR scope_id=session_id)
 );
@@ -513,7 +513,8 @@ CREATE TABLE IF NOT EXISTS ai_context_checkpoints (
     summary_text TEXT NOT NULL,
     protected_items_json TEXT NOT NULL CHECK (json_valid(protected_items_json)),
     source_hash TEXT NOT NULL,
-    model_profile_id TEXT REFERENCES ai_model_profiles(id) ON DELETE RESTRICT,
+    model_profile_id TEXT REFERENCES ai_model_profiles(id) ON DELETE SET NULL,
+    model_display_name TEXT NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
     FOREIGN KEY(session_id, turn_id) REFERENCES ai_turns(session_id, id) ON DELETE RESTRICT,
     UNIQUE(turn_id, generation)
@@ -524,7 +525,8 @@ CREATE TABLE IF NOT EXISTS ai_usage_ledger (
     turn_id TEXT NOT NULL,
     request_id TEXT NOT NULL,
     attempt INTEGER NOT NULL CHECK (attempt >= 1),
-    model_profile_id TEXT NOT NULL REFERENCES ai_model_profiles(id) ON DELETE RESTRICT,
+    model_profile_id TEXT REFERENCES ai_model_profiles(id) ON DELETE SET NULL,
+    model_display_name TEXT NOT NULL DEFAULT '',
     budget_policy_id TEXT REFERENCES ai_budget_policies(id) ON DELETE RESTRICT,
     purpose TEXT NOT NULL CHECK (purpose IN ('main','decision','compaction','artifact','title')),
     input_tokens INTEGER CHECK (input_tokens >= 0),

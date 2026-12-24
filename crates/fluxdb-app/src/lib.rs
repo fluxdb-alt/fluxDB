@@ -23,27 +23,29 @@ use fluxdb_core::{
     CompletionColumn, CompletionIndexMeta, CompletionIndexSnapshot, CompletionRoutine,
     CompletionRoutineKind, CompletionTable, CompletionTrigger, ConnectionConfig, ConnectionDraft,
     ConnectionGroup, ConnectionGroupId, ConnectionId, ConnectionOverview, Connector,
-    CreateDatabaseRequest, DataChangeSet, DataExportPreview, DataPage, DatabaseKind,
-    DatabasePrivilegeGrant, DatabaseUserIdentity, Endpoint, ErColumn, ErForeignKeyEdge,
-    ErGraphData, ErLoadStatus, ErRelationship, ErTableNode, ErTableRef, Error, ErrorKind,
-    ExecutionPolicy, ExecutionPolicySettings, FilterExpression, FilterSpec, ForeignKeyInfo,
-    IndexInfo, InsertTextFormat, LocalFileStamp, ModelRisk, MongoCollectionInfo,
-    MongoDocumentsPage, MongoImportOptions, MongoImportPreview, MongoImportProgress,
-    MongoImportReport, MongoIndexInfo, MongoOperation, MongoServerActivity, MongoServerInfo,
-    MongoShellResult, ObjectKind, ObjectPath, ObjectSummary, Pagination, PgEffectivePrivilege,
-    PgGrantTargetLists, PgObjectGrantScope, PgObjectGrants, PgPasswordOp, PgRelationKind, PgRole,
-    PgRoleChange, PgRoleDraft, PgRoleMembership, PgRoleSavePlan, PgValidUntilOp, PrivilegeScope,
-    QueryCompletionItem, QueryCompletionKind, QueryCompletionResult, QueryDeleteRollbackSnapshot,
-    QueryExecutionOptions, QueryExecutionResult, QueryExecutionSummary,
-    QueryInsertRollbackSnapshot, QueryRequest, QueryRollbackRowSnapshot, QueryRollbackSnapshot,
-    QueryStatementKind, QueryUpdateRollbackSnapshot, RedisConnectionProfile, RedisHashFieldTtl,
-    RedisServerActivity, RedisServerVersion, RoutineRef, Row, RowIdentity, RowUpdate,
-    ServerActivity, ServerMaintenanceAction, ServerMaintenanceRequest, ServerSession, Settings,
-    SidebarLayout, SortSpec, SqlDialect as _, TableFingerprint, TableRef, TriggerInfo, TriggerRef,
-    UploadPayload, UserAdminSqlDialect, UserFacingError, UserRoleMember, UserRoleMembership,
-    WorkbenchHistoryItem, WorkbenchHistoryScope, WorkbenchHistoryStore, WriteCommit,
-    WriteReviewOutcome, WriteRiskDecision, WriteRiskFacts, database_user_admin_provider,
-    grants_from_query_result, reversed_sort_specs, role_memberships_from_grants,
+    CreateDatabaseRequest, DEFAULT_NOTEBOOK_MARKDOWN, DataChangeSet, DataExportPreview, DataPage,
+    DatabaseKind, DatabasePrivilegeGrant, DatabaseUserIdentity, Endpoint, ErColumn,
+    ErForeignKeyEdge, ErGraphData, ErLoadStatus, ErRelationship, ErTableNode, ErTableRef, Error,
+    ErrorKind, ExecutionPolicy, ExecutionPolicySettings, FilterExpression, FilterSpec,
+    ForeignKeyInfo, IndexInfo, InsertTextFormat, KnowledgeCellKind, KnowledgeContentBlock,
+    KnowledgeDocument, KnowledgeDocumentKind, KnowledgeDocumentSummary, KnowledgeSearchHit,
+    LocalFileStamp, ModelRisk, MongoCollectionInfo, MongoDocumentsPage, MongoImportOptions,
+    MongoImportPreview, MongoImportProgress, MongoImportReport, MongoIndexInfo, MongoOperation,
+    MongoServerActivity, MongoServerInfo, MongoShellResult, ObjectKind, ObjectPath, ObjectSummary,
+    Pagination, PgEffectivePrivilege, PgGrantTargetLists, PgObjectGrantScope, PgObjectGrants,
+    PgPasswordOp, PgRelationKind, PgRole, PgRoleChange, PgRoleDraft, PgRoleMembership,
+    PgRoleSavePlan, PgValidUntilOp, PrivilegeScope, QueryCompletionItem, QueryCompletionKind,
+    QueryCompletionResult, QueryDeleteRollbackSnapshot, QueryExecutionOptions,
+    QueryExecutionResult, QueryExecutionSummary, QueryInsertRollbackSnapshot, QueryRequest,
+    QueryRollbackRowSnapshot, QueryRollbackSnapshot, QueryStatementKind,
+    QueryUpdateRollbackSnapshot, RedisConnectionProfile, RedisHashFieldTtl, RedisServerActivity,
+    RedisServerVersion, RoutineRef, Row, RowIdentity, RowUpdate, ServerActivity,
+    ServerMaintenanceAction, ServerMaintenanceRequest, ServerSession, Settings, SidebarLayout,
+    SortSpec, SqlDialect as _, TableFingerprint, TableRef, TriggerInfo, TriggerRef, UploadPayload,
+    UserAdminSqlDialect, UserFacingError, UserRoleMember, UserRoleMembership, WorkbenchHistoryItem,
+    WorkbenchHistoryScope, WorkbenchHistoryStore, WriteCommit, WriteReviewOutcome,
+    WriteRiskDecision, WriteRiskFacts, database_user_admin_provider, grants_from_query_result,
+    parse_knowledge_content_blocks, reversed_sort_specs, role_memberships_from_grants,
     set_sqlite_attached_database, sqlite_attached_database_path,
 };
 pub use fluxdb_core::{
@@ -142,6 +144,7 @@ include!("parts/ai_loop.rs");
 include!("parts/ai_compaction.rs");
 include!("parts/ai_routing.rs");
 include!("parts/ai_decision_provider.rs");
+include!("parts/ai_decision_scoring.rs");
 include!("parts/ai_jev.rs");
 include!("parts/ai_usage.rs");
 include!("parts/ai_tool_registry.rs");
@@ -170,6 +173,8 @@ include!("parts/ai_write_review.rs");
 include!("parts/ai_execution_policy.rs");
 include!("parts/ai_context.rs");
 include!("parts/ai_page_context.rs");
+include!("parts/ai_knowledge_context.rs");
+include!("parts/ai_knowledge_mcp_tools.rs");
 include!("parts/settings_surface.rs");
 include!("parts/ai_ui_actions.rs");
 include!("parts/ai_config_tools.rs");
@@ -181,8 +186,7 @@ include!("parts/ai_table_page.rs");
 include!("parts/sql_files.rs");
 include!("parts/ai_references.rs");
 include!("parts/ai_file_tools.rs");
-include!("parts/manual_docs.rs");
-include!("parts/ai_docs_tools.rs");
+include!("parts/builtin_manual.rs");
 include!("parts/ai_http_tools.rs");
 include!("parts/ai_http_page.rs");
 include!("parts/ai_file_content.rs");
@@ -217,5 +221,6 @@ include!("parts/data_generation.rs");
 include!("parts/ai_conversation.rs");
 include!("parts/ai_conversation_provider.rs");
 include!("parts/ai_conversation_records.rs");
+include!("parts/knowledge.rs");
 include!("parts/ai_recovery.rs");
 include!("parts/ai_session_title.rs");

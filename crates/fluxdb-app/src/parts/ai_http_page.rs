@@ -112,6 +112,8 @@ pub struct AiHttpPageRequest {
     pub auth_fields: BTreeMap<String, String>,
     pub overwrite: bool,
     pub execute: bool,
+    /// 内部会话要求所属 Turn 仍在运行；外部 MCP 调用没有内部 Turn，不按此取消。
+    pub requires_active_turn: bool,
     cancel: fluxdb_core::CancelFlag,
     deadline: std::time::Instant,
     reply: Mutex<AiHttpPageReply>,
@@ -346,6 +348,7 @@ fn ai_http_page_parse_args(
         auth_fields: args.auth_fields,
         overwrite: args.overwrite,
         execute: args.execute,
+        requires_active_turn: true,
         cancel: fluxdb_core::CancelFlag::new(),
         deadline: std::time::Instant::now(),
         reply: Mutex::new(AiHttpPageReply {
@@ -359,6 +362,7 @@ struct AiHttpPageTool {
     descriptor: fluxdb_core::ToolDescriptor,
     storage: fluxdb_storage::FileStorage,
     actions: Arc<dyn UiActionSink>,
+    requires_active_turn: bool,
 }
 
 impl AiHttpPageTool {
@@ -443,6 +447,7 @@ impl fluxdb_core::AiTool for AiHttpPageTool {
                     request.environment_id = Some(environment_id);
                 }
                 request.turn_id = ctx.turn_id.clone();
+                request.requires_active_turn = self.requires_active_turn;
                 request.cancel = ctx.cancel.clone();
                 request.deadline = std::time::Instant::now() + AI_HTTP_PAGE_WAIT;
                 let request = Arc::new(request);
@@ -492,12 +497,8 @@ fn request_environment_selector(value: &serde_json::Value) -> Result<Option<Stri
     }
 }
 
-/// 仅内部 Agent 可用的 HTTP 面板动作工具；不映射到 MCP。
-pub fn add_ai_http_page_tool(
-    catalog: &mut ToolCatalog,
-    storage: &fluxdb_storage::FileStorage,
-    actions: Arc<dyn UiActionSink>,
-) -> fluxdb_core::Result<()> {
+/// HTTP 面板动作工具描述；内部 Agent 与 MCP 可见性投影共用。
+pub fn ai_http_page_tool_descriptor() -> fluxdb_core::ToolDescriptor {
     let schema = serde_json::json!({
         "type": "object",
         "additionalProperties": false,
@@ -551,17 +552,28 @@ pub fn add_ai_http_page_tool(
             "execute": {"type": "boolean"}
         }
     });
+    fluxdb_core::ToolDescriptor {
+        id: "http.page_request".into(),
+        version: 1,
+        description: "操作桌面 HTTP 面板：打开或选中已保存请求、切换可见环境、填写路径/查询参数、请求头、正文与鉴权，并点击发送；execute=false 只预填不发送。环境会切换界面当前选择并持久化。提供的参数按名称合并，正文与表单字段为指定替换，保留已保存的其他配置。目标标签有未保存修改时默认拒绝，只有用户明确要求覆盖才传 overwrite=true。支持脚本、WebSocket 或本地文件上传的请求不支持。结果只返回状态/耗时/大小摘要，响应正文留在面板，不返回凭据。".into(),
+        risk: fluxdb_core::ToolRisk::Write,
+        input_schema_json: schema.to_string(),
+    }
+}
+
+/// 装配 HTTP 面板动作工具；`requires_active_turn` 区分内部会话与外部 MCP 调用。
+pub fn add_ai_http_page_tool(
+    catalog: &mut ToolCatalog,
+    storage: &fluxdb_storage::FileStorage,
+    actions: Arc<dyn UiActionSink>,
+    requires_active_turn: bool,
+) -> fluxdb_core::Result<()> {
     catalog.add_tool_with_shape_and_effect(
         Box::new(AiHttpPageTool {
-            descriptor: fluxdb_core::ToolDescriptor {
-                id: "http.page_request".into(),
-                version: 1,
-                description: "操作桌面 HTTP 面板：打开或选中已保存请求、切换可见环境、填写路径/查询参数、请求头、正文与鉴权，并点击发送；execute=false 只预填不发送。环境会切换界面当前选择并持久化。提供的参数按名称合并，正文与表单字段为指定替换，保留已保存的其他配置。目标标签有未保存修改时默认拒绝，只有用户明确要求覆盖才传 overwrite=true。支持脚本、WebSocket 或本地文件上传的请求不支持。结果只返回状态/耗时/大小摘要，响应正文留在面板，不返回凭据。".into(),
-                risk: fluxdb_core::ToolRisk::Write,
-                input_schema_json: schema.to_string(),
-            },
+            descriptor: ai_http_page_tool_descriptor(),
             storage: storage.clone(),
             actions,
+            requires_active_turn,
         }),
         ToolOutputShape::Opaque,
         Some(EffectClass::LocalUiMutation),
@@ -656,7 +668,7 @@ mod ai_http_page_tests {
             .expect("save request");
         let sink = Arc::new(TestSink::default());
         let mut catalog = ToolCatalog::new(Vec::new());
-        add_ai_http_page_tool(&mut catalog, &storage, sink.clone()).expect("add");
+        add_ai_http_page_tool(&mut catalog, &storage, sink.clone(), true).expect("add");
         let args = r#"{
             "request_id":"r1",
             "environment":"qa",
@@ -722,7 +734,7 @@ mod ai_http_page_tests {
             .expect("save plain");
         let sink = Arc::new(TestSink::default());
         let mut catalog = ToolCatalog::new(Vec::new());
-        add_ai_http_page_tool(&mut catalog, &storage, sink).expect("add");
+        add_ai_http_page_tool(&mut catalog, &storage, sink, true).expect("add");
         let tool = catalog.executable("http.page_request").expect("tool");
         let run = |args: &str| {
             let cancel = fluxdb_core::CancelFlag::new();
@@ -752,7 +764,7 @@ mod ai_http_page_tests {
             .expect("save request");
         let sink = Arc::new(TestSink::default());
         let mut catalog = ToolCatalog::new(Vec::new());
-        add_ai_http_page_tool(&mut catalog, &storage, sink.clone()).expect("add");
+        add_ai_http_page_tool(&mut catalog, &storage, sink.clone(), true).expect("add");
         let tool = catalog.executable("http.page_request").expect("tool");
         let cancel = fluxdb_core::CancelFlag::new();
         cancel.request();

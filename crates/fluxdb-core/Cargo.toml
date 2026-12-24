@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 vte = "0.14"
 
 # 原生客户端子进程进程组信号（取消时整树终止），Unix 平台使用；

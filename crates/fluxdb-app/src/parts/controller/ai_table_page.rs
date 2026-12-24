@@ -82,7 +82,9 @@ impl AppController {
                 let TabKind::DataEditor(editor) = &mut tab.kind else {
                     return self.fail(editor_error("page_query_unavailable"));
                 };
-                if editor.loading
+                // 懒打开的表页允许直接发起首次查询；已有数据时仍在加载则视为冲突，
+                // 避免 AI 查询覆盖用户正在进行的刷新。
+                if (editor.loading && editor.page.is_some())
                     || editor.submitting
                     || editor.changes.as_ref().is_some_and(|c| !c.is_empty())
                 {

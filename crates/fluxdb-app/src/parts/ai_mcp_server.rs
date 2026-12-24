@@ -38,6 +38,11 @@ pub const MCP_TOOL_MAPPINGS: &[(&str, &str)] = &[
     ("fluxdb_http_describe_request", "http.describe_request"),
     ("fluxdb_http_send_request", "http.send_request"),
     ("fluxdb_http_create_request", "http.create_request"),
+    ("fluxdb_http_page_request", "http.page_request"),
+    ("fluxdb_knowledge_search", KNOWLEDGE_MCP_SEARCH_TOOL_ID),
+    ("fluxdb_knowledge_read_document", KNOWLEDGE_MCP_READ_TOOL_ID),
+    ("fluxdb_knowledge_list_folders", KNOWLEDGE_MCP_LIST_FOLDERS_TOOL_ID),
+    ("fluxdb_knowledge_write_document", KNOWLEDGE_MCP_WRITE_DOCUMENT_TOOL_ID),
 ];
 
 /// MCP 工具名 → 内部 ToolId；服务内实现的工具返回 `None`。
@@ -64,6 +69,62 @@ pub fn mcp_permission_tool_id(name: &str) -> Option<&'static str> {
         "fluxdb_operation_status" => Some("operation.status"),
         _ => None,
     })
+}
+
+/// Profile options 中显式授权知识库只读 MCP 工具的键；缺省关闭。
+pub const MCP_KNOWLEDGE_ENABLED_OPTION: &str = "knowledge_enabled";
+
+/// 读取 Profile 的知识库授权开关；损坏或缺失按未授权处理。
+pub fn profile_knowledge_enabled(options_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(options_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get(MCP_KNOWLEDGE_ENABLED_OPTION)
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
+/// 保留 Profile 的其它 options，只更新知识库授权开关。
+pub fn set_profile_knowledge_enabled(options_json: &str, enabled: bool) -> String {
+    let mut object = serde_json::from_str::<serde_json::Value>(options_json)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    object.insert(
+        MCP_KNOWLEDGE_ENABLED_OPTION.into(),
+        serde_json::Value::Bool(enabled),
+    );
+    serde_json::Value::Object(object).to_string()
+}
+
+/// Profile options 中显式授权知识库写入 MCP 工具的键；缺省关闭，且依赖只读授权开启。
+pub const MCP_KNOWLEDGE_WRITE_ENABLED_OPTION: &str = "knowledge_write_enabled";
+
+/// 读取 Profile 的知识库写入授权开关；损坏或缺失按未授权处理。
+pub fn profile_knowledge_write_enabled(options_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(options_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get(MCP_KNOWLEDGE_WRITE_ENABLED_OPTION)
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
+/// 保留 Profile 的其它 options，只更新知识库写入授权开关。
+pub fn set_profile_knowledge_write_enabled(options_json: &str, enabled: bool) -> String {
+    let mut object = serde_json::from_str::<serde_json::Value>(options_json)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    object.insert(
+        MCP_KNOWLEDGE_WRITE_ENABLED_OPTION.into(),
+        serde_json::Value::Bool(enabled),
+    );
+    serde_json::Value::Object(object).to_string()
 }
 
 /// 资源类型（决定暴露哪些工具，不做跨类型放行）。
@@ -354,6 +415,8 @@ pub fn visible_tools(
     database_enabled: bool,
     http_enabled: bool,
     http_available: bool,
+    knowledge_enabled: bool,
+    knowledge_write_enabled: bool,
 ) -> fluxdb_core::Result<Vec<McpToolView>> {
     let has_relational = handles
         .iter()
@@ -419,6 +482,34 @@ pub fn visible_tools(
                     risk,
                 });
             }
+        }
+        // HTTP 面板动作与其它已保存请求工具同范围：需至少一个已授权文件夹。
+        if http_available {
+            let spec = crate::ToolSpec::from_descriptor(&crate::ai_http_page_tool_descriptor())?;
+            if let Some(view) = tool_view_from_internal("http.page_request", &spec)? {
+                views.push(view);
+            }
+        }
+    }
+    // 知识库只读工具：必须同时满足知识库模块开启与 Profile 显式授权。
+    if knowledge_enabled {
+        for descriptor in [
+            crate::knowledge_mcp_search_descriptor(),
+            crate::knowledge_mcp_read_document_descriptor(),
+            crate::knowledge_mcp_list_folders_descriptor(),
+        ] {
+            let spec = crate::ToolSpec::from_descriptor(&descriptor)?;
+            if let Some(view) = tool_view_from_internal(&spec.id, &spec)? {
+                views.push(view);
+            }
+        }
+    }
+    // 知识库写入工具：默认关闭，需 Profile 显式允许写入。
+    if knowledge_enabled && knowledge_write_enabled {
+        let descriptor = crate::knowledge_mcp_write_document_descriptor();
+        let spec = crate::ToolSpec::from_descriptor(&descriptor)?;
+        if let Some(view) = tool_view_from_internal(&spec.id, &spec)? {
+            views.push(view);
         }
     }
     // 公共工具：connections.list / result.read_page（仅关系型）/ operation.*。
@@ -537,6 +628,12 @@ pub struct McpExecutionService {
     http_enabled: bool,
     /// 本 Profile 已授权的 HTTP 文件夹数据源（与数据源表同源）。
     http_sources: Vec<McpHttpSourceHandle>,
+    /// 桌面宿主注入的 UI 动作槽（`http.page_request` 需要主窗口消费）。
+    ui_action_slot: Option<crate::McpUiActionSlot>,
+    /// 知识库只读工具授权：知识库模块开启且 Profile 显式开启时才为 true。
+    knowledge_enabled: bool,
+    /// 知识库写入授权：只读授权开启且 Profile 显式允许写入时才为 true。
+    knowledge_write_enabled: bool,
 }
 
 impl McpExecutionService {
@@ -583,6 +680,9 @@ impl McpExecutionService {
             database_enabled: true,
             http_enabled: true,
             http_sources: Vec::new(),
+            ui_action_slot: None,
+            knowledge_enabled: false,
+            knowledge_write_enabled: false,
         })
     }
 
@@ -619,8 +719,32 @@ impl McpExecutionService {
         self
     }
 
+    /// 注入桌面宿主的 UI 动作槽；调用 `http.page_request` 时按需读取。
+    pub fn with_ui_action_slot(mut self, slot: crate::McpUiActionSlot) -> Self {
+        self.ui_action_slot = Some(slot);
+        self
+    }
+
+    /// 同步知识库只读工具授权（知识库模块开关与 Profile 授权同时满足）。
+    pub fn with_knowledge_enabled(mut self, enabled: bool) -> Self {
+        self.knowledge_enabled = enabled;
+        self
+    }
+
+    /// 同步知识库写入授权（知识库只读授权与 Profile 写入开关同时满足）。
+    pub fn with_knowledge_write_enabled(mut self, enabled: bool) -> Self {
+        self.knowledge_write_enabled = enabled;
+        self
+    }
+
     fn http_available(&self) -> bool {
         self.http_enabled && !self.http_sources.is_empty()
+    }
+
+    fn http_ui_action_sink(&self) -> Option<Arc<dyn crate::UiActionSink>> {
+        self.ui_action_slot
+            .as_ref()
+            .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()))
     }
 
     fn http_scope(&self) -> HttpToolScope {
@@ -679,6 +803,14 @@ impl McpExecutionService {
                     "write_policy": if source.allows_write { "read_write" } else { "read_only" },
                 }));
             }
+        }
+        if self.knowledge_enabled {
+            resources.push(serde_json::json!({
+                "target": "knowledge",
+                "label": "个人知识库",
+                "kind": "knowledge",
+                "write_policy": if self.knowledge_write_enabled { "read_write" } else { "read_only" },
+            }));
         }
         serde_json::json!({ "ok": true, "resources": resources })
     }
@@ -792,6 +924,19 @@ impl McpExecutionService {
         &self,
         internal_id: &str,
     ) -> std::result::Result<ToolCatalog, McpCallError> {
+        if internal_id.starts_with("knowledge.mcp_") {
+            let storage = self
+                .security
+                .as_ref()
+                .map(|security| security.storage.clone())
+                .ok_or_else(|| {
+                    McpCallError::new("tool_unavailable", "知识库工具未接入执行存储", false)
+                })?;
+            let mut catalog = ToolCatalog::new(Vec::new());
+            crate::add_ai_knowledge_mcp_tools(&mut catalog, storage)
+                .map_err(|error| McpCallError::new("catalog_error", error.message, false))?;
+            return Ok(catalog);
+        }
         if internal_id.starts_with("http.") {
             let storage = self
                 .security
@@ -803,6 +948,17 @@ impl McpExecutionService {
             let mut catalog = ToolCatalog::new(Vec::new());
             crate::add_ai_http_tools(&mut catalog, &storage, self.http_scope())
                 .map_err(|error| McpCallError::new("catalog_error", error.message, false))?;
+            if internal_id == "http.page_request" {
+                let actions = self.http_ui_action_sink().ok_or_else(|| {
+                    McpCallError::new(
+                        "http_page_unavailable",
+                        "桌面 HTTP 面板当前不可用",
+                        false,
+                    )
+                })?;
+                crate::add_ai_http_page_tool(&mut catalog, &storage, actions, false)
+                    .map_err(|error| McpCallError::new("catalog_error", error.message, false))?;
+            }
             return Ok(catalog);
         }
         // 复用标准目录装配（读写工具都注册，授权由下方 kernel policy 逐次判定），
@@ -855,6 +1011,8 @@ impl McpExecutionService {
             self.database_enabled,
             self.http_enabled,
             self.http_available(),
+            self.knowledge_enabled,
+            self.knowledge_write_enabled,
         )
     }
 }
@@ -928,11 +1086,12 @@ mod database_module_mcp_tests {
     fn database_module_disabled_hides_and_rejects_mcp_database_tools() {
         let handles = vec![datasource_handle(1, "db".into(), None, false)];
         let views =
-            visible_tools(&handles, &BTreeSet::new(), false, false, false, false).expect("views");
+            visible_tools(&handles, &BTreeSet::new(), false, false, false, false, false, false)
+                .expect("views");
         let names: Vec<_> = views.iter().map(|view| view.name.as_str()).collect();
         assert_eq!(names, vec!["fluxdb_operation_status"]);
 
-        let enabled_views = visible_tools(&handles, &BTreeSet::new(), false, true, false, false)
+        let enabled_views = visible_tools(&handles, &BTreeSet::new(), false, true, false, false, false, false)
             .expect("views");
         assert!(enabled_views.iter().any(|view| view.name == "fluxdb_connections_list"));
         assert!(enabled_views.iter().any(|view| view.name == "fluxdb_run"));
@@ -1053,6 +1212,7 @@ mod http_mcp_tests {
 
     fn prepare_call_request(
         storage: &fluxdb_storage::FileStorage,
+        session_id: &str,
         request_id: &str,
         mcp_tool_name: &str,
     ) {
@@ -1061,12 +1221,12 @@ mod http_mcp_tests {
                 use fluxdb_storage::ai_platform::mcp_server_runtime::{
                     start_server_request, start_server_session,
                 };
-                start_server_session(conn, 1, "s", "fluxdb.local", "2025-03-26", "{}")?;
+                start_server_session(conn, 1, session_id, "fluxdb.local", "2025-03-26", "{}")?;
                 start_server_request(
                     conn,
                     1,
                     request_id,
-                    "s",
+                    session_id,
                     "fluxdb.local",
                     "\"\"",
                     mcp_tool_name,
@@ -1124,6 +1284,7 @@ mod http_mcp_tests {
             "fluxdb_http_describe_request",
             "fluxdb_http_send_request",
             "fluxdb_http_create_request",
+            "fluxdb_http_page_request",
         ] {
             assert!(names.iter().any(|item| item == name), "{name} missing");
         }
@@ -1131,7 +1292,7 @@ mod http_mcp_tests {
             session_id: "s".into(),
             request_id: "r".into(),
         };
-        prepare_call_request(&storage, &identity.request_id, "fluxdb_http_describe_request");
+        prepare_call_request(&storage, &identity.session_id, &identity.request_id, "fluxdb_http_describe_request");
         let cancel = fluxdb_core::CancelFlag::new();
         let described = service.call(
             &identity,
@@ -1160,6 +1321,101 @@ mod http_mcp_tests {
         assert_eq!(unauthorized.error.expect("error").code, "not_authorized");
         let _ = std::fs::remove_dir_all(root);
     }
+    #[derive(Default)]
+    struct CompletePageSink {
+        actions: Mutex<Vec<crate::UiAction>>,
+    }
+
+    impl crate::UiActionSink for CompletePageSink {
+        fn submit(&self, action: crate::UiAction) -> Result<(), crate::UiActionError> {
+            if let crate::UiAction::HttpPage(request) = &action {
+                request.complete(Ok(serde_json::json!({
+                    "status": "prefilled",
+                    "sent": false,
+                    "request_id": request.saved_id,
+                })));
+            }
+            self.actions.lock().expect("actions").push(action);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn http_page_request_drives_ui_with_scope_and_write_policy() {
+        let root = temp_root("page");
+        let storage = fluxdb_storage::FileStorage::new(&root);
+        storage
+            .save_http_folder(&fluxdb_core::HttpFolder {
+                id: "allowed".into(),
+                parent_id: None,
+                name: "Allowed".into(),
+                sort_order: 0,
+            })
+            .expect("save folder");
+        storage
+            .save_http_saved_request(&request("get-1", Some("allowed"), "GET"))
+            .expect("save get");
+        storage
+            .save_http_saved_request(&request("post-1", Some("allowed"), "POST"))
+            .expect("save post");
+        storage
+            .save_http_saved_request(&request("other-1", None, "GET"))
+            .expect("save other");
+        let slot: crate::McpUiActionSlot = Arc::new(Mutex::new(Some(
+            Arc::new(CompletePageSink::default()) as Arc<dyn crate::UiActionSink>,
+        )));
+        let service = service_with_source(
+            &storage,
+            "allowed",
+            fluxdb_storage::ai_platform::mcp_server::DatasourceWritePolicy::ReadOnly,
+        )
+        .with_ui_action_slot(slot);
+        let cancel = fluxdb_core::CancelFlag::new();
+
+        let identity = McpCallIdentity {
+            session_id: "s1".into(),
+            request_id: "page-get".into(),
+        };
+        prepare_call_request(&storage, &identity.session_id, &identity.request_id, "fluxdb_http_page_request");
+        let ok = service.call(
+            &identity,
+            "fluxdb_http_page_request",
+            r#"{"request_id":"get-1","execute":false}"#,
+            &cancel,
+        );
+        assert!(ok.ok, "{:?}", ok.error);
+        assert!(ok.text.contains("prefilled"), "{}", ok.text);
+
+        let identity = McpCallIdentity {
+            session_id: "s2".into(),
+            request_id: "page-post".into(),
+        };
+        prepare_call_request(&storage, &identity.session_id, &identity.request_id, "fluxdb_http_page_request");
+        let write = service.call(
+            &identity,
+            "fluxdb_http_page_request",
+            r#"{"request_id":"post-1","execute":false}"#,
+            &cancel,
+        );
+        assert!(!write.ok);
+        assert_eq!(write.error.expect("error").code, "write_disabled");
+
+        let identity = McpCallIdentity {
+            session_id: "s3".into(),
+            request_id: "page-other".into(),
+        };
+        prepare_call_request(&storage, &identity.session_id, &identity.request_id, "fluxdb_http_page_request");
+        let other = service.call(
+            &identity,
+            "fluxdb_http_page_request",
+            r#"{"request_id":"other-1","execute":false}"#,
+            &cancel,
+        );
+        assert!(!other.ok);
+        assert_eq!(other.error.expect("error").code, "not_authorized");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn http_create_request_writes_any_folder_even_with_read_only_grant() {
         let root = temp_root("create");
@@ -1180,7 +1436,7 @@ mod http_mcp_tests {
             session_id: "s".into(),
             request_id: "r".into(),
         };
-        prepare_call_request(&storage, &identity.request_id, "fluxdb_http_create_request");
+        prepare_call_request(&storage, &identity.session_id, &identity.request_id, "fluxdb_http_create_request");
         let cancel = fluxdb_core::CancelFlag::new();
         let args = serde_json::json!({
             "name": "Login",
@@ -1250,7 +1506,7 @@ mod http_mcp_tests {
             session_id: "s".into(),
             request_id: "r".into(),
         };
-        prepare_call_request(&storage, &identity.request_id, "fluxdb_http_create_request");
+        prepare_call_request(&storage, &identity.session_id, &identity.request_id, "fluxdb_http_create_request");
         let cancel = fluxdb_core::CancelFlag::new();
         let outcome = service.call(
             &identity,

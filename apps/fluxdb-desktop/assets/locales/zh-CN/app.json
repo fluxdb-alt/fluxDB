@@ -337,7 +337,8 @@
     },
     "close_settings_message": "关闭「设置」会关闭设置页，%{details}。",
     "close_http_message": "关闭「API 请求」会结束发送中的请求并关闭全部请求标签，%{details}。",
-    "close_ai_chat_message": "关闭「询问 AI」会结束本轮页面操作并丢弃临时授权，%{details}。"
+    "close_ai_chat_message": "关闭「询问 AI」会结束本轮页面操作并丢弃临时授权，%{details}。",
+    "close_knowledge_message": "关闭「知识库」会关闭知识库页面，%{details}。"
   },
   "history": {
     "ai_analyze": "AI 分析",
@@ -1526,7 +1527,7 @@
       "not_found": "模型不存在，可能已被删除",
       "delete_title": "删除模型",
       "delete_confirm_prefix": "确认删除",
-      "delete_confirm_detail": "模型配置及保存的 API Key 将一并删除，无法撤销。被默认设置、Agent 或历史会话引用的模型不能删除。",
+      "delete_confirm_detail": "模型配置及保存的 API Key 将一并删除，无法撤销。被默认设置或 Agent 引用的模型不能删除；历史会话不受影响。",
       "delete_action": "删除",
       "delete_failed": "删除模型失败，请刷新后重试",
       "deleted": "模型已删除"
@@ -1629,6 +1630,18 @@
       },
       "group": {
         "common": "公共",
+        "page": "页面",
+        "editor": "编辑器",
+        "knowledge": "知识库",
+        "file": "文件",
+        "context": "引用",
+        "result": "结果",
+        "toolbox": "工具箱",
+        "connection": "连接",
+        "plan": "计划",
+        "config": "配置",
+        "diagnostics": "诊断",
+        "operation": "操作",
         "artifact": "产物",
         "relationship": "关系",
         "http": "HTTP"
@@ -1687,10 +1700,14 @@
         "file_search_content": "搜索已授权附件正文",
         "file_read": "读取已授权附件正文",
         "context_read": "读取已授权引用",
-        "docs_search": "检索内置 FluxDB 产品文档",
-        "docs_read": "按小节读取内置产品文档正文",
         "plan_update": "更新公开执行计划",
         "mongo_read_documents": "有界读取已授权 MongoDB 集合页的文档快照，不重新查询数据库",
+        "knowledge_read_document": "有界读取已授权知识库页面文档快照，不重新查询存储",
+        "knowledge_search_results": "有界读取已授权知识库页面检索结果快照，不重新检索",
+        "knowledge_mcp_search": "检索本地个人知识库 SAG2 索引，返回文档片段；不访问数据库连接",
+        "knowledge_mcp_read_document": "按字符区间读取本地个人知识库文档正文；Notebook 返回 Markdown 与 fenced SQL",
+        "knowledge_mcp_list_folders": "列出本地个人知识库文件夹及完整路径，获取写入所需的 folder_id",
+        "knowledge_mcp_write_document": "新建、覆盖或追加本地个人知识库 Markdown 文档；不传 folder_id 放根目录",
         "http_search_requests": "搜索当前授权范围内已保存的 HTTP 请求（仅元数据）",
         "http_describe_request": "查看已保存 HTTP 请求的脱敏详情与可发送性",
         "http_send_request": "发送已保存 HTTP 请求；非只读方法属于写入风险",
@@ -1807,7 +1824,12 @@
       "add_http_source": "新增文件夹",
       "no_http_candidate": "没有可授权的文件夹",
       "http_root": "集合根（全部请求）",
-      "http_source_removed": "HTTP 数据源已移除"
+      "http_source_removed": "HTTP 数据源已移除",
+      "knowledge": "个人知识库授权",
+      "knowledge_title": "允许外部 MCP 只读访问知识库",
+      "knowledge_help": "授权后外部客户端可检索个人知识库、读取文档正文并列出文件夹；不开放 SQL Notebook 执行。默认关闭。",
+      "knowledge_write_title": "允许外部 MCP 写入知识库",
+      "knowledge_write_help": "授权后外部客户端可新建、更新或追加 Markdown 文档；不开放删除。需先开启只读授权，默认关闭。"
     },
     "policy": {
       "title": "安全策略",
@@ -2261,7 +2283,8 @@
     "database_module": "数据库",
     "http_module": "API 请求",
     "history": "历史",
-    "settings": "设置"
+    "settings": "设置",
+    "knowledge_module": "知识库"
   },
   "window": {
     "minimize": "最小化",
@@ -2610,7 +2633,7 @@
     "database_empty": "还没有连接",
     "no_connections": "还没有连接，先新建一个数据库连接",
     "no_modules_title": "还没有启用任何模块",
-    "no_modules": "在设置 → 功能模块中开启数据库或 API 请求。",
+    "no_modules": "在设置 → 功能模块中开启数据库、API 请求或知识库。",
     "open_settings": "前往设置",
     "status_connected": "已连接",
     "status_offline": "未连接",
@@ -2620,13 +2643,21 @@
       "kinds": "%{count} 种类型",
       "requests": "%{count} 个请求",
       "environments": "%{count} 个环境",
-      "current_env": "当前：%{name}"
+      "current_env": "当前：%{name}",
+      "documents": "%{count} 篇文档",
+      "markdown": "%{count} 篇 Markdown",
+      "notebooks": "%{count} 个 Notebook"
     },
     "new_connection": "新建连接",
     "new_query": "新建查询",
     "new_http_request": "新建 API 请求",
     "refresh_connections": "刷新连接树",
-    "settings": "设置"
+    "settings": "设置",
+    "knowledge_title": "知识库",
+    "knowledge_desc": "编写 Markdown 笔记、SQL Notebook，并构建本地 SAG 检索。",
+    "knowledge_empty": "还没有知识库文档",
+    "new_knowledge_note": "新建笔记",
+    "new_knowledge_notebook": "新建 Notebook"
   },
   "sidebar": {
     "connections": "连接",
@@ -4632,7 +4663,11 @@
       "http_off_note": "已关闭。入口和相关设置已隐藏，接口集合、环境变量等数据仍保留，重新开启即可恢复。",
       "instant_note": "开关即时生效",
       "hint": "关闭模块时：对应入口和相关设置分组会隐藏；已打开且无未保存内容的标签页自动关闭；有未保存内容的标签页会保留并提示，处理后再关闭。",
-      "close_blocked": "有未保存内容的标签页已保留，请先处理后再关闭模块。"
+      "close_blocked": "有未保存内容的标签页已保留，请先处理后再关闭模块。",
+      "knowledge": "个人知识库",
+      "knowledge_detail": "Markdown 笔记、SQL Notebook 与本地 SAG 检索",
+      "knowledge_stats": "%{count} 篇文档 · 本地索引",
+      "knowledge_off_note": "已关闭。入口和工作台模块已隐藏，知识库文档与本地索引仍保留，重新开启即可恢复。"
     },
     "section": {
       "editor": "查询编辑器",
@@ -4674,7 +4709,6 @@
       "disabled": "已关闭",
       "developing": "开发中",
       "supported": "已支持",
-      "disabled": "已关闭",
       "unsupported": "不支持"
     },
     "message": {
@@ -5869,7 +5903,8 @@
     "http_request": "API 请求",
     "http": "HTTP",
     "websocket": "WebSocket",
-    "object_list": "%{scope} · 表"
+    "object_list": "%{scope} · 表",
+    "knowledge": "知识库"
   },
   "object_list": {
     "columns": {
@@ -6965,7 +7000,7 @@
     "storage_error_034": "计价不能为负",
     "storage_error_035": "Endpoint 不能包含凭据、查询串或控制字符",
     "storage_error_036": "模型不存在，请刷新列表",
-    "storage_error_037": "模型仍被默认设置、Agent 或历史会话引用，请先解除引用；历史会话引用的模型可改为停用",
+    "storage_error_037": "模型仍被默认设置或 Agent 引用，请先解除引用",
     "storage_error_038": "模型已变化，请刷新后重试",
     "storage_error_039": "模型已存在，请使用编辑",
     "storage_error_040": "当前认证方式不需要 API Key",
@@ -8083,6 +8118,187 @@
       "slow_operations": "慢操作",
       "empty": "采样不足，等待自动刷新…",
       "note": "会话内采样，最多 %{count} 个点（约 5 分钟）"
+    }
+  },
+  "knowledge": {
+    "title_placeholder": "文档标题",
+    "content_placeholder": "开始写 Markdown…",
+    "search_placeholder": "搜索知识库…",
+    "sidebar": {
+      "title": "知识库",
+      "group": "个人知识库",
+      "manual": "使用手册",
+      "all_documents": "全部文档",
+      "recent": "最近编辑",
+      "favorites": "收藏",
+      "sag_participated": "已参与 SAG",
+      "sag_search": "SAG 检索",
+      "new_notebook": "新建 Notebook",
+      "new_note": "新建笔记",
+      "new_folder": "新建文件夹",
+      "new_folder_placeholder": "文件夹名称",
+      "new_folder_default": "新建文件夹",
+      "new_folder_confirm": "创建文件夹",
+      "new_folder_cancel": "取消",
+      "refresh": "刷新文档列表",
+      "filter_placeholder": "搜索文档、文件夹…",
+      "empty": "还没有文档",
+      "no_match": "没有匹配的文档"
+    },
+    "kind": {
+      "markdown": "Markdown",
+      "notebook": "Notebook"
+    },
+    "toolbar": {
+      "saved": "已保存",
+      "unsaved": "未保存",
+      "save_tooltip": "保存并更新索引",
+      "add_favorite": "加入收藏",
+      "remove_favorite": "取消收藏",
+      "add_sag": "加入 SAG 检索",
+      "remove_sag": "移出 SAG 检索",
+      "delete": "删除"
+    },
+    "delete": {
+      "title": "删除文档",
+      "message": "确定删除“%{title}”？文档内容及其 SAG 索引会一并删除，且无法恢复。",
+      "confirm": "删除"
+    },
+    "save_folder": {
+      "title": "选择保存文件夹",
+      "description": "当前未打开文件夹，请选择新文档的保存位置。",
+      "confirm": "保存"
+    },
+    "document": {
+      "source": "源码",
+      "preview": "预览",
+      "split": "分栏",
+      "source_pane": "Markdown 源码",
+      "preview_pane": "预览",
+      "preview_live": "实时渲染",
+      "aside_title": "文档属性",
+      "doc_info": "文档信息",
+      "folder_section": "所属文件夹",
+      "folder_none": "未分组",
+      "format": "格式",
+      "status": "状态",
+      "saved": "已保存",
+      "unsaved": "未保存",
+      "chars": "字符数",
+      "lines": "行数",
+      "cells": "单元格数",
+      "sql_cells": "SQL 单元格",
+      "index": "SAG 索引",
+      "index_location": "索引位置",
+      "index_local": "本地",
+      "index_participation": "SAG 参与",
+      "index_participated": "已参与",
+      "index_excluded": "未参与",
+      "index_update": "索引更新",
+      "index_on_save": "保存时重建",
+      "index_paused": "不更新",
+      "ai_boundary": "AI 上下文边界",
+      "ai_boundary_note": "正文与检索片段不会预填进 AI 首条消息；仅在本页授权后由只读工具按需读取。"
+    },
+    "list": {
+      "subtitle": "当前 %{count} 篇文档 · 知识库共 %{total} 篇",
+      "empty": "当前视图没有文档"
+    },
+    "empty": {
+      "title": "知识库",
+      "description": "创建 Markdown 文档或 SQL Notebook，内容保存在本地并支持检索。"
+    },
+    "search": {
+      "empty": "没有匹配的结果",
+      "action": "检索",
+      "clear": "清空",
+      "searching": "检索中…",
+      "failed": "知识库检索失败",
+      "prompt": "输入问题，检索本地知识库文档。",
+      "scope_all": "范围：全部文档（%{count}）",
+      "hint": "只检索本地索引，命中的片段才会进入模型上下文",
+      "summary": "命中 %{docs} 篇文档 · %{hits} 个片段",
+      "chunk": "片段 %{index}",
+      "aside_title": "检索范围与索引",
+      "aside_scope": "检索范围",
+      "aside_total_docs": "文档总数",
+      "aside_hits": "本次结果数",
+      "aside_mode": "检索方式",
+      "aside_mode_value": "本地索引 + 可选决策模型",
+      "aside_docs": "文档清单",
+      "aside_docs_empty": "还没有文档",
+      "aside_docs_note": "保存的文档默认自动参与本地检索，可在「已参与 SAG」中移出。",
+      "aside_boundary": "知识库索引保存在本地；凭据、密码和连接敏感配置不入库。只有授权的文档片段会被只读工具按需读取。"
+    },
+    "notebook": {
+      "connection": "连接",
+      "no_connection": "暂无数据库连接",
+      "run": "运行",
+      "running": "运行中…",
+      "result_truncated": "仅显示前 50 行",
+      "source_pane": "Notebook 源码",
+      "preview_pane": "Notebook 预览",
+      "empty_hint": "在上方输入 Markdown；用 ```sql 代码块包裹的语句会渲染为可运行的 SQL 卡片。",
+      "sql_empty": "在 ```sql 代码块中输入 SQL 后点击运行"
+    },
+    "message": {
+      "saved": "已保存",
+      "save_failed": "保存失败",
+      "delete_failed": "删除失败",
+      "run_failed": "SQL 单元格执行失败",
+      "no_result": "后台执行未返回结果",
+      "folder_rename_failed": "重命名文件夹失败",
+      "folder_move_failed": "移动文件夹失败",
+      "move_failed": "移动失败",
+      "folder_delete_failed": "删除文件夹失败",
+      "sag_added": "已加入 SAG 检索",
+      "sag_removed": "已移出 SAG 检索，文档仍保留",
+      "sag_update_failed": "更新 SAG 参与状态失败",
+      "imported": "导入完成"
+    },
+    "folder_menu": {
+      "new_document": "新建文档",
+      "new_markdown": "Markdown 文档",
+      "new_notebook": "SQL Notebook",
+      "new_subfolder": "新建子文件夹",
+      "rename": "重命名",
+      "move": "移动到…",
+      "import": "导入…",
+      "export": "导出…",
+      "delete": "删除文件夹"
+    },
+    "new_document": {
+      "title": "新建文档",
+      "type": "文件类型",
+      "type_notebook": "SQL Notebook",
+      "name": "文件名",
+      "name_placeholder": "输入文档名称",
+      "path": "保存路径",
+      "confirm": "创建",
+      "default_markdown": "未命名文档",
+      "default_notebook": "未命名 Notebook",
+      "connection": "执行连接",
+      "connection_hint": "请先选择连接"
+    },
+    "folder": {
+      "rename_placeholder": "文件夹名称",
+      "move_title": "移动文件夹",
+      "move_description": "选择目标位置（不能移动到自身或其子文件夹中）。",
+      "move_confirm": "移动",
+      "delete_title": "删除文件夹",
+      "delete_message": "确定删除文件夹“%{name}”？其中的文档以及 SAG 索引会一并删除，且无法恢复。",
+      "delete_confirm": "删除",
+      "root": "根目录",
+      "inline_confirm": "↵ 确认"
+    },
+    "import": {
+      "choose_files": "选择要导入的 Markdown 文件或文件夹",
+      "failed": "导入失败：%{error}",
+      "empty": "未找到可导入的 Markdown 文件（支持 .md、.markdown）"
+    },
+    "export": {
+      "exported": "已导出到 %{path}",
+      "failed": "导出失败：%{error}"
     }
   }
 }

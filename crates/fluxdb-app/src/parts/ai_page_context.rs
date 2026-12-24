@@ -15,6 +15,8 @@ pub enum PageContextKind {
     MongoCollection,
     /// 表概览：只提供定位、表数量与本地搜索词；表清单与注释经工具按需查询。
     ObjectList,
+    /// 知识库：只提供模式、选中文档元数据与检索状态；正文/片段经工具按需读取。
+    Knowledge,
     Other,
 }
 
@@ -31,6 +33,7 @@ impl PageContextKind {
             Self::ErDiagram => "er_diagram",
             Self::MongoCollection => "mongo_collection",
             Self::ObjectList => "object_list",
+            Self::Knowledge => "knowledge",
             Self::Other => "unsupported_page",
         }
     }
@@ -47,6 +50,8 @@ pub struct CurrentPageContext {
     pub data_grant: Option<PageDataGrant>,
     /// MongoDB 集合页的文档快照授权：仅当用户在本轮页面显式共享时可读。
     pub mongo_grant: Option<MongoDocumentsGrant>,
+    /// 知识库页面快照授权：仅当发送时捕获了当前草稿或检索结果时可读。
+    pub knowledge_grant: Option<KnowledgePageGrant>,
 }
 
 impl CurrentPageContext {
@@ -78,6 +83,20 @@ impl CurrentPageContext {
         }
         if self.mongo_grant.is_some() {
             capabilities.push("mongo.read_documents");
+        }
+        if self
+            .knowledge_grant
+            .as_ref()
+            .is_some_and(|grant| grant.document.is_some())
+        {
+            capabilities.push("knowledge.read_document");
+        }
+        if self
+            .knowledge_grant
+            .as_ref()
+            .is_some_and(|grant| !grant.search_results.is_empty())
+        {
+            capabilities.push("knowledge.search_results");
         }
         if self.kind == PageContextKind::Settings {
             capabilities.extend([
@@ -275,6 +294,7 @@ pub fn clear_current_page_grants(turn_id: &str) {
     clear_editor_grant(turn_id);
     take_page_data_grant(turn_id);
     take_mongo_documents_grant(turn_id);
+    take_knowledge_page_grant(turn_id);
 }
 
 struct PageReadRowsTool {
@@ -558,6 +578,7 @@ mod er_page_context_tests {
             editor_grant: None,
             data_grant: None,
             mongo_grant: None,
+            knowledge_grant: None,
         }
     }
 
@@ -588,6 +609,40 @@ mod er_page_context_tests {
             page.public_json()["capabilities"],
             serde_json::json!(["toolbox.search", "toolbox.load", "toolbox.inspect"])
         );
+    }
+
+    #[test]
+    fn knowledge_page_offers_snapshot_tools_without_prefilling_content() {
+        let mut page = er_page_context();
+        page.kind = PageContextKind::Knowledge;
+        assert_eq!(page.public_json()["page_kind"], "knowledge");
+        assert_eq!(page.public_json()["capabilities"], serde_json::json!([]));
+
+        page.knowledge_grant = Some(KnowledgePageGrant {
+            reference_id: page.reference_id(),
+            document: Some(KnowledgeDocumentGrant {
+                id: Some("doc-1".into()),
+                title: "部署手册".into(),
+                kind: "markdown".into(),
+                content: "秘密正文".into(),
+            }),
+            search_query: "部署".into(),
+            search_results: vec![KnowledgeSearchGrantHit {
+                document_id: "doc-1".into(),
+                document_title: "部署手册".into(),
+                heading: "发布".into(),
+                snippet: "秘密片段".into(),
+                score: 0.8,
+            }],
+        });
+        let value = page.public_json();
+        assert_eq!(
+            value["capabilities"],
+            serde_json::json!(["knowledge.read_document", "knowledge.search_results"])
+        );
+        let text = value.to_string();
+        assert!(!text.contains("秘密正文"));
+        assert!(!text.contains("秘密片段"));
     }
 
     #[test]

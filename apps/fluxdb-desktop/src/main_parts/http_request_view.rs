@@ -11130,6 +11130,32 @@ impl NavicatMain {
         .unwrap_or_default()
     }
 
+    /// 未自定义 Host 的请求跟随当前环境前置 URL；自定义 Host 保持不变。
+    fn sync_http_host_inputs_to_active_env(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let base = self.http_env_base_url(self.http_active_environment.as_deref());
+        let tab_ids: Vec<TabId> = self.http_host_inputs.keys().copied().collect();
+        for tab_id in tab_ids {
+            let custom = self
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .and_then(|tab| match &tab.kind {
+                    TabKind::HttpRequest(request) => request.host_override.clone(),
+                    _ => None,
+                })
+                .is_some();
+            if !custom && let Some(input) = self.http_host_inputs.get(&tab_id).cloned() {
+                input.update(cx, |input, cx| input.set_value(base.clone(), window, cx));
+            }
+        }
+    }
+
     /// 导入「已有请求」使用它保存的环境；环境已删除时回退当前环境。
     fn http_import_request_environment(
         &self,

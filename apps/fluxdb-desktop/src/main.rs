@@ -26,13 +26,14 @@ use fluxdb_app::{
     CreateTableTriggerEvent, CreateTableTriggerField, DEFAULT_BATCH_ROWS, DataEditorState,
     DataSyncOptions, DataSyncPreview, DataSyncReport, DataSyncRequest, ErDiagramState,
     ErLayoutResult, ForeignKeyCheckMode, HttpMethod, HttpRequestState, HttpResponseState,
-    HttpTemplateSegment, LoadState, MongoCollectionState, MongoDisplayMode, MongoQueryDraft,
-    MongoSection, MongoServerPanelState, MongoServerTab, MongoWorkbenchExecution,
-    MongoWorkbenchState, ObjectListState, OracleGrantKind, OracleUserAdminState,
-    OracleUserAdminTab, PgDraftAttrField, PgGrantEditOp, PgGrantObjectKind, PgRoleDraftUiExt,
-    PgRoleSaveStatus, PgUserAdminTab, QueryEditorState, QueryHistoryEntry, QueryHistoryKind,
-    QueryHistoryTransactionState, QueryOrigin, QueryPaneId, QueryPaneKey, QueryPaneLayout,
-    QueryPaneState, QuerySplitDirection, RedisAddKeyKind, RedisAddKeyRequest,
+    HttpTemplateSegment, KnowledgeCellState, KnowledgeDropPosition, KnowledgeMode,
+    KnowledgeNodeKind, KnowledgeState, KnowledgeTabState, KnowledgeTreeEntry, LoadState,
+    MongoCollectionState, MongoDisplayMode, MongoQueryDraft, MongoSection, MongoServerPanelState,
+    MongoServerTab, MongoWorkbenchExecution, MongoWorkbenchState, ObjectListState, OracleGrantKind,
+    OracleUserAdminState, OracleUserAdminTab, PgDraftAttrField, PgGrantEditOp, PgGrantObjectKind,
+    PgRoleDraftUiExt, PgRoleSaveStatus, PgUserAdminTab, QueryEditorState, QueryHistoryEntry,
+    QueryHistoryKind, QueryHistoryTransactionState, QueryOrigin, QueryPaneId, QueryPaneKey,
+    QueryPaneLayout, QueryPaneState, QuerySplitDirection, RedisAddKeyKind, RedisAddKeyRequest,
     RedisConnectionOverview, RedisListDirection, RedisServerPanelState, RedisServerTab,
     RedisWorkbenchState, RowDiffAction, RowDiffSample, RowErrorPolicy, ServerPanelState,
     ServerPanelTab, SqlServerSecurityFormField, SqlServerSecurityFormFlag,
@@ -46,8 +47,8 @@ use fluxdb_app::{
     copy_table_requires_source_ddl, copy_table_sql_preview_with_source_ddl,
     create_table_common_type_options, create_table_provider, create_table_special_type_options,
     drop_table_sql_preview, er_neighborhood_included_tables, er_place_avoiding_overlaps,
-    er_relation_layout, format_sql_text_for_dialect, mongo_query_limit, rename_table_sql_preview,
-    resolve_http_env_template_lossy, resolve_http_env_template_segments,
+    er_relation_layout, format_sql_text_for_dialect, knowledge_tree_entries, mongo_query_limit,
+    rename_table_sql_preview, resolve_http_env_template_lossy, resolve_http_env_template_segments,
     truncate_table_sql_preview,
 };
 use fluxdb_core::{
@@ -57,19 +58,19 @@ use fluxdb_core::{
     CreatePrincipalInput, DATA_TABLE_PAGE_SIZE_CHOICES, DataChangeSet, DataExportPreview, DataPage,
     DatabaseKind, DatabaseUserIdentity, Endpoint, ErGraphData, ErLoadStatus, FilterOp, FilterSpec,
     ForeignKeyInfo, HttpEnvironment, HttpEnvironmentVariable, HttpGlobalParam, HttpGlobalParamKind,
-    IndexInfo, InsertConflictMode, LogLevel, MongoOperation, MongoServerActivity, MongoTopology,
-    ObjectKind, ObjectPath, ObjectSummary, PgGrantTargetLists, PgObjectGrantScope, PgPasswordOp,
-    PgRelationKind, PgRole, PgRoleChange, PgRoleDraft, PgRoleMembership, PgValidUntilOp,
-    PostgresSslMode, QueryExecutionOptions, QueryExecutionSummary, RedisClient, RedisHashFieldTtl,
-    RedisServerActivity, RedisServerVersion, RedisSlowLogEntry, ResultsPlacement, Row, RowIdentity,
-    SavedQuery, ScrollbarMode, ServerActivity, ServerLockWait, ServerMaintenanceAction,
-    ServerMetric, ServerSession, Settings, SidebarOrderEntry, SortDirection, SortSpec,
-    SqlDialect as _, SqlServerPrincipalKind, TableShortcutGroup, TableShortcutTarget,
-    Theme as AppTheme, TriggerInfo, UserFacingError, UserResourceLimits, WorkbenchHistoryItem,
-    WorkbenchHistoryScope, WorkbenchHistoryStore, data_table_page_size_max,
-    database_user_admin_provider, database_user_admin_supported_for_version, reversed_sort_specs,
-    role_memberships_from_grants, sql_dialect, sqlite_attached_database_path,
-    supports_database_user_admin,
+    IndexInfo, InsertConflictMode, KnowledgeDocumentKind, LogLevel, MongoOperation,
+    MongoServerActivity, MongoTopology, ObjectKind, ObjectPath, ObjectSummary, PgGrantTargetLists,
+    PgObjectGrantScope, PgPasswordOp, PgRelationKind, PgRole, PgRoleChange, PgRoleDraft,
+    PgRoleMembership, PgValidUntilOp, PostgresSslMode, QueryExecutionOptions, QueryExecutionResult,
+    QueryExecutionSummary, RedisClient, RedisHashFieldTtl, RedisServerActivity, RedisServerVersion,
+    RedisSlowLogEntry, ResultsPlacement, Row, RowIdentity, SavedQuery, ScrollbarMode,
+    ServerActivity, ServerLockWait, ServerMaintenanceAction, ServerMetric, ServerSession, Settings,
+    SidebarOrderEntry, SortDirection, SortSpec, SqlDialect as _, SqlServerPrincipalKind,
+    TableShortcutGroup, TableShortcutTarget, Theme as AppTheme, TriggerInfo, UserFacingError,
+    UserResourceLimits, WorkbenchHistoryItem, WorkbenchHistoryScope, WorkbenchHistoryStore,
+    data_table_page_size_max, database_user_admin_provider,
+    database_user_admin_supported_for_version, reversed_sort_specs, role_memberships_from_grants,
+    sql_dialect, sqlite_attached_database_path, supports_database_user_admin,
 };
 use fluxdb_storage::{
     FileStorage, QueryHistoryRecord, RedisKeySearchHistoryRecord, RedisWorkbenchHistoryRecord,
@@ -145,6 +146,7 @@ include!("main_parts/foundation.rs");
 include!("main_parts/task_center.rs");
 include!("main_parts/selectable_styled_text.rs");
 include!("main_parts/theme_registry.rs");
+include!("main_parts/github_markdown.rs");
 include!("main_parts/shortcuts.rs");
 include!("main_parts/editor_component.rs");
 include!("main_parts/sql_editor_adapter.rs");
@@ -186,6 +188,14 @@ include!("main_parts/server_panel_widgets.rs");
 include!("main_parts/redis_server_panel.rs");
 include!("main_parts/mongo_server_panel.rs");
 include!("main_parts/content_views.rs");
+include!("main_parts/knowledge_view.rs");
+include!("main_parts/knowledge_sidebar.rs");
+include!("main_parts/knowledge_tabs.rs");
+include!("main_parts/knowledge_dialogs.rs");
+include!("main_parts/knowledge_folder_actions.rs");
+include!("main_parts/knowledge_folder_modals.rs");
+include!("main_parts/knowledge_document_view.rs");
+include!("main_parts/knowledge_search_view.rs");
 include!("main_parts/popout.rs");
 include!("main_parts/http_scripts.rs");
 include!("main_parts/http_code_snippet.rs");

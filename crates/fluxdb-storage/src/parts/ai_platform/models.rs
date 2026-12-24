@@ -248,16 +248,14 @@ pub fn delete_model(conn: &Connection, id: &str, expected_revision: i64) -> Resu
             "配置已被其他窗口修改，请重新加载",
         ));
     }
-    // 默认主模型目前无外键，必须显式保护；其余引用仍保留数据库 RESTRICT 防线。
+    // 默认主模型目前无外键，必须显式保护；历史账本/检查点保存快照，不阻塞删除。
     let referenced: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM ai_runtime_settings WHERE default_model_profile_id=?1 \
                  OR default_decision_model_profile_id=?1 \
                  OR compaction_decision_model_profile_id=?1)
              OR EXISTS(SELECT 1 FROM ai_agents WHERE default_model_profile_id=?1)
-             OR EXISTS(SELECT 1 FROM ai_agent_model_bindings WHERE model_profile_id=?1)
-             OR EXISTS(SELECT 1 FROM ai_context_checkpoints WHERE model_profile_id=?1)
-             OR EXISTS(SELECT 1 FROM ai_usage_ledger WHERE model_profile_id=?1)",
+             OR EXISTS(SELECT 1 FROM ai_agent_model_bindings WHERE model_profile_id=?1)",
             [id],
             |row| row.get(0),
         )
@@ -265,7 +263,7 @@ pub fn delete_model(conn: &Connection, id: &str, expected_revision: i64) -> Resu
     if referenced {
         return Err(Error::new(
             ErrorKind::Internal,
-            "模型仍被默认设置、Agent 或历史会话引用，请先解除引用；历史会话引用的模型可改为停用",
+            "模型仍被默认设置或 Agent 引用，请先解除引用",
         ));
     }
     let changed = tx

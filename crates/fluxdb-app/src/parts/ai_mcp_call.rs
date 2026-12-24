@@ -37,6 +37,16 @@ impl McpExecutionService {
                 false,
             ));
         }
+        if !self.knowledge_enabled
+            && mcp_permission_tool_id(mcp_tool_name)
+                .is_some_and(crate::ai_tool_requires_knowledge)
+        {
+            return McpCallOutcome::failure(McpCallError::new(
+                "tool_not_allowed",
+                "知识库模块已关闭或当前 MCP 服务未授权知识库，知识库工具不可用",
+                false,
+            ));
+        }
         // 1) 服务内实现的工具优先处理（connections.list / operation.status）。
         match mcp_tool_name {
             "fluxdb_connections_list" => {
@@ -74,11 +84,13 @@ impl McpExecutionService {
             ));
         };
         let is_http_tool = internal_id.starts_with("http.");
+        let is_knowledge_tool = internal_id.starts_with("knowledge.mcp_");
         // 3) 可见性不是授权：即使 tools/list 隐藏了写工具，直接调用也要拒绝。
         if !self.tool_visible(mcp_tool_name) {
             let code = if mcp_permission_tool_id(mcp_tool_name)
                 .is_some_and(|id| self.globally_disabled.contains(id))
                 || (is_http_tool && !self.http_available())
+                || (is_knowledge_tool && !self.knowledge_enabled)
             {
                 "tool_not_allowed"
             } else {
@@ -131,6 +143,8 @@ impl McpExecutionService {
                 }
                 Err(error) => return McpCallOutcome::failure(error),
             }
+        } else if is_knowledge_tool {
+            policy.write_allowed = self.knowledge_write_enabled;
         } else if !target_str.is_empty() {
             match self.datasources.resolve(target_str) {
                 Ok(handle) => {
@@ -158,11 +172,18 @@ impl McpExecutionService {
         // 允许读写也不放开结构/管理类写入：DDL、GRANT、脚本/管理命令仍按内核白名单拒绝。
         if effective_risk == fluxdb_core::ToolRisk::Write
             && !is_http_tool
+            && !is_knowledge_tool
             && let Err(error) = self.validate_data_write(internal_id, &prepared)
         {
             return McpCallOutcome::failure(error);
         }
-        let target_json = http_target_json.unwrap_or_else(|| target_str.to_string());
+        let target_json = http_target_json.unwrap_or_else(|| {
+            if is_knowledge_tool {
+                "knowledge".to_string()
+            } else {
+                target_str.to_string()
+            }
+        });
 
         // 7) 强制审计（fail closed）+ 内核授权。
         let hash = crate::plan_hash(
@@ -476,6 +497,14 @@ impl McpExecutionService {
                     "MCP 服务配置已变化，请重新调用",
                 ));
             }
+            if mcp_permission_tool_id(tool).is_some_and(crate::ai_tool_requires_knowledge)
+                && !profile_knowledge_enabled(&profile.options_json)
+            {
+                return Err(Error::new(
+                    ErrorKind::Permission,
+                    "当前 MCP 服务未授权知识库，请重新调用",
+                ));
+            }
             if mcp_permission_tool_id(tool).is_some_and(|id| {
                 tool_settings::disabled_tool_ids(conn)
                     .map(|set| set.contains(id))
@@ -499,6 +528,20 @@ impl McpExecutionService {
             return Err(Error::new(
                 ErrorKind::Permission,
                 "HTTP 模块已关闭，请重新调用",
+            ));
+        }
+        let requires_knowledge =
+            mcp_permission_tool_id(tool).is_some_and(crate::ai_tool_requires_knowledge);
+        if requires_knowledge
+            && !security
+                .storage
+                .load_settings()
+                .map(|settings| settings.knowledge_enabled)
+                .unwrap_or(false)
+        {
+            return Err(Error::new(
+                ErrorKind::Permission,
+                "知识库模块已关闭，请重新调用",
             ));
         }
         if requires_http {

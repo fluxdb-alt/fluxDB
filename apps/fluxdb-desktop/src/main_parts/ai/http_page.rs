@@ -1,6 +1,47 @@
-// 内部 Agent 的 HTTP 面板动作：在桌面端真实标签页里打开已保存请求、切换环境、
-// 填表并可选发送。冲突默认拒绝，只有用户显式 `overwrite` 才覆盖未保存草稿。
+// HTTP 面板动作（内部 Agent 与 MCP 共用）：在桌面端真实标签页里打开已保存请求、
+// 切换环境、填表并可选发送。冲突默认拒绝，只有用户显式 `overwrite` 才覆盖未保存草稿。
 impl NavicatMain {
+    /// 启动 MCP 外部调用提交的宿主 UI 动作泵；与内部会话的逐轮动作队列分离。
+    fn start_mcp_ui_action_pump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(receiver) = self.mcp_ui_actions.take() else {
+            return;
+        };
+        self._mcp_ui_action_pump = Some(cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                let mut actions = Vec::new();
+                let mut disconnected = false;
+                for _ in 0..8 {
+                    match receiver.try_recv() {
+                        Ok(action) => actions.push(action),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if !actions.is_empty()
+                    && view
+                        .update_in(cx, |this, window, cx| {
+                            for action in actions {
+                                this.apply_ai_ui_action(action, window, cx);
+                            }
+                        })
+                        .is_err()
+                {
+                    break;
+                }
+                // 轻量探活：窗口销毁后退出任务，避免空转。
+                if disconnected || view.update(cx, |_, _| {}).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn fail_ai_http_page(
         &mut self,
         request: &std::sync::Arc<fluxdb_app::AiHttpPageRequest>,
@@ -21,9 +62,15 @@ impl NavicatMain {
         cx.notify();
     }
 
-    /// 取消当前等待中的 HTTP 面板动作；迟到结果因终态已写入而被丢弃。
+    /// 取消当前等待中的内部会话 HTTP 面板动作；MCP 动作不随内部 Turn 结束取消。
     fn cancel_ai_http_page_pending(&mut self, code: &'static str) {
-        if let Some((request, _)) = self.ai_chat.http_page_pending.take() {
+        if self
+            .ai_chat
+            .http_page_pending
+            .as_ref()
+            .is_some_and(|(request, _)| request.requires_active_turn)
+            && let Some((request, _)) = self.ai_chat.http_page_pending.take()
+        {
             request.complete(Err(code));
         }
     }
@@ -48,11 +95,12 @@ impl NavicatMain {
         cx: &mut Context<Self>,
     ) {
         if !request.active()
-            || !self
-                .ai_chat
-                .running
-                .as_ref()
-                .is_some_and(|job| job.turn_id == request.turn_id)
+            || (request.requires_active_turn
+                && !self
+                    .ai_chat
+                    .running
+                    .as_ref()
+                    .is_some_and(|job| job.turn_id == request.turn_id))
         {
             self.fail_ai_http_page(&request, "http_page_cancelled", cx);
             return;

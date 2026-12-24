@@ -37,6 +37,36 @@ impl AppController {
             | AppCommand::RememberAiTableObject(_)
             | AppCommand::BeginAiTableQuery { .. }
             | AppCommand::LoadAiTablePage { .. }) => self.dispatch_ai_table_page(command),
+            command @ (AppCommand::OpenKnowledge
+            | AppCommand::RefreshKnowledgeDocuments
+            | AppCommand::CreateKnowledgeDocument { .. }
+            | AppCommand::CreateKnowledgeFolder { .. }
+            | AppCommand::RenameKnowledgeFolder { .. }
+            | AppCommand::MoveKnowledgeFolder { .. }
+            | AppCommand::DeleteKnowledgeFolder { .. }
+            | AppCommand::ImportKnowledgeDocuments { .. }
+            | AppCommand::ExportKnowledgeFolder { .. }
+            | AppCommand::MoveKnowledgeDocument { .. }
+            | AppCommand::MoveKnowledgeNode { .. }
+            | AppCommand::ToggleKnowledgeFavorite { .. }
+            | AppCommand::SetKnowledgeDocumentSag { .. }
+            | AppCommand::SelectKnowledgeDocument { .. }
+            | AppCommand::SetKnowledgeTitle { .. }
+            | AppCommand::SetKnowledgeContent { .. }
+            | AppCommand::SetKnowledgeMode { .. }
+            | AppCommand::SetKnowledgeSearchQuery { .. }
+            | AppCommand::BeginKnowledgeSearch
+            | AppCommand::RunKnowledgeSearch { .. }
+            | AppCommand::FinishKnowledgeSearch { .. }
+            | AppCommand::SaveKnowledgeDocument { .. }
+            | AppCommand::DiscardKnowledgeDraft
+            | AppCommand::DeleteKnowledgeDocument { .. }
+            | AppCommand::SetKnowledgeNotebookConnection { .. }
+            | AppCommand::BeginKnowledgeCellRun { .. }
+            | AppCommand::RunKnowledgeCell { .. }
+            | AppCommand::FinishKnowledgeCell { .. }) => {
+                self.dispatch_knowledge_command(command)
+            }
             AppCommand::AiConversation(command) => return self.dispatch_ai_conversation(command),
             command @ (AppCommand::OpenMongoWorkbench { .. }
             | AppCommand::UpdateMongoWorkbenchText { .. }
@@ -164,6 +194,7 @@ impl AppController {
             | AppCommand::FinishUserAdminPgObjectGrantsLoad { .. } => self.dispatch_pg_user_admin_command(command),
             AppCommand::OpenObjectList(..)
             | AppCommand::OpenDataEditor(..)
+            | AppCommand::OpenDataEditorInactive(..)
             | AppCommand::OpenLocalDataFile { .. }
             | AppCommand::OpenBackupList(..)
             | AppCommand::OpenErDiagram(..)

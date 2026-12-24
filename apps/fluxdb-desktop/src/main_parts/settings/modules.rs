@@ -1,4 +1,4 @@
-// 设置 - 功能模块：按需开启数据库客户端 / HTTP API 请求。
+// 设置 - 功能模块：按需开启数据库客户端 / HTTP API 请求 / 个人知识库。
 //
 // 模块开关即时生效：关闭后隐藏入口与对应设置分组，已打开且未保存内容的标签页
 // 自动关闭；有未保存内容的标签页保留并提示，数据配置本身不删除。
@@ -47,6 +47,22 @@ fn settings_modules_panel(
             tr("app.settings.modules.http_off_note"),
             &[],
             |settings, checked| settings.http_enabled = checked,
+            colors,
+            cx,
+        ))
+        .child(settings_modules_card(
+            "settings-module-knowledge",
+            tr("app.settings.modules.knowledge"),
+            tr("app.settings.modules.knowledge_detail"),
+            AppIcon::BookOpen,
+            settings.knowledge_enabled,
+            tr("app.settings.modules.knowledge_stats").replace(
+                "%{count}",
+                &state.knowledge.documents.len().to_string(),
+            ),
+            tr("app.settings.modules.knowledge_off_note"),
+            &[],
+            |settings, checked| settings.knowledge_enabled = checked,
             colors,
             cx,
         ))

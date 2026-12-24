@@ -305,13 +305,21 @@ fn ai_agent_editor_form(
         AiAgentTab::Tools => {
             let database_enabled = state.settings.database_enabled;
             let http_enabled = state.settings.http_enabled;
-            let visible_tools: Vec<(&str, &str, &str, bool)> = AI_AGENT_TOOL_CATALOG
+            let knowledge_enabled = state.settings.knowledge_enabled;
+            let mut visible_tools: Vec<(&str, &str, &str, bool)> = AI_AGENT_TOOL_CATALOG
                 .iter()
                 .copied()
                 .filter(|(id, group, _, _)| {
-                    ai_tool_visible(id, group, database_enabled, http_enabled)
+                    ai_tool_visible(
+                        id,
+                        group,
+                        database_enabled,
+                        http_enabled,
+                        knowledge_enabled,
+                    )
                 })
                 .collect();
+            visible_tools.sort_by_key(|(_, group, _, _)| ai_tool_group_order(group));
             let visible_ids: std::collections::BTreeSet<&str> =
                 visible_tools.iter().map(|(id, ..)| *id).collect();
             // 全局关闭的工具在这里锁定：Agent 只能在全局允许的工具里再收窄。

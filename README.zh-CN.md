@@ -117,6 +117,15 @@ MySQL、MariaDB、TiDB、PostgreSQL 和 MongoDB 的原生备份 / 恢复依赖�
 
 ## 最近更新
 
+### v0.1.25
+
+- **个人知识库**：新增内置知识库模块，支持 Markdown 笔记、SQL Notebook、文件夹、收藏、导入导出、全文检索与 SAG2 本地语义检索；内置使用手册随应用离线打包并按版本同步更新为知识库只读文档，AI 通过知识库 MCP 工具检索。
+- **知识库 MCP 与 AI 工具治理**：外部 MCP 支持只读检索、读取文档与列出文件夹，并可单独授权写入 Markdown 文档；AI 读取当前知识库页面内容需显式授权。
+- **单元格 View as 与显示时区**：支持时间戳、JSON / XML、Base64、URL 与进制转换，以及全局与按列显示时区，仅影响显示和复制。
+- **编辑器与查询**：选中文本时输入成对符号自动包裹选区；支持将 `SELECT *` 展开为显式列；删除模型不再被历史会话阻塞。
+
+[完整更新说明](./release-notes/v0.1.25/zh-CN.md) · [历史版本](https://github.com/fluxdb-alt/fluxDB/releases)
+
 ### v0.1.24
 
 - **HTTP / WebSocket 工作台**：接口请求工作台进入正式版，支持集合与文件夹、环境与变量、请求构建、多种鉴权、响应耗时分析、Cookie Jar、JavaScript 脚本与 WebSocket 调试；支持 OpenAPI / Swagger / Postman / HAR / cURL / YApi / 自定义脚本导入导出与代码片段生成。

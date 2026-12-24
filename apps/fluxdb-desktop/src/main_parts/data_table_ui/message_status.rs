@@ -515,6 +515,7 @@ fn statusbar_active_connection_id(state: &AppState) -> Option<ConnectionId> {
         TabKind::ErDiagram(er) => Some(er.connection_id),
         TabKind::MongoCollection(collection) => Some(collection.object.connection_id),
         TabKind::Settings(_) => None,
+        TabKind::Knowledge(_) => None,
         TabKind::AiChat { .. } => None,
         TabKind::HttpRequest(_) | TabKind::WebSocket(_) => None,
     }
@@ -640,6 +641,7 @@ fn statusbar_context(state: &AppState) -> Option<String> {
             Some(tr("app.statusbar.mongo.collection").as_ref()),
         ),
         TabKind::Settings(_) => None,
+        TabKind::Knowledge(_) => None,
         TabKind::AiChat { .. } => None,
         TabKind::HttpRequest(_) | TabKind::WebSocket(_) => None,
     }

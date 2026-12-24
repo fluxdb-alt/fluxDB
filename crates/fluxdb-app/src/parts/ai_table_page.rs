@@ -234,7 +234,7 @@ fn scan_tables_in_connections(
         "unavailable_connections": unavailable,
         "scope": "已保存 SQL 连接的表/视图元数据（名字包含匹配）；不含数据行，不执行 SQL",
         "next_step": if exact_matches == 1 {
-            "用该对象的 connection_id/database/schema/name/kind 原样调用 page.open_table"
+            "只是查看结构用 db.describe_object；需要展示表页或筛数据时用该对象的 connection_id/database/schema/name/kind 原样调用 page.open_table"
         } else if exact_matches > 1 {
             "存在多个精确匹配，先让用户选择目标，不要自行决定"
         } else if truncated {
@@ -350,7 +350,7 @@ impl AppController {
             "sources": sources,
             "scope": "已保存 SQL 连接的表/视图元数据（表名、表注释、字段名/注释）；不含数据行，不执行 SQL",
             "next_step": if exact_matches == 1 {
-                "用该对象的 connection_id/database/schema/name/kind 原样调用 page.open_table"
+                "只是查看结构用 db.describe_object；需要展示表页或筛数据时用该对象的 connection_id/database/schema/name/kind 原样调用 page.open_table"
             } else if exact_matches > 1 {
                 "存在多个精确匹配，先让用户选择目标，不要自行决定"
             } else if truncated {
@@ -636,7 +636,7 @@ pub fn add_ai_table_page_tools(
         ),
         (
             "page.open_table",
-            "选中并打开已发现的表/视图，返回page_ref和真实列结构；复用已有表页，不查询数据、不覆盖现有条件或未提交修改。",
+            "为最终需要展示或筛选数据的表/视图准备 page_ref 并返回真实列结构；复用已有表页，不覆盖现有条件或未提交修改。仅查看结构优先 db.describe_object；打开不加载数据行，page.query_table execute=true 或用户切换到该表页时才加载。",
             serde_json::json!({"type":"object","additionalProperties":false,"required":["object"],
                 "properties":{"object":path}}),
         ),

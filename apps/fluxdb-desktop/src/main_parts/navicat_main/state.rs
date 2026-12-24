@@ -81,6 +81,7 @@ struct HttpScriptLogEntry {
 
 struct NavicatMain {
     ai_chat: AiChatUi,
+    knowledge_ui: KnowledgeUi,
     query_files: QueryFilesUi,
     /// 接收第二实例/冷启动转发的 `.sql` 打开请求；持有到窗口生命周期结束。
     _sql_open_task: Option<Task<()>>,
@@ -92,6 +93,11 @@ struct NavicatMain {
     theme_mode: ThemeMode,
     update_ui: UpdateUiState,
     update_auto_check_pending: bool,
+    manual_sync_pending: bool,
+    _manual_sync_task: Option<Task<()>>,
+    /// MCP 工具提交的宿主 UI 动作接收端；主窗口创建后由泵任务持续消费。
+    mcp_ui_actions: Option<fluxdb_app::UiActionReceiver>,
+    _mcp_ui_action_pump: Option<Task<()>>,
     update_cancel: Arc<AtomicBool>,
     update_downloaded_bytes: Arc<AtomicU64>,
     update_total_bytes: Arc<AtomicU64>,

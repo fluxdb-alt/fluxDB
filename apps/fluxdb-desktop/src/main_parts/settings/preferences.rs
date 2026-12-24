@@ -54,6 +54,7 @@ fn settings_section_changed(
         SettingsPanelSection::Modules => {
             saved.database_enabled != draft.database_enabled
                 || saved.http_enabled != draft.http_enabled
+                || saved.knowledge_enabled != draft.knowledge_enabled
         }
         SettingsPanelSection::HttpEnvironments => {
             saved.http_environments != draft.http_environments
@@ -122,6 +123,7 @@ fn settings_apply_section_fields(
         SettingsPanelSection::Modules => {
             settings.database_enabled = draft.database_enabled;
             settings.http_enabled = draft.http_enabled;
+            settings.knowledge_enabled = draft.knowledge_enabled;
         }
         SettingsPanelSection::HttpEnvironments => {
             settings.http_environments = draft.http_environments.clone();
@@ -332,7 +334,7 @@ fn save_settings_section_from_ui(
 ///
 /// 只关闭未改动（`dirty == false`）的标签页；有未保存改动的保留并提示用户先处理，
 /// 避免「关模块」变成静默丢弃草稿。数据库标签页按工作区归属识别，
-/// 设置 / AI / HTTP 这类全局标签不受数据库开关影响。
+/// 设置 / AI / HTTP / 知识库这类全局标签不受数据库开关影响。
 fn close_tabs_for_disabled_modules(
     this: &mut NavicatMain,
     before: &Settings,
@@ -341,7 +343,8 @@ fn close_tabs_for_disabled_modules(
     let after = this.controller.state().settings.clone();
     let close_database = before.database_enabled && !after.database_enabled;
     let close_http = before.http_enabled && !after.http_enabled;
-    if !close_database && !close_http {
+    let close_knowledge = before.knowledge_enabled && !after.knowledge_enabled;
+    if !close_database && !close_http && !close_knowledge {
         return;
     }
     let mut close_ids = Vec::new();
@@ -356,7 +359,8 @@ fn close_tabs_for_disabled_modules(
                     | TabKind::HttpRequest(_)
                     | TabKind::WebSocket(_)
             ))
-            || (close_http && matches!(tab.kind, TabKind::HttpRequest(_) | TabKind::WebSocket(_)));
+            || (close_http && matches!(tab.kind, TabKind::HttpRequest(_) | TabKind::WebSocket(_)))
+            || (close_knowledge && matches!(tab.kind, TabKind::Knowledge(_)));
         if !affects {
             continue;
         }

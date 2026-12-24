@@ -4,7 +4,6 @@
 // 公钥验证；清单中的资产再按 SHA-256 校验。安装动作只负责启动平台安装器，
 // 不直接覆盖正在运行的可执行文件。
 
-use base64::Engine as _;
 use serde::{Deserialize as SerdeDeserialize, Serialize as SerdeSerialize};
 use sha2::Digest as _;
 

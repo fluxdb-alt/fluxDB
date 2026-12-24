@@ -313,6 +313,10 @@ pub struct Settings {
     /// 关闭后隐藏 API 入口，并关闭 API 请求标签页。
     #[serde(default = "default_true")]
     pub http_enabled: bool,
+    /// 功能模块开关：个人知识库（Markdown / SQL Notebook / 本地检索）。
+    /// 关闭后隐藏知识库入口，并关闭知识库标签页；文档与本地索引保留。
+    #[serde(default = "default_true")]
+    pub knowledge_enabled: bool,
     /// HTTP 请求工作台的环境列表；发送前替换 `{{变量名}}`。
     /// 变量值随设置一起保存（明文配置，不放凭据）。
     #[serde(default)]
@@ -817,6 +821,7 @@ impl Default for Settings {
             mcp_http_port: default_mcp_http_port(),
             database_enabled: true,
             http_enabled: true,
+            knowledge_enabled: true,
             http_environments: Vec::new(),
             http_active_environment_id: None,
             http_collections: Vec::new(),

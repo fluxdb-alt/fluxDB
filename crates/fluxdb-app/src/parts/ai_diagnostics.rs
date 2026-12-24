@@ -522,8 +522,18 @@ fn model_request_digests(
     let mut grouped: std::collections::BTreeMap<(String, String), (i64, i64, i64)> =
         std::collections::BTreeMap::new();
     for digest in digests {
+        // 模型删除后外键置空，改用请求时记录的名称快照，历史仍可读。
+        let model = digest
+            .model_profile_id
+            .filter(|id| !id.is_empty())
+            .unwrap_or(digest.model_display_name);
+        let model = if model.is_empty() {
+            "未知模型".to_string()
+        } else {
+            model
+        };
         let entry = grouped
-            .entry((digest.purpose, digest.model_profile_id))
+            .entry((digest.purpose, model))
             .or_insert((0, 0, 0));
         entry.0 += 1;
         if digest.measurement != "actual" {

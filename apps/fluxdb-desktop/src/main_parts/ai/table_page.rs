@@ -91,12 +91,19 @@ impl NavicatMain {
     /// 用户在表页重新应用筛选/排序时接管该页面：丢弃 AI 待完成的页面任务，
     /// 让它的等待端收到取消，避免迟到的 AI 结果覆盖用户刚发起的查询。
     fn take_over_ai_table_page(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
-        if !self
+        let task_tab = self
             .ai_chat
-            .table_page_binding
+            .table_page_request
             .as_ref()
-            .is_some_and(|binding| binding.tab_id == tab_id)
-        {
+            .and_then(|request| match &request.action {
+                fluxdb_app::AiTablePageAction::Query(query) => self
+                    .ai_chat
+                    .table_page_bindings
+                    .get(&query.page_ref)
+                    .map(|binding| binding.tab_id),
+                _ => None,
+            });
+        if task_tab != Some(tab_id) {
             return;
         }
         if self.ai_chat.table_page_task.take().is_some() {
@@ -122,13 +129,14 @@ impl NavicatMain {
                     editor.object == binding.object
                         && editor.load_generation == binding.load_generation
                         && editor.pagination == binding.pagination
-                        && editor.loading == loading
                         && !editor.submitting
                         && !editor.changes.as_ref().is_some_and(|c| !c.is_empty())
-                        && editor
-                            .page
-                            .as_ref()
-                            .is_some_and(|page| page.columns == binding.columns)
+                        && match editor.page.as_ref() {
+                            // 懒打开尚未加载数据时保持 loading 作为待加载标记；
+                            // 用户真正激活表页后才开始首次加载，代次变化会让旧绑定失效。
+                            Some(page) => editor.loading == loading && page.columns == binding.columns,
+                            None => editor.loading,
+                        }
                 }
                 _ => false,
             })
@@ -168,6 +176,7 @@ impl NavicatMain {
         &self,
         turn_id: String,
         tab_id: TabId,
+        columns: &[GdbColumn],
     ) -> Option<AiTablePageBinding> {
         let editor = self
             .controller
@@ -185,7 +194,7 @@ impl NavicatMain {
             tab_id,
             load_generation: editor.load_generation,
             object: editor.object.clone(),
-            columns: editor.page.as_ref()?.columns.clone(),
+            columns: columns.to_vec(),
             pagination: editor.pagination,
             filters: self.data_filter_specs_for_tab(tab_id),
             sort: self.data_sort_specs_for_tab(tab_id),
@@ -517,21 +526,22 @@ impl NavicatMain {
                 TabKind::DataEditor(editor) if editor.object == object => Some((tab.id, editor)),
                 _ => None,
             });
-        if existing.is_some_and(|(_, editor)| {
-            editor.loading
-                || editor.submitting
+        // 只拒绝会丢失改动的状态冲突；懒打开或空闲表页可直接复用其 page_ref 与列结构。
+        if existing.is_some_and(|(tab_id, editor)| {
+            editor.submitting
                 || editor
                     .changes
                     .as_ref()
                     .is_some_and(|changes| !changes.is_empty())
+                || self._data_load_tasks.contains_key(&tab_id.0)
         }) {
             self.fail_ai_table_page(&request, "page_query_conflict", cx);
             return;
         }
-        let already_loaded = existing.is_some_and(|(_, editor)| editor.page.is_some());
+        // 后台建表页并保留 page_ref；不激活标签、不加载数据行。
         let event = self
             .controller
-            .dispatch(AppCommand::OpenDataEditor(object.clone()));
+            .dispatch(AppCommand::OpenDataEditorInactive(object.clone()));
         let tab_id = match event {
             AppEvent::TabOpened(id) | AppEvent::TabActivated(id) => id,
             _ => {
@@ -564,79 +574,7 @@ impl NavicatMain {
             self.sidebar_tree_scroll
                 .scroll_to_item(index, ScrollStrategy::Center);
         }
-        if already_loaded {
-            self.complete_ai_table_open(request, tab_id, object, columns, cx);
-            return;
-        }
-        let generation = match self
-            .controller
-            .dispatch(AppCommand::BeginDataPageLoad(tab_id))
-        {
-            AppEvent::DataPageLoadStarted { generation, .. } => generation,
-            _ => {
-                self.fail_ai_table_page(&request, "page_query_failed", cx);
-                return;
-            }
-        };
-        let mut controller = self.controller.clone();
-        self.ai_chat.table_page_task = Some(cx.spawn(async move |view, cx| {
-            let event = cx
-                .background_spawn(async move {
-                    controller.dispatch(AppCommand::LoadDataPageWithSort {
-                        tab_id,
-                        generation,
-                        sort: Vec::new(),
-                        filters: Vec::new(),
-                        expression: None,
-                    })
-                })
-                .await;
-            let _ = view.update(cx, |this, cx| {
-                this.ai_chat.table_page_task = None;
-                this.ai_chat.table_page_request = None;
-                if matches!(event, AppEvent::DataPageLoadDiscarded { .. }) {
-                    this.fail_ai_table_page(&request, "page_query_conflict", cx);
-                    cx.notify();
-                    return;
-                }
-                let result = match event {
-                    AppEvent::DataLoaded(_, page) => Ok(page),
-                    AppEvent::Failed(error) => Err(error),
-                    _ => Err(fluxdb_core::UserFacingError {
-                        title: tr("app.data.error.load").to_string(),
-                        message: tr("app.data.error.no_load_result").to_string(),
-                        detail: None,
-                        retryable: true,
-                    }),
-                };
-                let applied = this
-                    .controller
-                    .dispatch(AppCommand::FinishDataPageLoad { tab_id, generation, result });
-                this.apply_app_event(&applied, cx);
-                match applied {
-                    AppEvent::DataLoaded(_, page) if request.active() => {
-                        this.complete_ai_table_open(
-                            request,
-                            tab_id,
-                            object,
-                            page.columns.clone(),
-                            cx,
-                        );
-                    }
-                    AppEvent::Failed(error) => {
-                        this.show_message(
-                            localize_backend_error_text(&error.message),
-                            AppMessageKind::Error,
-                            cx,
-                        );
-                        this.fail_ai_table_page(&request, "page_query_failed", cx);
-                    }
-                    _ => this.fail_ai_table_page(&request, "page_query_conflict", cx),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+        self.complete_ai_table_open(request, tab_id, object, columns, cx);
     }
 
     fn complete_ai_table_open(
@@ -647,7 +585,9 @@ impl NavicatMain {
         columns: Vec<GdbColumn>,
         cx: &mut Context<Self>,
     ) {
-        let Some(binding) = self.capture_table_page_binding(request.turn_id.clone(), tab_id) else {
+        let Some(binding) =
+            self.capture_table_page_binding(request.turn_id.clone(), tab_id, &columns)
+        else {
             self.fail_ai_table_page(&request, "page_query_failed", cx);
             return;
         };
@@ -657,7 +597,9 @@ impl NavicatMain {
             "default_limit":100,"has_existing_conditions":!binding.filters.is_empty() || !binding.sort.is_empty()
                 || !binding.draft_filters.is_empty() || !binding.draft_sort.is_empty(),
             "queried":false});
-        self.ai_chat.table_page_binding = Some(binding);
+        self.ai_chat
+            .table_page_bindings
+            .insert(binding.page_ref.clone(), binding);
         self.ai_chat.table_page_request = None;
         request.complete(Ok(response));
         self.show_message(tr("app.ai.page_query.opened"), AppMessageKind::Info, cx);
@@ -670,9 +612,13 @@ impl NavicatMain {
         query: fluxdb_app::AiTableQuery,
         cx: &mut Context<Self>,
     ) {
-        let Some(binding) = self.ai_chat.table_page_binding.clone().filter(|binding| {
-            binding.turn_id == request.turn_id && binding.page_ref == query.page_ref
-        }) else {
+        let Some(binding) = self
+            .ai_chat
+            .table_page_bindings
+            .get(&query.page_ref)
+            .cloned()
+            .filter(|binding| binding.turn_id == request.turn_id)
+        else {
             self.fail_ai_table_page(&request, "page_query_unavailable", cx);
             return;
         };
@@ -765,9 +711,11 @@ impl NavicatMain {
             .insert(tab_id, DataFilterMode::Builder);
         self.sync_data_filter_builder_to_text(tab_id);
         let updated = self
-            .capture_table_page_binding(request.turn_id.clone(), tab_id)
+            .capture_table_page_binding(request.turn_id.clone(), tab_id, &binding.columns)
             .expect("validated table page");
-        self.ai_chat.table_page_binding = Some(updated.clone());
+        self.ai_chat
+            .table_page_bindings
+            .insert(updated.page_ref.clone(), updated.clone());
         if !query.execute {
             request.complete(Ok(serde_json::json!({"status":"prefilled","queried":false,"page_ref":updated.page_ref})));
             self.show_message(
@@ -790,11 +738,13 @@ impl NavicatMain {
             }
         };
         let mut expected = self
-            .capture_table_page_binding(request.turn_id.clone(), tab_id)
+            .capture_table_page_binding(request.turn_id.clone(), tab_id, &updated.columns)
             .expect("query page");
         expected.page_ref = updated.page_ref;
         expected.queried = true;
-        self.ai_chat.table_page_binding = Some(expected.clone());
+        self.ai_chat
+            .table_page_bindings
+            .insert(expected.page_ref.clone(), expected.clone());
         self.ai_chat.table_query_ran = true;
         let mut controller = self.controller.clone();
         let object = expected.object.clone();
@@ -829,6 +779,9 @@ impl NavicatMain {
                             "scope":"数据行仅在表页面显示，不向模型返回行值"});
                         let event=this.controller.dispatch(AppCommand::FinishDataPageLoad {tab_id,generation:expected.load_generation,result:Ok(page)});
                         this.apply_app_event(&event,cx);
+                        if this.controller.state().active_tab != Some(tab_id) {
+                            this.dispatch(AppCommand::ActivateTab(tab_id), cx);
+                        }
                         request.complete(Ok(response));
                         this.show_message(tr("app.ai.page_query.queried"),AppMessageKind::Success,cx);
                     }

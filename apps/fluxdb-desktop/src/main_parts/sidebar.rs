@@ -464,6 +464,7 @@ fn tab_width(tab: &TabState, compact: bool) -> f32 {
         TabKind::RedisServerPanel(_) => 210.,
         TabKind::MongoServerPanel(_) => 210.,
         TabKind::Settings(_) => 160.,
+        TabKind::Knowledge(_) => 160.,
         TabKind::AiChat { .. } => 180.,
         TabKind::BackupList(_) => 210.,
         TabKind::ErDiagram(_) => 210.,
@@ -528,6 +529,7 @@ fn localized_tab_title(tab: &TabState) -> String {
             }
         }
         TabKind::AiChat { .. } => tr("app.tabs.ai_chat").to_string(),
+        TabKind::Knowledge(_) => tr("app.tabs.knowledge").to_string(),
         TabKind::UserAdmin(_) => tr("app.tabs.user_admin").to_string(),
         TabKind::ServerPanel(panel) => tr("app.tabs.server_panel")
             .replace("%{name}", &panel.connection_name),
@@ -612,6 +614,7 @@ fn tab_icon(
         | TabKind::RedisServerPanel(_)
         | TabKind::MongoServerPanel(_) => AppIcon::Activity,
         TabKind::Settings(_) => AppIcon::Settings,
+        TabKind::Knowledge(_) => AppIcon::BookOpen,
         TabKind::AiChat { .. } => AppIcon::Bot,
         TabKind::BackupList(_) => AppIcon::Save,
         TabKind::ErDiagram(_) => AppIcon::Schema,

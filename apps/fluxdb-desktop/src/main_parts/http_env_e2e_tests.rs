@@ -471,6 +471,93 @@ mod http_env_e2e_tests {
         assert_eq!(who.value, "alice");
     }
 
+    #[gpui::test]
+    fn env_manager_selects_active_env_and_syncs_request_host_on_save(cx: &mut TestAppContext) {
+        let settings = Settings {
+            locale: "en".into(),
+            http_environments: vec![
+                HttpEnvironment {
+                    id: "env-first".into(),
+                    name: "first".into(),
+                    base_url: "http://first.example".into(),
+                    variables: Vec::new(),
+                },
+                HttpEnvironment {
+                    id: "env-active".into(),
+                    name: "active".into(),
+                    base_url: "http://old.example".into(),
+                    variables: Vec::new(),
+                },
+            ],
+            http_active_environment_id: Some("env-active".into()),
+            ..Default::default()
+        };
+        let (view, _storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        let host_value = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .http_host_inputs
+                    .get(&tab_id)
+                    .map(|input| input.read(cx).value().to_string())
+            })
+        };
+        wait_until(cx, "请求 Host 跟随激活环境", |cx| {
+            (host_value(cx).as_deref() == Some("http://old.example")).then_some(())
+        });
+
+        click(cx, "环境管理按钮", selector("http-env-manage".into()));
+        cx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx).http_env_selected.as_deref(),
+                Some("env-active"),
+                "打开环境管理时必须默认选中当前激活环境"
+            );
+        });
+
+        type_input(
+            cx,
+            &view,
+            |app| app.http_env_base_input.clone(),
+            "http://new.example",
+        );
+        click(
+            cx,
+            "保存环境管理弹框",
+            selector("http-env-manager-save".into()),
+        );
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            let host = app
+                .http_host_inputs
+                .get(&tab_id)
+                .expect("Host 输入框应已创建")
+                .read(cx)
+                .value()
+                .to_string();
+            assert_eq!(host, "http://new.example", "保存前置 URL 后请求 Host 必须同步");
+            let saved = app
+                .controller
+                .state()
+                .settings
+                .http_environments
+                .iter()
+                .find(|env| env.id == "env-active")
+                .expect("激活环境");
+            assert_eq!(saved.base_url, "http://new.example");
+        });
+    }
+
     /// 记录本地服务收到的原始请求，并回一个固定响应。
     /// 单个环境变量，供需要 `{{name}}` 模板的用例使用。
     fn settings_with_var(base_url: &str, name: &str, value: &str) -> Settings {

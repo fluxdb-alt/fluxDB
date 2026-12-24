@@ -18,6 +18,8 @@ impl AppController {
             er_catalog: Arc::new(Mutex::new(ErCatalogCache::default())),
             mcp_http: Arc::new(Mutex::new(None)),
             mcp_http_error: Arc::new(Mutex::new(None)),
+            mcp_ui_actions: Arc::new(Mutex::new(None)),
+            knowledge_search_cancel: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -64,6 +66,13 @@ impl AppController {
     fn clear_query_cancel_flag(&self, key: QueryPaneKey) {
         if let Ok(mut flags) = self.query_cancel_flags.lock() {
             flags.remove(&key);
+        }
+    }
+
+    /// 注入桌面主窗口的 UI 动作接收端生产者，供 MCP `http.page_request` 驱动界面。
+    pub fn install_mcp_ui_actions(&self, sink: Arc<dyn crate::UiActionSink>) {
+        if let Ok(mut slot) = self.mcp_ui_actions.lock() {
+            *slot = Some(sink);
         }
     }
 

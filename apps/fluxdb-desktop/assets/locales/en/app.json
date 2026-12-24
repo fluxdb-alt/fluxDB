@@ -337,7 +337,8 @@
     },
     "close_settings_message": "Closing Settings will close the settings page, %{details}.",
     "close_http_message": "Closing API requests will stop in-flight sends and close all request tabs, %{details}.",
-    "close_ai_chat_message": "Closing the AI chat will stop this turn's page actions and discard temporary permissions, %{details}."
+    "close_ai_chat_message": "Closing the AI chat will stop this turn's page actions and discard temporary permissions, %{details}.",
+    "close_knowledge_message": "Closing \"Knowledge\" will close the knowledge page, %{details}."
   },
   "history": {
     "ai_analyze": "Analyze with AI",
@@ -1526,7 +1527,7 @@
       "not_found": "Model no longer exists and may have been deleted",
       "delete_title": "Delete model",
       "delete_confirm_prefix": "Delete",
-      "delete_confirm_detail": "The model profile and saved API key will be deleted permanently. Models referenced by defaults, agents, or session history cannot be deleted.",
+      "delete_confirm_detail": "The model profile and saved API key will be deleted permanently. Models referenced by defaults or agents cannot be deleted; session history is kept.",
       "delete_action": "Delete",
       "delete_failed": "Could not delete the model; refresh and try again",
       "deleted": "Model deleted"
@@ -1629,6 +1630,18 @@
       },
       "group": {
         "common": "Common",
+        "page": "Page",
+        "editor": "Editor",
+        "knowledge": "Knowledge",
+        "file": "File",
+        "context": "Context",
+        "result": "Result",
+        "toolbox": "Toolbox",
+        "connection": "Connection",
+        "plan": "Plan",
+        "config": "Config",
+        "diagnostics": "Diagnostics",
+        "operation": "Operation",
         "artifact": "Artifacts",
         "relationship": "Relationships",
         "http": "HTTP"
@@ -1687,10 +1700,14 @@
         "file_search_content": "Search authorized attachment content",
         "file_read": "Read authorized attachment content",
         "context_read": "Read an authorized reference",
-        "docs_search": "Search bundled FluxDB product documentation",
-        "docs_read": "Read a bounded section of bundled product documentation",
         "plan_update": "Update the public execution plan",
         "mongo_read_documents": "Read bounded documents from the authorized MongoDB collection page snapshot without re-querying the database",
+        "knowledge_read_document": "Read a bounded character range from the authorized knowledge page document snapshot without re-querying storage",
+        "knowledge_search_results": "Read bounded search results from the authorized knowledge page snapshot without re-searching",
+        "knowledge_mcp_search": "Search the local personal knowledge base SAG2 index and return document snippets without touching database connections",
+        "knowledge_mcp_read_document": "Read a bounded character range of a local personal knowledge base document; notebooks are returned as Markdown with fenced SQL",
+        "knowledge_mcp_list_folders": "List local personal knowledge base folders with stable IDs and full paths for write placement",
+        "knowledge_mcp_write_document": "Create, replace, or append a local personal knowledge base Markdown document; omit folder_id for the root",
         "http_search_requests": "Search saved HTTP requests visible to the current scope (metadata only)",
         "http_describe_request": "Describe a saved HTTP request without exposing credentials",
         "http_send_request": "Send a saved HTTP request; non-read methods are write-risk",
@@ -1807,7 +1824,12 @@
       "add_http_source": "Add folder",
       "no_http_candidate": "No folders available to authorize",
       "http_root": "Collection root (all requests)",
-      "http_source_removed": "HTTP source removed"
+      "http_source_removed": "HTTP source removed",
+      "knowledge": "Personal knowledge access",
+      "knowledge_title": "Allow external MCP clients to read the knowledge base",
+      "knowledge_help": "When enabled, external clients can search the personal knowledge base, read document content, and list folders; SQL Notebook execution is not exposed. Off by default.",
+      "knowledge_write_title": "Allow external MCP clients to write to the knowledge base",
+      "knowledge_write_help": "When enabled, external clients can create, update, or append Markdown documents; deletion is not exposed. Requires read access and is off by default."
     },
     "policy": {
       "title": "Safety policy",
@@ -2261,7 +2283,8 @@
     "database_module": "Database",
     "http_module": "API requests",
     "history": "History",
-    "settings": "Settings"
+    "settings": "Settings",
+    "knowledge_module": "Knowledge"
   },
   "window": {
     "minimize": "Minimize",
@@ -2610,7 +2633,7 @@
     "database_empty": "No connections yet",
     "no_connections": "No connections yet. Create a database connection first.",
     "no_modules_title": "No modules enabled yet",
-    "no_modules": "Turn on Database or API requests under Settings → Modules.",
+    "no_modules": "Turn on Database, API requests, or Knowledge base under Settings → Modules.",
     "open_settings": "Open settings",
     "status_connected": "Connected",
     "status_offline": "Not connected",
@@ -2620,13 +2643,21 @@
       "kinds": "%{count} types",
       "requests": "%{count} requests",
       "environments": "%{count} environments",
-      "current_env": "Current: %{name}"
+      "current_env": "Current: %{name}",
+      "documents": "%{count} documents",
+      "markdown": "%{count} Markdown",
+      "notebooks": "%{count} Notebooks"
     },
     "new_connection": "New connection",
     "new_query": "New query",
     "new_http_request": "New API request",
     "refresh_connections": "Refresh connection tree",
-    "settings": "Settings"
+    "settings": "Settings",
+    "knowledge_title": "Knowledge base",
+    "knowledge_desc": "Write Markdown notes and SQL Notebooks, and build local SAG search.",
+    "knowledge_empty": "No knowledge documents yet",
+    "new_knowledge_note": "New note",
+    "new_knowledge_notebook": "New Notebook"
   },
   "sidebar": {
     "connections": "Connections",
@@ -4632,7 +4663,11 @@
       "http_off_note": "Disabled. Entries and related settings are hidden; request collections, environments, and other data are kept and restored when re-enabled.",
       "instant_note": "Changes apply immediately",
       "hint": "When a module is disabled: its entries and related setting groups are hidden; open tabs without unsaved changes are closed; tabs with unsaved changes are kept with a warning until handled.",
-      "close_blocked": "Tabs with unsaved changes were kept; handle them before disabling the module."
+      "close_blocked": "Tabs with unsaved changes were kept; handle them before disabling the module.",
+      "knowledge": "Knowledge base",
+      "knowledge_detail": "Markdown notes, SQL Notebooks, and local SAG search",
+      "knowledge_stats": "%{count} documents · local index",
+      "knowledge_off_note": "Disabled. Entries and the workspace module are hidden; knowledge documents and the local index are kept and restored when re-enabled."
     },
     "section": {
       "editor": "Query editor",
@@ -4674,7 +4709,6 @@
       "disabled": "Disabled",
       "developing": "In development",
       "supported": "Supported",
-      "disabled": "Disabled",
       "unsupported": "Not supported"
     },
     "message": {
@@ -5869,7 +5903,8 @@
     "http_request": "API request",
     "http": "HTTP",
     "websocket": "WebSocket",
-    "object_list": "%{scope} · Tables"
+    "object_list": "%{scope} · Tables",
+    "knowledge": "Knowledge"
   },
   "object_list": {
     "columns": {
@@ -6965,7 +7000,7 @@
     "storage_error_034": "Pricing cannot be negative",
     "storage_error_035": "The endpoint must not contain credentials, a query string, or control characters",
     "storage_error_036": "Model not found; refresh the list",
-    "storage_error_037": "The model is still referenced by defaults, agents, or historical sessions; remove those references first. Models referenced by historical sessions can be disabled instead.",
+    "storage_error_037": "The model is still referenced by defaults or agents; remove those references first.",
     "storage_error_038": "The model changed; refresh and retry",
     "storage_error_039": "The model already exists; use edit",
     "storage_error_040": "The current authentication mode does not require an API key",
@@ -8083,6 +8118,187 @@
       "slow_operations": "Slow operations",
       "empty": "Not enough samples yet…",
       "note": "In-session sampling, up to %{count} points (~5 min)"
+    }
+  },
+  "knowledge": {
+    "title_placeholder": "Document title",
+    "content_placeholder": "Start writing Markdown…",
+    "search_placeholder": "Search knowledge base…",
+    "sidebar": {
+      "title": "Knowledge",
+      "group": "Personal knowledge",
+      "manual": "User Manual",
+      "all_documents": "All documents",
+      "recent": "Recently edited",
+      "favorites": "Favorites",
+      "sag_participated": "In SAG",
+      "sag_search": "SAG search",
+      "new_notebook": "New Notebook",
+      "new_note": "New note",
+      "new_folder": "New folder",
+      "new_folder_placeholder": "Folder name",
+      "new_folder_default": "New folder",
+      "new_folder_confirm": "Create folder",
+      "new_folder_cancel": "Cancel",
+      "refresh": "Refresh documents",
+      "filter_placeholder": "Search documents, folders…",
+      "empty": "No documents yet",
+      "no_match": "No matching documents"
+    },
+    "kind": {
+      "markdown": "Markdown",
+      "notebook": "Notebook"
+    },
+    "toolbar": {
+      "saved": "Saved",
+      "unsaved": "Unsaved",
+      "save_tooltip": "Save and update index",
+      "add_favorite": "Add to favorites",
+      "remove_favorite": "Remove from favorites",
+      "add_sag": "Include in SAG search",
+      "remove_sag": "Exclude from SAG search",
+      "delete": "Delete"
+    },
+    "delete": {
+      "title": "Delete document",
+      "message": "Delete “%{title}”? The document and its SAG index will be removed. This cannot be undone.",
+      "confirm": "Delete"
+    },
+    "save_folder": {
+      "title": "Choose save folder",
+      "description": "No folder is open. Choose where to save this new document.",
+      "confirm": "Save"
+    },
+    "document": {
+      "source": "Source",
+      "preview": "Preview",
+      "split": "Split",
+      "source_pane": "Markdown source",
+      "preview_pane": "Preview",
+      "preview_live": "Live render",
+      "aside_title": "Document properties",
+      "doc_info": "Document",
+      "folder_section": "Folder",
+      "folder_none": "Unfiled",
+      "format": "Format",
+      "status": "Status",
+      "saved": "Saved",
+      "unsaved": "Unsaved",
+      "chars": "Characters",
+      "lines": "Lines",
+      "cells": "Cells",
+      "sql_cells": "SQL cells",
+      "index": "SAG index",
+      "index_location": "Index location",
+      "index_local": "Local",
+      "index_participation": "SAG participation",
+      "index_participated": "Included",
+      "index_excluded": "Excluded",
+      "index_update": "Index update",
+      "index_on_save": "Rebuilt on save",
+      "index_paused": "Not updated",
+      "ai_boundary": "AI context boundary",
+      "ai_boundary_note": "Content and snippets are not prefilled into the first AI message; read-only tools load them on demand only after authorization on this page."
+    },
+    "list": {
+      "subtitle": "%{count} shown · %{total} total documents",
+      "empty": "No documents in this view"
+    },
+    "empty": {
+      "title": "Knowledge base",
+      "description": "Create Markdown documents or SQL Notebooks. Content is stored locally and searchable."
+    },
+    "search": {
+      "empty": "No matching results",
+      "action": "Search",
+      "clear": "Clear",
+      "searching": "Searching…",
+      "failed": "Knowledge search failed",
+      "prompt": "Enter a question to search local knowledge documents.",
+      "scope_all": "Scope: all documents (%{count})",
+      "hint": "Searches the local index only; only matching snippets enter model context",
+      "summary": "%{docs} documents · %{hits} snippets",
+      "chunk": "Snippet %{index}",
+      "aside_title": "Scope and index",
+      "aside_scope": "Search scope",
+      "aside_total_docs": "Total documents",
+      "aside_hits": "Current results",
+      "aside_mode": "Search mode",
+      "aside_mode_value": "Local index + optional decision model",
+      "aside_docs": "Document list",
+      "aside_docs_empty": "No documents yet",
+      "aside_docs_note": "Saved documents participate in local search by default; exclude one from In SAG.",
+      "aside_boundary": "The knowledge index is stored locally; credentials, passwords, and sensitive connection settings are never indexed. Only authorized snippets are read on demand by read-only tools."
+    },
+    "notebook": {
+      "connection": "Connection",
+      "no_connection": "No database connections",
+      "run": "Run",
+      "running": "Running…",
+      "result_truncated": "Showing first 50 rows only",
+      "source_pane": "Notebook source",
+      "preview_pane": "Notebook preview",
+      "empty_hint": "Write Markdown above; statements inside ```sql code blocks render as runnable SQL cards.",
+      "sql_empty": "Write SQL inside a ```sql code block, then click Run"
+    },
+    "message": {
+      "saved": "Saved",
+      "save_failed": "Save failed",
+      "delete_failed": "Delete failed",
+      "run_failed": "SQL cell execution failed",
+      "no_result": "Background execution returned no result",
+      "folder_rename_failed": "Rename folder failed",
+      "folder_move_failed": "Move folder failed",
+      "move_failed": "Move failed",
+      "folder_delete_failed": "Delete folder failed",
+      "sag_added": "Included in SAG search",
+      "sag_removed": "Excluded from SAG search; document kept",
+      "sag_update_failed": "Failed to update SAG participation",
+      "imported": "Import complete"
+    },
+    "folder_menu": {
+      "new_document": "New document",
+      "new_markdown": "Markdown document",
+      "new_notebook": "SQL Notebook",
+      "new_subfolder": "New subfolder",
+      "rename": "Rename",
+      "move": "Move to…",
+      "import": "Import…",
+      "export": "Export…",
+      "delete": "Delete folder"
+    },
+    "new_document": {
+      "title": "New document",
+      "type": "File type",
+      "type_notebook": "SQL Notebook",
+      "name": "File name",
+      "name_placeholder": "Enter document name",
+      "path": "Save location",
+      "confirm": "Create",
+      "default_markdown": "Untitled document",
+      "default_notebook": "Untitled Notebook",
+      "connection": "Connection",
+      "connection_hint": "Select a connection"
+    },
+    "folder": {
+      "rename_placeholder": "Folder name",
+      "move_title": "Move folder",
+      "move_description": "Choose a destination (cannot move into itself or a subfolder).",
+      "move_confirm": "Move",
+      "delete_title": "Delete folder",
+      "delete_message": "Delete folder “%{name}”? Its documents and SAG index will be removed. This cannot be undone.",
+      "delete_confirm": "Delete",
+      "root": "Root folder",
+      "inline_confirm": "↵ Enter"
+    },
+    "import": {
+      "choose_files": "Choose Markdown files or folders to import",
+      "failed": "Import failed: %{error}",
+      "empty": "No importable Markdown files found (.md, .markdown)"
+    },
+    "export": {
+      "exported": "Exported to %{path}",
+      "failed": "Export failed: %{error}"
     }
   }
 }

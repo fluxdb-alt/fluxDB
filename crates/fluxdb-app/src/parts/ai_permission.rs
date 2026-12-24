@@ -458,6 +458,14 @@ mod db_run_permission_tests {
     }
 
     #[test]
+    fn knowledge_tools_do_not_inherit_database_write_denial() {
+        let read_only = kernel_policy_for_connection(None);
+        assert!(!read_only.write_allowed);
+        assert!(kernel_policy_for_tool("knowledge.mcp_write_document", read_only).write_allowed);
+        assert!(!kernel_policy_for_tool("db.run", read_only).write_allowed);
+    }
+
+    #[test]
     fn configuration_actions_inherit_the_domain_capability() {
         assert_eq!(
             dynamic_tool_capability("config.model.create"),
@@ -599,6 +607,21 @@ pub fn kernel_policy_for_connection(
         read_allowed: true,
         write_allowed: config.is_some_and(|config| !connection_is_read_only(config)),
         admin_allowed: false,
+    }
+}
+
+/// 按具体工具调整目标权限。
+///
+/// 知识库工具只读写本地个人知识库，不受当前数据库连接只读或未绑定连接约束；
+/// 是否放行写入仍由工具注册范围、Agent 白名单、审计和执行审批决定。
+pub fn kernel_policy_for_tool(tool_id: &str, policy: KernelPolicy) -> KernelPolicy {
+    if tool_id.starts_with("knowledge.mcp_") {
+        KernelPolicy {
+            write_allowed: true,
+            ..policy
+        }
+    } else {
+        policy
     }
 }
 

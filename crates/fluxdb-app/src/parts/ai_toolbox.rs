@@ -774,6 +774,36 @@ pub fn mark_builtin_long_tail_tools(catalog: &mut ToolCatalog) -> fluxdb_core::R
             "Read recent turn diagnostics",
             "diagnostics.read_turns",
         ),
+        (
+            "http.search_requests",
+            "http",
+            "Search saved HTTP requests",
+            "http.search_requests",
+        ),
+        (
+            "http.describe_request",
+            "http",
+            "Describe saved HTTP request",
+            "http.describe_request",
+        ),
+        (
+            "http.send_request",
+            "http",
+            "Send saved HTTP request",
+            "http.send_request",
+        ),
+        (
+            "http.create_request",
+            "http",
+            "Create saved HTTP request",
+            "http.create_request",
+        ),
+        (
+            "http.page_request",
+            "http",
+            "Operate HTTP panel",
+            "http.page_request",
+        ),
     ] {
         if catalog.describe(id).is_some() {
             catalog.mark_toolbox_tool(
@@ -1167,5 +1197,27 @@ mod ai_toolbox_tests {
         assert_eq!(state.search("", None, 0, 10).1, 0);
         assert!(state.load(&["page.prefill_form".into()]).is_err());
         assert!(state.load(&["config.setting.update".into()]).is_err());
+    }
+
+    #[test]
+    fn deferred_http_tools_require_toolbox_load_before_model_visibility() {
+        let mut catalog = ToolCatalog::new(vec![
+            ToolSpec::from_descriptor(&fluxdb_core::ToolDescriptor {
+                id: "http.search_requests".into(),
+                version: 1,
+                description: "Search saved HTTP requests".into(),
+                risk: fluxdb_core::ToolRisk::Read,
+                input_schema_json: r#"{"type":"object"}"#.into(),
+            })
+            .expect("spec"),
+        ]);
+        mark_builtin_long_tail_tools(&mut catalog).expect("mark");
+        install_ai_toolbox(&mut catalog, &BTreeSet::new(), &[], false, None).expect("toolbox");
+        assert!(!catalog.is_model_visible("http.search_requests"));
+        let state = catalog.toolbox.as_ref().expect("state").clone();
+        state
+            .load(&["http.search_requests".into()])
+            .expect("load deferred tool");
+        assert!(catalog.is_model_visible("http.search_requests"));
     }
 }

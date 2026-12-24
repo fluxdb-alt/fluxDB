@@ -221,6 +221,10 @@ pub struct AiMcpServerProfileSaveInput {
     pub id: Option<String>,
     pub display_name: String,
     pub enabled: bool,
+    /// Profile 是否允许外部 MCP 只读访问个人知识库；默认关闭。
+    pub knowledge_enabled: bool,
+    /// Profile 是否允许外部 MCP 写入个人知识库；默认关闭，且依赖只读授权。
+    pub knowledge_write_enabled: bool,
     /// 新建忽略；编辑必须带上打开时的 revision 做对象级 CAS。
     pub expected_revision: Option<i64>,
 }
@@ -231,6 +235,8 @@ impl Default for AiMcpServerProfileSaveInput {
             id: None,
             display_name: String::new(),
             enabled: false,
+            knowledge_enabled: false,
+            knowledge_write_enabled: false,
             expected_revision: None,
         }
     }
@@ -452,6 +458,10 @@ pub struct AiMcpServerProfileItem {
     pub id: String,
     pub display_name: String,
     pub enabled: bool,
+    /// Profile 是否允许外部 MCP 只读访问个人知识库。
+    pub knowledge_enabled: bool,
+    /// Profile 是否允许外部 MCP 写入个人知识库。
+    pub knowledge_write_enabled: bool,
     pub revision: i64,
 }
 
@@ -608,6 +618,8 @@ pub struct AppState {
     /// Redis Workbench 命令历史（全量扁平，按连接 + 逻辑库过滤展示），持久化到
     /// `workbench-history.toml`。与 `query_history` 同层级：App 层写入、桌面层持久化。
     pub redis_workbench_history: Vec<RedisWorkbenchHistoryEntry>,
+    /// 个人知识库：文档列表、编辑草稿、Notebook 单元格与本地检索结果。
+    pub knowledge: KnowledgeState,
     /// 为 `redis_workbench_history` 分配历史记录 ID 的单调递增计数器。
     pub next_redis_workbench_history_id: u64,
     pub last_error: Option<UserFacingError>,
@@ -651,6 +663,7 @@ impl Default for AppState {
             tasks: Vec::new(),
             query_history: Vec::new(),
             redis_workbench_history: Vec::new(),
+            knowledge: KnowledgeState::default(),
             next_redis_workbench_history_id: 0,
             last_error: None,
         }
@@ -817,6 +830,7 @@ impl TabState {
             }),
             TabKind::Settings(_) => None,
             TabKind::HttpRequest(_) | TabKind::WebSocket(_) => None,
+            TabKind::Knowledge(_) => None,
             TabKind::AiChat { workspace } => workspace.clone(),
         }
     }
@@ -830,6 +844,9 @@ pub struct TabWorkspace {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsTabState;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct KnowledgeTabState;
 
 /// HTTP 请求方法；持久化文本为用户可见的大写形式。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1043,6 +1060,8 @@ pub enum TabKind {
     CreateTable(CreateTableState),
     UserAdmin(UserAdminState),
     Settings(SettingsTabState),
+    /// 个人知识库（全局单例：Markdown、SQL Notebook 与本地检索）。
+    Knowledge(KnowledgeTabState),
     /// HTTP / API 请求工作台（全局一级标签，不归属数据库连接）。
     HttpRequest(HttpRequestState),
     /// WebSocket 长连接工作台（全局一级标签）。
@@ -2987,6 +3006,10 @@ pub struct AppController {
     /// 端点最近一次启动失败的原因（端口占用等）；成功启动或关闭开关时清空。
     /// 用于设置页把「未开启」与「启动失败」区分开。
     mcp_http_error: Arc<Mutex<Option<String>>>,
+    /// 主窗口注入的 MCP UI 动作槽；端点重启时共享同一槽，不丢失宿主能力。
+    mcp_ui_actions: crate::McpUiActionSlot,
+    /// 知识库深度检索的取消标志（按 generation 共享给后台任务）。
+    knowledge_search_cancel: Arc<Mutex<Option<(u64, fluxdb_core::CancelFlag)>>>,
 }
 
 #[cfg(test)]

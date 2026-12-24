@@ -63,6 +63,10 @@ pub fn test_ai_model(
     // 测试数据不包含用户上下文；决策协议使用真实 Choice 请求。
     let agent = ai_agent(std::time::Duration::from_millis(crate::MODEL_REQUEST_TIMEOUT_MS));
 
+    // 连接测试沿用表单里的输出上限；未填时保留最小请求的短上限。
+    // 思考型模型默认会先把 token 花在思考上，短上限可能留不出正文。
+    let test_max_tokens = ai_test_max_tokens(protocol, view.max_output_tokens);
+
     // ureq 未启用 json feature，这里自行序列化并显式带 Content-Type。
     let body = if protocol == "system-one" {
         serde_json::json!({
@@ -78,21 +82,22 @@ pub fn test_ai_model(
         serde_json::json!({
             "model": view.model,
             "input": "只回复 ok",
-            "max_output_tokens": 128,
-            "stream": false,
+            "max_output_tokens": test_max_tokens,
+            "stream": true,
         })
     } else if protocol == "anthropic-messages" {
         serde_json::json!({
             "model": view.model,
-            "max_tokens": 8,
+            "max_tokens": test_max_tokens,
+            "stream": true,
             "messages": [{ "role": "user", "content": "你好" }],
         })
     } else {
         serde_json::json!({
             "model": view.model,
             "messages": [{ "role": "user", "content": "你好" }],
-            "max_tokens": 8,
-            "stream": false,
+            "max_tokens": test_max_tokens,
+            "stream": true,
         })
     };
     let body = serde_json::to_string(&body).map_err(|e| {
@@ -101,7 +106,10 @@ pub fn test_ai_model(
             format!("测试请求序列化失败: {e}"),
         )
     })?;
-    let request = agent.post(&url).header("Content-Type", "application/json");
+    let mut request = agent.post(&url).header("Content-Type", "application/json");
+    if protocol != "system-one" {
+        request = request.header("Accept", "text/event-stream");
+    }
     let response = if protocol == "anthropic-messages" {
         request
             .header("x-api-key", &key)
@@ -117,14 +125,7 @@ pub fn test_ai_model(
         Ok(mut response) => {
             let status = response.status().as_u16();
             if (200..300).contains(&status) {
-                let valid = response
-                    .body_mut()
-                    .with_config()
-                    .limit(1024 * 1024)
-                    .read_to_string()
-                    .ok()
-                    .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-                    .is_some_and(|body| ai_test_response_valid(protocol, &body));
+                let valid = ai_test_response_ok(protocol, &mut response.body_mut().as_reader());
                 if !valid {
                     write_connection_status(storage, id, "failed")?;
                     return Ok((id.to_string(), "failed:响应不符合模型协议".into()));
@@ -145,6 +146,14 @@ pub fn test_ai_model(
             ))
         }
     }
+}
+
+/// 连接测试的输出上限：表单配置优先，未填时保持原先各协议的短上限。
+fn ai_test_max_tokens(protocol: &str, configured: Option<i64>) -> i64 {
+    configured.unwrap_or(match protocol {
+        "openai-responses" => 128,
+        _ => 8,
+    })
 }
 
 /// 记录一次连接探测结果（运行时元数据，不改配置 revision）。
@@ -414,6 +423,111 @@ fn ai_models_url_candidates(endpoint: &str) -> fluxdb_core::Result<Vec<String>> 
     Ok(candidates)
 }
 
+/// 连接测试响应上限（与真实对话一致的 1 MiB）。
+const AI_TEST_RESPONSE_LIMIT: usize = 1024 * 1024;
+
+enum TestStreamVerdict {
+    Output,
+    Error,
+    Ignore,
+}
+
+/// 读取连接测试响应：流式读到模型第一个输出（正文、思考或工具调用）即算成功并停止读取；
+/// 服务端忽略 stream 时退回整体 JSON 校验，思考内容同样视为有效输出。
+fn ai_test_response_ok(protocol: &str, reader: &mut impl std::io::Read) -> bool {
+    use std::io::BufRead;
+    let limited = std::io::Read::take(&mut *reader, (AI_TEST_RESPONSE_LIMIT + 1) as u64);
+    let mut lines = std::io::BufReader::new(limited);
+    let mut line = String::new();
+    let mut json = String::new();
+    let mut streaming = false;
+    let mut total = 0usize;
+    loop {
+        line.clear();
+        let read = match lines.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        total += read;
+        if total > AI_TEST_RESPONSE_LIMIT {
+            return false;
+        }
+        let trimmed = line.trim();
+        if !streaming {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with("data:") || trimmed.starts_with("event:") || trimmed.starts_with(':')
+            {
+                streaming = true;
+            } else {
+                json.push_str(&line);
+                continue;
+            }
+        }
+        if let Some(data) = trimmed.strip_prefix("data:") {
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            // 非 JSON 帧（如注释）不构成输出；协议错误由 error/response.failed 事件判定。
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+                continue;
+            };
+            match ai_test_stream_verdict(protocol, &value) {
+                TestStreamVerdict::Output => return true,
+                TestStreamVerdict::Error => return false,
+                TestStreamVerdict::Ignore => {}
+            }
+        }
+    }
+    if streaming {
+        // 流以 200 打开但没产出任何正文/思考，仍视为不符合协议。
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(&json)
+        .is_ok_and(|body| ai_test_response_valid(protocol, &body))
+}
+
+/// Magpie 同款判定：思考型模型可能先把 token 花在思考上，正文为空但已流出的思考/工具调用算连通成功。
+fn ai_test_stream_verdict(protocol: &str, value: &serde_json::Value) -> TestStreamVerdict {
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        return TestStreamVerdict::Error;
+    }
+    let kind = value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if matches!(kind, "error" | "response.failed") {
+        return TestStreamVerdict::Error;
+    }
+    let output = match protocol {
+        "anthropic-messages" => matches!(kind, "content_block_start" | "content_block_delta"),
+        "openai-responses" => {
+            kind == "response.output_item.added"
+                || (kind.starts_with("response.") && kind.ends_with(".delta"))
+        }
+        _ => value["choices"].as_array().is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                ["content", "reasoning", "reasoning_content", "tool_calls"]
+                    .iter()
+                    .any(|field| match &choice["delta"][*field] {
+                        serde_json::Value::String(text) => !text.is_empty(),
+                        serde_json::Value::Array(items) => !items.is_empty(),
+                        serde_json::Value::Object(map) => !map.is_empty(),
+                        _ => false,
+                    })
+            })
+        }),
+    };
+    if output {
+        TestStreamVerdict::Output
+    } else {
+        TestStreamVerdict::Ignore
+    }
+}
+
 fn ai_test_response_valid(protocol: &str, body: &serde_json::Value) -> bool {
     if body.get("error").is_some_and(|e| !e.is_null()) {
         return false;
@@ -435,24 +549,36 @@ fn ai_test_response_valid(protocol: &str, body: &serde_json::Value) -> bool {
         "anthropic-messages" => {
             body["type"] == "message"
                 && body["content"].as_array().is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item["type"] == "text"
-                            && item["text"].as_str().is_some_and(|s| !s.is_empty())
+                    items.iter().any(|item| match item["type"].as_str() {
+                        Some("text") => item["text"].as_str().is_some_and(|s| !s.is_empty()),
+                        Some("thinking") => {
+                            item["thinking"].as_str().is_some_and(|s| !s.is_empty())
+                        }
+                        Some("redacted_thinking") => {
+                            item["data"].as_str().is_some_and(|s| !s.is_empty())
+                        }
+                        _ => false,
                     })
                 })
         }
         "openai-responses" => {
-            let completed = body
+            let settled = body
                 .get("status")
                 .and_then(|v| v.as_str())
-                .is_none_or(|s| s == "completed");
-            completed
+                .is_none_or(|s| matches!(s, "completed" | "incomplete"));
+            settled
                 && body["output"].as_array().is_some_and(|items| {
                     items.iter().any(|item| {
                         item["content"].as_array().is_some_and(|parts| {
                             parts.iter().any(|part| {
-                                part["type"] == "output_text"
-                                    && part["text"].as_str().is_some_and(|s| !s.is_empty())
+                                matches!(
+                                    part["type"].as_str(),
+                                    Some("output_text" | "reasoning_text" | "text")
+                                ) && part["text"].as_str().is_some_and(|s| !s.is_empty())
+                            })
+                        }) || item["summary"].as_array().is_some_and(|parts| {
+                            parts.iter().any(|part| {
+                                part["text"].as_str().is_some_and(|s| !s.is_empty())
                             })
                         })
                     })
@@ -460,12 +586,9 @@ fn ai_test_response_valid(protocol: &str, body: &serde_json::Value) -> bool {
         }
         _ => body["choices"].as_array().is_some_and(|items| {
             items.iter().any(|item| {
-                item["message"]["content"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty())
-                    || item["message"]["reasoning_content"]
-                        .as_str()
-                        .is_some_and(|s| !s.is_empty())
+                ["content", "reasoning_content", "reasoning"]
+                    .iter()
+                    .any(|field| item["message"][*field].as_str().is_some_and(|s| !s.is_empty()))
             })
         }),
     }
@@ -548,4 +671,83 @@ pub fn parse_ai_model_capabilities(
         ));
     }
     Ok(unique)
+}
+
+#[cfg(test)]
+mod ai_model_network_tests {
+    use super::*;
+
+    #[test]
+    fn connection_test_uses_the_configured_output_limit() {
+        for protocol in ["openai-compatible", "openai-responses", "anthropic-messages"] {
+            assert_eq!(ai_test_max_tokens(protocol, Some(4096)), 4096, "{protocol}");
+        }
+    }
+
+    #[test]
+    fn connection_test_keeps_the_short_limit_when_unset() {
+        assert_eq!(ai_test_max_tokens("openai-compatible", None), 8);
+        assert_eq!(ai_test_max_tokens("anthropic-messages", None), 8);
+        assert_eq!(ai_test_max_tokens("openai-responses", None), 128);
+    }
+
+    fn response_ok(protocol: &str, body: &str) -> bool {
+        let mut reader = body.as_bytes();
+        ai_test_response_ok(protocol, &mut reader)
+    }
+
+    #[test]
+    fn connection_test_accepts_thinking_only_streams() {
+        assert!(response_ok(
+            "openai-compatible",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"}}]}\n\n"
+        ));
+        assert!(response_ok(
+            "openai-responses",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"思考\"}\n\n"
+        ));
+        assert!(response_ok(
+            "anthropic-messages",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"思考\"}}\n\n"
+        ));
+    }
+
+    #[test]
+    fn connection_test_rejects_error_stream_events() {
+        assert!(!response_ok(
+            "openai-compatible",
+            "data: {\"error\":{\"message\":\"bad\"}}\n\n"
+        ));
+        assert!(!response_ok(
+            "openai-responses",
+            "data: {\"type\":\"response.failed\"}\n\n"
+        ));
+        assert!(!response_ok(
+            "anthropic-messages",
+            "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n"
+        ));
+    }
+
+    #[test]
+    fn connection_test_accepts_thinking_only_json_when_stream_is_ignored() {
+        assert!(response_ok(
+            "openai-compatible",
+            r#"{"choices":[{"message":{"content":"","reasoning":"思考中"}}]}"#
+        ));
+        assert!(response_ok(
+            "openai-responses",
+            r#"{"status":"incomplete","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"思考中"}]}]}"#
+        ));
+        assert!(response_ok(
+            "anthropic-messages",
+            r#"{"type":"message","content":[{"type":"thinking","thinking":"思考中"}]}"#
+        ));
+    }
+
+    #[test]
+    fn connection_test_rejects_empty_or_untyped_streams() {
+        assert!(!response_ok("openai-compatible", "data: [DONE]\n\n"));
+        assert!(!response_ok("openai-compatible", "data: {\"choices\":[]}\n\n"));
+        assert!(!response_ok("anthropic-messages", "<html>blocked</html>"));
+    }
 }
