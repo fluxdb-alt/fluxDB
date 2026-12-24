@@ -50,7 +50,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
 
-    timeout-minutes: 90
+    timeout-minutes: 150
 
     env:
       CARGO_TERM_COLOR: always
