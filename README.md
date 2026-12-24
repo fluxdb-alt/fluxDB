@@ -117,6 +117,15 @@ After installation, choose "Add connection", select a database type, enter the c
 
 ## Latest changes
 
+### v0.1.25
+
+- **Personal knowledge base**: a built-in knowledge base with Markdown notes, SQL Notebooks, folders, favorites, import/export, full-text search and local SAG2 semantic retrieval; the built-in manual ships offline and is synced by version as a read-only knowledge document for AI retrieval through the knowledge MCP tools.
+- **Knowledge MCP and AI tool governance**: external MCP clients can search, read documents and list folders, with optional separate authorization to write Markdown documents; AI reading the current knowledge page requires explicit authorization.
+- **Cell View as and display time zone**: timestamp, JSON/XML, Base64, URL and radix conversions plus global and per-column display time zones, affecting display and copy only.
+- **Editor and query**: paired symbols wrap selected text; `SELECT *` expands into explicit columns; deleting a model is no longer blocked by conversation history.
+
+[Full release notes](./release-notes/v0.1.25/en.md) · [All releases](https://github.com/fluxdb-alt/fluxDB/releases)
+
 ### v0.1.24
 
 - **HTTP / WebSocket workbench**: the API request workbench is now part of the stable release, with collections and folders, environments and variables, request building, multiple auth schemes, response timing breakdown, Cookie Jar, JavaScript scripts and WebSocket debugging, plus OpenAPI / Swagger / Postman / HAR / cURL / YApi / custom-script import and export and code snippets.
