@@ -5755,7 +5755,8 @@
       "mongo_export": "Mongo 导出",
       "mongo_import": "Mongo 导入",
       "structure_sync": "结构同步",
-      "data_sync": "数据传输"
+      "data_sync": "数据传输",
+      "knowledge_import": "知识库导入"
     },
     "title": {
       "backup": "备份 %{database}",
@@ -5765,7 +5766,8 @@
       "table_import": "导入表 %{table}",
       "table_generation": "为表 %{table} 生成数据",
       "mongo_export": "导出集合 %{collection}",
-      "mongo_import": "导入集合 %{collection}"
+      "mongo_import": "导入集合 %{collection}",
+      "knowledge_import": "导入知识库文档"
     },
     "stage": {
       "rows": "已导出 %{rows} 行"
@@ -8253,8 +8255,7 @@
       "folder_delete_failed": "删除文件夹失败",
       "sag_added": "已加入 SAG 检索",
       "sag_removed": "已移出 SAG 检索，文档仍保留",
-      "sag_update_failed": "更新 SAG 参与状态失败",
-      "imported": "导入完成"
+      "sag_update_failed": "更新 SAG 参与状态失败"
     },
     "folder_menu": {
       "new_document": "新建文档",
@@ -8294,7 +8295,19 @@
     "import": {
       "choose_files": "选择要导入的 Markdown 文件或文件夹",
       "failed": "导入失败：%{error}",
-      "empty": "未找到可导入的 Markdown 文件（支持 .md、.markdown）"
+      "empty": "未找到可导入的 Markdown 文件（支持 .md、.markdown）",
+      "title": "导入文档",
+      "stage_scanning": "正在扫描文件…",
+      "stage_importing": "正在写入文档",
+      "progress": "已处理 %{processed} / %{total}",
+      "failed_items": "读取失败 %{count} 篇",
+      "cancel": "取消",
+      "cancel_requested": "正在停止…",
+      "done": "导入完成：成功 %{imported} 篇，失败 %{failed} 篇",
+      "canceled": "已取消导入：已成功导入 %{imported} 篇",
+      "already_running": "已有导入任务正在运行",
+      "log_started": "开始导入知识库文档",
+      "log_no_result": "导入任务结束但未返回结果"
     },
     "export": {
       "exported": "已导出到 %{path}",

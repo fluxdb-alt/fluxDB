@@ -774,32 +774,7 @@ impl NavicatMain {
                             .into_iter()
                             .map(|path| path.display().to_string())
                             .collect::<Vec<_>>();
-                        let before = this.controller.state().knowledge.documents.len();
-                        let event = this.dispatch(
-                            AppCommand::ImportKnowledgeDocuments { folder_id, paths },
-                            cx,
-                        );
-                        if let AppEvent::Failed(error) = event {
-                            this.show_message(
-                                tr("app.knowledge.import.failed")
-                                    .replace("%{error}", &error.message),
-                                AppMessageKind::Error,
-                                cx,
-                            );
-                        } else if this.controller.state().knowledge.documents.len() <= before {
-                            this.show_message(
-                                tr("app.knowledge.import.empty").as_ref(),
-                                AppMessageKind::Warning,
-                                cx,
-                            );
-                        } else {
-                            this.show_message(
-                                tr("app.knowledge.message.imported").as_ref(),
-                                AppMessageKind::Success,
-                                cx,
-                            );
-                        }
-                        cx.notify();
+                        this.start_knowledge_import(folder_id, paths, cx);
                     }
                     Ok(Ok(None)) | Ok(Ok(Some(_))) => {}
                     Ok(Err(error)) => {

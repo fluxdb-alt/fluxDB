@@ -30,6 +30,7 @@ enum TaskCenterKind {
     MongoImport,
     StructureSync,
     DataSync,
+    KnowledgeImport,
 }
 
 impl TaskCenterKind {
@@ -46,6 +47,7 @@ impl TaskCenterKind {
             Self::MongoImport => "mongo_import",
             Self::StructureSync => "structure_sync",
             Self::DataSync => "data_sync",
+            Self::KnowledgeImport => "knowledge_import",
         }
     }
 
@@ -61,6 +63,7 @@ impl TaskCenterKind {
             "mongo_import" => Self::MongoImport,
             "structure_sync" => Self::StructureSync,
             "data_sync" | "data_transfer" => Self::DataSync,
+            "knowledge_import" => Self::KnowledgeImport,
             _ => return None,
         })
     }
@@ -77,6 +80,7 @@ impl TaskCenterKind {
             Self::MongoImport => tr("app.task_center.kind.mongo_import"),
             Self::StructureSync => tr("app.task_center.kind.structure_sync"),
             Self::DataSync => tr("app.task_center.kind.data_sync"),
+            Self::KnowledgeImport => tr("app.task_center.kind.knowledge_import"),
         }
     }
 
@@ -92,6 +96,7 @@ impl TaskCenterKind {
             Self::MongoImport => AppIcon::FolderInput,
             Self::StructureSync => AppIcon::Schema,
             Self::DataSync => AppIcon::ArrowUpDown,
+            Self::KnowledgeImport => AppIcon::FolderInput,
         }
     }
 }

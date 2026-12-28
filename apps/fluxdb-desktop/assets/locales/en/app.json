@@ -5755,7 +5755,8 @@
       "mongo_export": "Mongo export",
       "mongo_import": "Mongo import",
       "structure_sync": "Structure sync",
-      "data_sync": "Data transfer"
+      "data_sync": "Data transfer",
+      "knowledge_import": "Knowledge import"
     },
     "title": {
       "backup": "Backup %{database}",
@@ -5765,7 +5766,8 @@
       "table_import": "Import table %{table}",
       "table_generation": "Generate data for %{table}",
       "mongo_export": "Export collection %{collection}",
-      "mongo_import": "Import collection %{collection}"
+      "mongo_import": "Import collection %{collection}",
+      "knowledge_import": "Import knowledge documents"
     },
     "stage": {
       "rows": "%{rows} rows exported"
@@ -8253,8 +8255,7 @@
       "folder_delete_failed": "Delete folder failed",
       "sag_added": "Included in SAG search",
       "sag_removed": "Excluded from SAG search; document kept",
-      "sag_update_failed": "Failed to update SAG participation",
-      "imported": "Import complete"
+      "sag_update_failed": "Failed to update SAG participation"
     },
     "folder_menu": {
       "new_document": "New document",
@@ -8294,7 +8295,19 @@
     "import": {
       "choose_files": "Choose Markdown files or folders to import",
       "failed": "Import failed: %{error}",
-      "empty": "No importable Markdown files found (.md, .markdown)"
+      "empty": "No importable Markdown files found (.md, .markdown)",
+      "title": "Import documents",
+      "stage_scanning": "Scanning files…",
+      "stage_importing": "Importing documents",
+      "progress": "%{processed} / %{total} processed",
+      "failed_items": "%{count} unreadable files skipped",
+      "cancel": "Cancel",
+      "cancel_requested": "Stopping…",
+      "done": "Import complete: %{imported} imported, %{failed} failed",
+      "canceled": "Import canceled: %{imported} imported",
+      "already_running": "An import task is already running",
+      "log_started": "Started importing knowledge documents",
+      "log_no_result": "Import task ended without a result"
     },
     "export": {
       "exported": "Exported to %{path}",

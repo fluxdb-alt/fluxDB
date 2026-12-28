@@ -560,6 +560,8 @@ pub enum AppEvent {
 
     /// 知识库状态已变化（文档列表 / 草稿 / 检索结果）。
     KnowledgeChanged,
+    /// 知识库文档后台批量导入完成（取消只保留已完成批次）。
+    KnowledgeImported(fluxdb_core::KnowledgeImportSummary),
     /// 知识库 SQL 单元格后台执行完成。
     KnowledgeCellFinished {
         cell_id: String,

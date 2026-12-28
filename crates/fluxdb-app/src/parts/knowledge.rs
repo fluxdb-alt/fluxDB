@@ -117,8 +117,9 @@ pub struct KnowledgeCellState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KnowledgeState {
-    pub documents: Vec<KnowledgeDocumentSummary>,
-    pub folders: Vec<fluxdb_core::KnowledgeFolder>,
+    /// `Arc` 使渲染期状态快照克隆只增加引用计数，避免每帧复制整份文档/文件夹列表。
+    pub documents: Arc<Vec<KnowledgeDocumentSummary>>,
+    pub folders: Arc<Vec<fluxdb_core::KnowledgeFolder>>,
     pub selected_id: Option<String>,
     pub document: Option<KnowledgeDocument>,
     pub draft_title: String,
@@ -147,8 +148,8 @@ pub struct KnowledgeState {
 impl Default for KnowledgeState {
     fn default() -> Self {
         Self {
-            documents: Vec::new(),
-            folders: Vec::new(),
+            documents: Arc::new(Vec::new()),
+            folders: Arc::new(Vec::new()),
             selected_id: None,
             document: None,
             draft_title: String::new(),

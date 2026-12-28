@@ -578,9 +578,12 @@ fn task_center_detail(
                     row.status.is_running()
                         && matches!(
                             row.kind,
-                            TaskCenterKind::DataSync | TaskCenterKind::StructureSync
+                            TaskCenterKind::DataSync
+                                | TaskCenterKind::StructureSync
+                                | TaskCenterKind::KnowledgeImport
                         ),
                     |this| {
+                        let reopen_kind = row.kind;
                         this.child(
                             div()
                                 .flex_none()
@@ -589,7 +592,11 @@ fn task_center_detail(
                                     Button::new("task-center-open-window")
                                         .label(tr("app.task_center.action.open"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.reopen_sync_wizard(key.id, cx);
+                                            if reopen_kind == TaskCenterKind::KnowledgeImport {
+                                                this.reopen_knowledge_import_dialog(key.id, cx);
+                                            } else {
+                                                this.reopen_sync_wizard(key.id, cx);
+                                            }
                                         })),
                                 ),
                         )

@@ -52,18 +52,6 @@ fn knowledge_folder_depth(folders: &[fluxdb_core::KnowledgeFolder], id: &str) ->
     depth
 }
 
-fn knowledge_folder_name<'a>(
-    folders: &'a [fluxdb_core::KnowledgeFolder],
-    id: Option<&str>,
-) -> Option<&'a str> {
-    id.and_then(|id| {
-        folders
-            .iter()
-            .find(|folder| folder.id == id)
-            .map(|folder| folder.name.as_str())
-    })
-}
-
 fn knowledge_folder_path(
     folders: &[fluxdb_core::KnowledgeFolder],
     id: &str,
@@ -81,68 +69,418 @@ fn knowledge_folder_path(
     names.join(" / ")
 }
 
-fn knowledge_folder_document_count(
-    folders: &[fluxdb_core::KnowledgeFolder],
-    documents: &[fluxdb_core::KnowledgeDocumentSummary],
-    folder_id: &str,
-) -> usize {
-    let ids = knowledge_folder_descendants(folders, folder_id);
-    documents
-        .iter()
-        .filter(|document| {
-            document
-                .folder_id
-                .as_deref()
-                .is_some_and(|id| ids.contains(id))
-        })
-        .count()
+/// 知识库派生索引：按文档/文件夹 `Arc` 指针缓存，渲染期只做 O(1) 查找与可见行构造。
+struct KnowledgeIndex {
+    documents: Arc<Vec<fluxdb_core::KnowledgeDocumentSummary>>,
+    folders: Arc<Vec<fluxdb_core::KnowledgeFolder>>,
+    document_pos: std::collections::HashMap<String, usize>,
+    folder_pos: std::collections::HashMap<String, usize>,
+    /// 按父级 id 分组的子节点（文件夹与文档共用排序）；根级键为空串。
+    children: std::collections::HashMap<String, Vec<KnowledgeTreeEntry>>,
+    folder_counts: std::collections::HashMap<String, usize>,
+    sag_indices: Vec<usize>,
+    favorite_count: usize,
 }
 
-/// 当前侧边栏视图与搜索框共同决定的文档列表（按更新时间降序）。
-fn knowledge_sidebar_documents<'a>(
-    state: &'a AppState,
-    knowledge_ui: &KnowledgeUi,
-) -> Vec<&'a fluxdb_core::KnowledgeDocumentSummary> {
-    let knowledge = &state.knowledge;
-    let filter = knowledge_ui.sidebar_filter.trim().to_lowercase();
-    let folder_ids = match &knowledge_ui.sidebar_view {
-        KnowledgeSidebarView::Folder(folder_id) => {
-            Some(knowledge_folder_descendants(&knowledge.folders, folder_id))
+impl KnowledgeIndex {
+    fn build(
+        documents: Arc<Vec<fluxdb_core::KnowledgeDocumentSummary>>,
+        folders: Arc<Vec<fluxdb_core::KnowledgeFolder>>,
+    ) -> Self {
+        let mut document_pos = std::collections::HashMap::with_capacity(documents.len());
+        let mut folder_pos = std::collections::HashMap::with_capacity(folders.len());
+        let mut children: std::collections::HashMap<
+            String,
+            Vec<(i64, String, String, KnowledgeTreeEntry)>,
+        > = std::collections::HashMap::new();
+        let mut direct_counts: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        let mut sag_indices = Vec::new();
+        let mut favorite_count = 0;
+        for (ix, document) in documents.iter().enumerate() {
+            document_pos.insert(document.id.clone(), ix);
+            if document.sag_enabled {
+                sag_indices.push(ix);
+            }
+            if document.favorite {
+                favorite_count += 1;
+            }
+            if let Some(folder_id) = document.folder_id.as_deref() {
+                *direct_counts.entry(folder_id).or_insert(0) += 1;
+            }
+            children
+                .entry(document.folder_id.clone().unwrap_or_default())
+                .or_default()
+                .push((
+                    document.sort_order,
+                    document.title.clone(),
+                    document.id.clone(),
+                    KnowledgeTreeEntry::Document(document.id.clone()),
+                ));
         }
+        for (ix, folder) in folders.iter().enumerate() {
+            folder_pos.insert(folder.id.clone(), ix);
+            children
+                .entry(folder.parent_id.clone().unwrap_or_default())
+                .or_default()
+                .push((
+                    folder.sort_order,
+                    folder.name.clone(),
+                    folder.id.clone(),
+                    KnowledgeTreeEntry::Folder(folder.id.clone()),
+                ));
+        }
+        let children = children
+            .into_iter()
+            .map(|(parent, mut entries)| {
+                entries.sort_by(|a, b| {
+                    a.0.cmp(&b.0)
+                        .then_with(|| a.1.cmp(&b.1))
+                        .then_with(|| a.2.cmp(&b.2))
+                });
+                (
+                    parent,
+                    entries
+                        .into_iter()
+                        .map(|(_, _, _, entry)| entry)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        // 文件夹计数 = 自身及后代文件夹的直接文档数；沿 parent 链向上累加一次即可。
+        let mut folder_counts = std::collections::HashMap::with_capacity(folders.len());
+        for folder in folders.iter() {
+            let mut total = 0;
+            let mut current = Some(folder.id.as_str());
+            let mut steps = 0;
+            while let Some(id) = current {
+                if steps > folders.len() {
+                    break;
+                }
+                total += direct_counts.get(id).copied().unwrap_or(0);
+                current = folder_pos
+                    .get(id)
+                    .and_then(|&ix| folders[ix].parent_id.as_deref());
+                steps += 1;
+            }
+            folder_counts.insert(folder.id.clone(), total);
+        }
+        Self {
+            documents,
+            folders,
+            document_pos,
+            folder_pos,
+            children,
+            folder_counts,
+            sag_indices,
+            favorite_count,
+        }
+    }
+}
+
+struct KnowledgeIndexCache {
+    documents: Arc<Vec<fluxdb_core::KnowledgeDocumentSummary>>,
+    folders: Arc<Vec<fluxdb_core::KnowledgeFolder>>,
+    index: Rc<KnowledgeIndex>,
+}
+
+struct KnowledgeDocumentListCache {
+    documents: Arc<Vec<fluxdb_core::KnowledgeDocumentSummary>>,
+    folders: Arc<Vec<fluxdb_core::KnowledgeFolder>>,
+    view: KnowledgeSidebarView,
+    filter: String,
+    indices: Rc<Vec<usize>>,
+    sizes: Rc<Vec<Size<Pixels>>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum KnowledgeSidebarRow {
+    CreateFolder {
+        depth: usize,
+    },
+    Folder {
+        folder_index: usize,
+        depth: usize,
+        collapsed: bool,
+        count: usize,
+    },
+    Document {
+        document_index: usize,
+        depth: usize,
+    },
+}
+
+type KnowledgeDocumentListParts = (
+    Rc<KnowledgeIndex>,
+    Rc<Vec<usize>>,
+    Rc<Vec<Size<Pixels>>>,
+);
+
+type KnowledgeSidebarRowsParts = (
+    Rc<KnowledgeIndex>,
+    Rc<Vec<KnowledgeSidebarRow>>,
+    Rc<Vec<Size<Pixels>>>,
+);
+
+struct KnowledgeSidebarRowsKey {
+    documents: Arc<Vec<fluxdb_core::KnowledgeDocumentSummary>>,
+    folders: Arc<Vec<fluxdb_core::KnowledgeFolder>>,
+    view: KnowledgeSidebarView,
+    filter: String,
+    collapsed_folders: BTreeSet<String>,
+    creating_folder: bool,
+    creating_folder_parent: Option<String>,
+}
+
+struct KnowledgeSidebarRowsCache {
+    key: KnowledgeSidebarRowsKey,
+    rows: Rc<Vec<KnowledgeSidebarRow>>,
+    item_sizes: Rc<Vec<Size<Pixels>>>,
+}
+
+fn knowledge_index_for(
+    knowledge: &KnowledgeState,
+    cache: &std::cell::RefCell<Option<KnowledgeIndexCache>>,
+) -> Rc<KnowledgeIndex> {
+    if let Some(cached) = cache.borrow().as_ref()
+        && Arc::ptr_eq(&cached.documents, &knowledge.documents)
+        && Arc::ptr_eq(&cached.folders, &knowledge.folders)
+    {
+        return cached.index.clone();
+    }
+    // 文档/文件夹列表被替换（导入、刷新、增删改）后才重建索引。
+    let index = Rc::new(KnowledgeIndex::build(
+        knowledge.documents.clone(),
+        knowledge.folders.clone(),
+    ));
+    *cache.borrow_mut() = Some(KnowledgeIndexCache {
+        documents: knowledge.documents.clone(),
+        folders: knowledge.folders.clone(),
+        index: index.clone(),
+    });
+    index
+}
+
+fn knowledge_filtered_document_indices(
+    index: &KnowledgeIndex,
+    view: &KnowledgeSidebarView,
+    filter: &str,
+) -> Vec<usize> {
+    let folder_ids = match view {
+        KnowledgeSidebarView::Folder(folder_id) => Some(knowledge_folder_descendants(
+            index.folders.as_slice(),
+            folder_id,
+        )),
         _ => None,
     };
-    knowledge
-        .documents
-        .iter()
-        .filter(|document| match &knowledge_ui.sidebar_view {
-            KnowledgeSidebarView::All => true,
+    let recent_limit = index.documents.len().min(5);
+    let mut indices = Vec::new();
+    for (ix, document) in index.documents.iter().enumerate() {
+        let matches_view = match view {
+            KnowledgeSidebarView::All | KnowledgeSidebarView::Search => true,
             KnowledgeSidebarView::Sag => document.sag_enabled,
             KnowledgeSidebarView::BuiltinManual => false,
-            KnowledgeSidebarView::Recent => knowledge
-                .documents
-                .iter()
-                .take(5)
-                .any(|recent| recent.id == document.id),
+            KnowledgeSidebarView::Recent => ix < recent_limit,
             KnowledgeSidebarView::Favorites => document.favorite,
-            KnowledgeSidebarView::Search => true,
-            KnowledgeSidebarView::Folder(_) => document
+            KnowledgeSidebarView::Folder(_) => {
+                document.folder_id.as_deref().is_some_and(|id| {
+                    folder_ids.as_ref().is_some_and(|ids| ids.contains(id))
+                })
+            }
+        };
+        if !matches_view {
+            continue;
+        }
+        if !filter.is_empty() {
+            let title_matches = document.title.to_lowercase().contains(filter);
+            let folder_matches = document
                 .folder_id
                 .as_deref()
-                .is_some_and(|id| folder_ids.as_ref().is_some_and(|ids| ids.contains(id))),
-        })
-        .filter(|document| {
-            if filter.is_empty() {
-                return true;
+                .and_then(|id| index.folder_pos.get(id))
+                .is_some_and(|&folder_ix| {
+                    index.folders[folder_ix]
+                        .name
+                        .to_lowercase()
+                        .contains(filter)
+                });
+            if !title_matches && !folder_matches {
+                continue;
             }
-            let title_matches = document.title.to_lowercase().contains(filter.as_str());
-            let folder_matches = knowledge_folder_name(
-                &knowledge.folders,
-                document.folder_id.as_deref(),
-            )
-            .is_some_and(|name| name.to_lowercase().contains(filter.as_str()));
-            title_matches || folder_matches
-        })
-        .collect()
+        }
+        indices.push(ix);
+    }
+    indices
+}
+
+/// 当前侧边栏视图与搜索框筛选后的文档索引及其列表页行高缓存。
+fn knowledge_document_list(
+    knowledge: &KnowledgeState,
+    knowledge_ui: &KnowledgeUi,
+) -> KnowledgeDocumentListParts {
+    let index = knowledge_index_for(knowledge, &knowledge_ui.knowledge_index_cache);
+    let filter = knowledge_ui.sidebar_filter.trim().to_lowercase();
+    {
+        let cache = knowledge_ui.knowledge_documents_cache.borrow();
+        if let Some(cached) = cache.as_ref()
+            && Arc::ptr_eq(&cached.documents, &index.documents)
+            && Arc::ptr_eq(&cached.folders, &index.folders)
+            && cached.view == knowledge_ui.sidebar_view
+            && cached.filter == filter
+        {
+            return (index, cached.indices.clone(), cached.sizes.clone());
+        }
+    }
+    let indices: Rc<Vec<usize>> = Rc::new(knowledge_filtered_document_indices(
+        &index,
+        &knowledge_ui.sidebar_view,
+        &filter,
+    ));
+    let sizes: Rc<Vec<Size<Pixels>>> =
+        Rc::new(indices.iter().map(|_| size(px(0.), px(38.))).collect());
+    *knowledge_ui.knowledge_documents_cache.borrow_mut() = Some(KnowledgeDocumentListCache {
+        documents: index.documents.clone(),
+        folders: index.folders.clone(),
+        view: knowledge_ui.sidebar_view.clone(),
+        filter,
+        indices: indices.clone(),
+        sizes: sizes.clone(),
+    });
+    (index, indices, sizes)
+}
+
+fn push_knowledge_tree_rows(
+    index: &KnowledgeIndex,
+    collapsed: &BTreeSet<String>,
+    creating_folder: bool,
+    creating_parent: Option<&str>,
+    parent: &str,
+    depth: usize,
+    rows: &mut Vec<KnowledgeSidebarRow>,
+) {
+    if depth > 128 {
+        return;
+    }
+    let Some(entries) = index.children.get(parent) else {
+        return;
+    };
+    for entry in entries {
+        match entry {
+            KnowledgeTreeEntry::Folder(folder_id) => {
+                let Some(&folder_index) = index.folder_pos.get(folder_id) else {
+                    continue;
+                };
+                let is_collapsed = collapsed.contains(folder_id);
+                let count = index
+                    .folder_counts
+                    .get(folder_id)
+                    .copied()
+                    .unwrap_or(0);
+                rows.push(KnowledgeSidebarRow::Folder {
+                    folder_index,
+                    depth,
+                    collapsed: is_collapsed,
+                    count,
+                });
+                if is_collapsed {
+                    continue;
+                }
+                if creating_folder && creating_parent == Some(folder_id.as_str()) {
+                    rows.push(KnowledgeSidebarRow::CreateFolder { depth: depth + 1 });
+                }
+                push_knowledge_tree_rows(
+                    index,
+                    collapsed,
+                    creating_folder,
+                    creating_parent,
+                    folder_id,
+                    depth + 1,
+                    rows,
+                );
+            }
+            KnowledgeTreeEntry::Document(document_id) => {
+                if let Some(&document_index) = index.document_pos.get(document_id) {
+                    rows.push(KnowledgeSidebarRow::Document {
+                        document_index,
+                        depth,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn knowledge_sidebar_rows(
+    knowledge: &KnowledgeState,
+    knowledge_ui: &KnowledgeUi,
+) -> KnowledgeSidebarRowsParts {
+    let index = knowledge_index_for(knowledge, &knowledge_ui.knowledge_index_cache);
+    let filter = knowledge_ui.sidebar_filter.trim().to_lowercase();
+    {
+        let cache = knowledge_ui.knowledge_sidebar_rows_cache.borrow();
+        if let Some(cached) = cache.as_ref()
+            && Arc::ptr_eq(&cached.key.documents, &index.documents)
+            && Arc::ptr_eq(&cached.key.folders, &index.folders)
+            && cached.key.view == knowledge_ui.sidebar_view
+            && cached.key.filter == filter
+            && cached.key.collapsed_folders == knowledge_ui.collapsed_folders
+            && cached.key.creating_folder == knowledge_ui.creating_folder
+            && cached.key.creating_folder_parent == knowledge_ui.creating_folder_parent
+        {
+            return (index, cached.rows.clone(), cached.item_sizes.clone());
+        }
+    }
+    let mut rows = Vec::new();
+    if !filter.is_empty() {
+        for document_index in
+            knowledge_filtered_document_indices(&index, &knowledge_ui.sidebar_view, &filter)
+        {
+            rows.push(KnowledgeSidebarRow::Document {
+                document_index,
+                depth: 0,
+            });
+        }
+    } else {
+        if knowledge_ui.creating_folder && knowledge_ui.creating_folder_parent.is_none() {
+            rows.push(KnowledgeSidebarRow::CreateFolder { depth: 0 });
+        }
+        push_knowledge_tree_rows(
+            &index,
+            &knowledge_ui.collapsed_folders,
+            knowledge_ui.creating_folder,
+            knowledge_ui.creating_folder_parent.as_deref(),
+            "",
+            0,
+            &mut rows,
+        );
+    }
+    let rows = Rc::new(rows);
+    let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+        rows.iter()
+            .map(|row| {
+                let height = match row {
+                    KnowledgeSidebarRow::CreateFolder { .. } => 30.,
+                    KnowledgeSidebarRow::Folder { .. }
+                    | KnowledgeSidebarRow::Document { .. } => 28.,
+                };
+                size(px(0.), px(height))
+            })
+            .collect(),
+    );
+    *knowledge_ui.knowledge_sidebar_rows_cache.borrow_mut() =
+        Some(KnowledgeSidebarRowsCache {
+            key: KnowledgeSidebarRowsKey {
+                documents: index.documents.clone(),
+                folders: index.folders.clone(),
+                view: knowledge_ui.sidebar_view.clone(),
+                filter,
+                collapsed_folders: knowledge_ui.collapsed_folders.clone(),
+                creating_folder: knowledge_ui.creating_folder,
+                creating_folder_parent: knowledge_ui.creating_folder_parent.clone(),
+            },
+            rows: rows.clone(),
+            item_sizes: item_sizes.clone(),
+        });
+    (index, rows, item_sizes)
 }
 
 fn knowledge_sidebar_view_label(
@@ -200,6 +538,7 @@ fn knowledge_sidebar_doc_row(
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
     let id = document.id.clone();
+    let debug_id = document.id.clone();
     let delete_id = document.id.clone();
     let delete_debug_id = document.id.clone();
     let sag_id = document.id.clone();
@@ -233,6 +572,8 @@ fn knowledge_sidebar_doc_row(
             "knowledge-sidebar-doc-{}",
             document.id
         )))
+        .debug_selector(move || format!("knowledge-sidebar-doc-{debug_id}"))
+        .w_full()
         .h(px(26.))
         .mx_1()
         .pl(px(indent))
@@ -486,6 +827,7 @@ fn knowledge_sidebar_folder_create_row(
 ) -> Div {
     div()
         .debug_selector(|| "knowledge-sidebar-folder-create-row".into())
+        .w_full()
         .h(px(28.))
         .mx_1()
         .pl(px(22.0 + depth as f32 * 16.0))
@@ -547,377 +889,286 @@ fn knowledge_sidebar_folder_create_row(
         )
 }
 
-fn knowledge_sidebar_tree_rows(
-    state: &AppState,
+#[allow(clippy::too_many_arguments)]
+fn knowledge_sidebar_folder_row(
+    folder: &fluxdb_core::KnowledgeFolder,
     knowledge_ui: &KnowledgeUi,
-    parent_id: Option<&str>,
     depth: usize,
+    collapsed: bool,
+    selected: bool,
+    count: usize,
+    drag_hover: Option<KnowledgeDropPosition>,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
-    rows: &mut Vec<AnyElement>,
-) {
-    let knowledge = &state.knowledge;
-    for entry in knowledge_tree_entries(&knowledge.folders, &knowledge.documents, parent_id) {
-        match entry {
-            KnowledgeTreeEntry::Document(document_id) => {
-                let Some(document) = knowledge
-                    .documents
-                    .iter()
-                    .find(|document| document.id == document_id)
-                else {
-                    continue;
-                };
-                let selected = knowledge.mode == KnowledgeMode::Document
-                    && !knowledge_ui.show_list
-                    && knowledge.selected_id.as_deref() == Some(document.id.as_str());
-                let drag_hover = knowledge_ui
-                    .drag_hover
-                    .as_ref()
-                    .filter(|(id, _)| id == &document_id)
-                    .map(|(_, position)| *position);
-                rows.push(
-                    knowledge_sidebar_doc_row(
-                        document,
-                        22.0 + depth as f32 * 16.0,
-                        selected,
-                        knowledge.dirty,
-                        drag_hover,
-                        colors,
+) -> Stateful<Div> {
+    let folder_id = folder.id.clone();
+    let indent = 22.0 + depth as f32 * 16.0;
+    let toggle_id = folder_id.clone();
+    let select_id = folder_id.clone();
+    let selector_id = folder_id.clone();
+    let menu_id = folder_id.clone();
+    let button_menu_id = folder_id.clone();
+    let button_menu_selector_id = folder_id.clone();
+    let plus_id = folder_id.clone();
+    let button_plus_id = folder_id.clone();
+    let drag_id = folder_id.clone();
+    let drag_hover_id = folder_id.clone();
+    let drop_id = folder_id.clone();
+    let is_renaming = knowledge_ui.renaming_folder.as_deref() == Some(folder_id.as_str());
+    let rename_confirm_id = folder_id.clone();
+    let rename_cancel_id = folder_id.clone();
+    let group = SharedString::from(format!("knowledge-sidebar-folder-group-{folder_id}"));
+    let row = div()
+        .id(SharedString::from(format!(
+            "knowledge-sidebar-folder-{folder_id}"
+        )))
+        .debug_selector(move || format!("knowledge-sidebar-folder-{selector_id}"))
+        .w_full()
+        .h(px(26.))
+        .mx_1()
+        .pl(px(indent))
+        .pr_1()
+        .rounded(colors.radius_lg)
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .group(group.clone())
+        .when(selected, |this| this.bg(colors.tree_selected))
+        .hover(move |style| style.bg(colors.hover))
+        .when_some(drag_hover, |this, position| match position {
+            KnowledgeDropPosition::Before => this.border_t_1().border_color(colors.info),
+            KnowledgeDropPosition::After => this.border_b_1().border_color(colors.info),
+            KnowledgeDropPosition::Inside => this
+                .bg(colors.tree_selected)
+                .border_1()
+                .border_color(colors.info),
+        })
+        .when(!is_renaming, |this| {
+            this.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.knowledge_ui.folder_menu = None;
+                    this.knowledge_ui.sidebar_view =
+                        KnowledgeSidebarView::Folder(select_id.clone());
+                    this.knowledge_ui.show_list = true;
+                    this.knowledge_ui.collapsed_folders.remove(&select_id);
+                    this.dispatch(
+                        AppCommand::SetKnowledgeMode {
+                            mode: KnowledgeMode::Document,
+                        },
                         cx,
-                    )
-                    .into_any_element(),
-                );
-            }
-            KnowledgeTreeEntry::Folder(folder_id) => {
-                let Some(folder) = knowledge
-                    .folders
-                    .iter()
-                    .find(|folder| folder.id == folder_id)
-                else {
-                    continue;
-                };
-                let collapsed = knowledge_ui.collapsed_folders.contains(&folder_id);
-                let selected = knowledge.mode == KnowledgeMode::Document
-                    && knowledge_ui.show_list
-                    && knowledge_ui.sidebar_view == KnowledgeSidebarView::Folder(folder_id.clone());
-                let count = knowledge_folder_document_count(
-                    &knowledge.folders,
-                    &knowledge.documents,
-                    &folder_id,
-                );
-                let indent = 22.0 + depth as f32 * 16.0;
-                let toggle_id = folder_id.clone();
-                let select_id = folder_id.clone();
-                let selector_id = folder_id.clone();
-                let menu_id = folder_id.clone();
-                let button_menu_id = folder_id.clone();
-                let button_menu_selector_id = folder_id.clone();
-                let plus_id = folder_id.clone();
-                let button_plus_id = folder_id.clone();
-                let drag_id = folder_id.clone();
-                let drag_hover_id = folder_id.clone();
-                let drop_id = folder_id.clone();
-                let is_renaming =
-                    knowledge_ui.renaming_folder.as_deref() == Some(folder_id.as_str());
-                let rename_confirm_id = folder_id.clone();
-                let rename_cancel_id = folder_id.clone();
-                let group =
-                    SharedString::from(format!("knowledge-sidebar-folder-group-{folder_id}"));
-                let drag_hover = knowledge_ui
-                    .drag_hover
-                    .as_ref()
-                    .filter(|(id, _)| id == &folder_id)
-                    .map(|(_, position)| *position);
-                let row = div()
-                    .id(SharedString::from(format!(
-                        "knowledge-sidebar-folder-{folder_id}"
-                    )))
-                    .debug_selector(move || format!("knowledge-sidebar-folder-{selector_id}"))
-                    .h(px(26.))
-                    .mx_1()
-                    .pl(px(indent))
-                    .pr_1()
-                    .rounded(colors.radius_lg)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .group(group.clone())
-                    .when(selected, |this| this.bg(colors.tree_selected))
-                    .hover(move |style| style.bg(colors.hover))
-                    .when_some(drag_hover, |this, position| match position {
-                        KnowledgeDropPosition::Before => {
-                            this.border_t_1().border_color(colors.info)
+                    );
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.knowledge_ui.folder_menu = Some(KnowledgeFolderMenu {
+                    position: event.position,
+                    folder_id: menu_id.clone(),
+                    submenu_open: false,
+                });
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
+    let row = row
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "knowledge-sidebar-folder-toggle-{folder_id}"
+                )))
+                .w(px(18.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(
+                    if collapsed {
+                        AppIcon::ChevronRight
+                    } else {
+                        AppIcon::ChevronDown
+                    },
+                    12.,
+                    colors.muted,
+                ))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.knowledge_ui.collapsed_folders.remove(&toggle_id) {
+                            this.knowledge_ui.collapsed_folders.insert(toggle_id.clone());
                         }
-                        KnowledgeDropPosition::After => {
-                            this.border_b_1().border_color(colors.info)
-                        }
-                        KnowledgeDropPosition::Inside => this
-                            .bg(colors.tree_selected)
-                            .border_1()
-                            .border_color(colors.info),
-                    })
-                    .when(!is_renaming, |this| {
-                        this.on_mouse_down(
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .w(px(20.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .child(app_icon(AppIcon::Folder, 13., colors.warning)),
+        );
+    let row = if is_renaming {
+        row.child(knowledge_sidebar_inline_name_input(
+            &knowledge_ui.rename_folder_input,
+            colors,
+        ))
+        .child(knowledge_sidebar_inline_name_action(
+            tr("app.knowledge.folder.inline_confirm"),
+            format!("knowledge-sidebar-folder-rename-confirm-{rename_confirm_id}"),
+            colors,
+            |this, cx| this.confirm_knowledge_folder_rename(cx),
+            cx,
+        ))
+        .child(knowledge_sidebar_inline_name_action(
+            tr("app.common.cancel"),
+            format!("knowledge-sidebar-folder-rename-cancel-{rename_cancel_id}"),
+            colors,
+            |this, cx| this.cancel_knowledge_folder_rename(cx),
+            cx,
+        ))
+    } else {
+        row.child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(ui_text_size(13.))
+                .font_weight(if selected {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(colors.text)
+                .child(folder.name.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(ui_text_size(11.))
+                .text_color(colors.muted)
+                .child(count.to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_0p5()
+                .opacity(0.)
+                .group_hover(group, |style| style.opacity(1.))
+                .child(
+                    div()
+                        .debug_selector(move || {
+                            format!("knowledge-sidebar-folder-new-{button_plus_id}")
+                        })
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(colors.radius)
+                        .hover(move |style| style.bg(colors.border))
+                        .child(app_icon(AppIcon::Plus, 12., colors.muted))
+                        .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |this, _, window, cx| {
                                 this.knowledge_ui.folder_menu = None;
-                                this.knowledge_ui.sidebar_view =
-                                    KnowledgeSidebarView::Folder(select_id.clone());
-                                this.knowledge_ui.show_list = true;
-                                this.knowledge_ui.collapsed_folders.remove(&select_id);
-                                this.dispatch(
-                                    AppCommand::SetKnowledgeMode {
-                                        mode: KnowledgeMode::Document,
-                                    },
+                                this.open_knowledge_new_document_modal(
+                                    KnowledgeDocumentKind::Markdown,
+                                    Some(plus_id.clone()),
+                                    window,
                                     cx,
                                 );
                                 cx.stop_propagation();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || {
+                            format!(
+                                "knowledge-sidebar-folder-menu-{button_menu_selector_id}"
+                            )
+                        })
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(colors.radius)
+                        .hover(move |style| style.bg(colors.border))
+                        .child(app_icon(AppIcon::List, 12., colors.muted))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.knowledge_ui.folder_menu =
+                                    Some(KnowledgeFolderMenu {
+                                        position: event.position,
+                                        folder_id: button_menu_id.clone(),
+                                        submenu_open: false,
+                                    });
+                                cx.stop_propagation();
                                 cx.notify();
                             }),
-                        )
-                    })
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.knowledge_ui.folder_menu = Some(KnowledgeFolderMenu {
-                                position: event.position,
-                                folder_id: menu_id.clone(),
-                                submenu_open: false,
-                            });
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    );
-                let row = row
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "knowledge-sidebar-folder-toggle-{folder_id}"
-                            )))
-                            .w(px(18.))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(app_icon(
-                                if collapsed {
-                                    AppIcon::ChevronRight
-                                } else {
-                                    AppIcon::ChevronDown
-                                },
-                                12.,
-                                colors.muted,
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    if !this.knowledge_ui.collapsed_folders.remove(&toggle_id) {
-                                        this.knowledge_ui
-                                            .collapsed_folders
-                                            .insert(toggle_id.clone());
-                                    }
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(20.))
-                            .flex_none()
-                            .flex()
-                            .justify_center()
-                            .child(app_icon(AppIcon::Folder, 13., colors.warning)),
-                    );
-                let row = if is_renaming {
-                    row.child(knowledge_sidebar_inline_name_input(
-                        &knowledge_ui.rename_folder_input,
-                        colors,
-                    ))
-                    .child(knowledge_sidebar_inline_name_action(
-                        tr("app.knowledge.folder.inline_confirm"),
-                        format!("knowledge-sidebar-folder-rename-confirm-{rename_confirm_id}"),
-                        colors,
-                        |this, cx| this.confirm_knowledge_folder_rename(cx),
-                        cx,
-                    ))
-                    .child(knowledge_sidebar_inline_name_action(
-                        tr("app.common.cancel"),
-                        format!("knowledge-sidebar-folder-rename-cancel-{rename_cancel_id}"),
-                        colors,
-                        |this, cx| this.cancel_knowledge_folder_rename(cx),
-                        cx,
-                    ))
-                } else {
-                    row.child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(ui_text_size(13.))
-                            .font_weight(if selected {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(colors.text)
-                            .child(folder.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(ui_text_size(11.))
-                            .text_color(colors.muted)
-                            .child(count.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .opacity(0.)
-                            .group_hover(group, |style| style.opacity(1.))
-                            .child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!(
-                                            "knowledge-sidebar-folder-new-{button_plus_id}"
-                                        )
-                                    })
-                                    .size(px(20.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(colors.radius)
-                                    .hover(move |style| style.bg(colors.border))
-                                    .child(app_icon(AppIcon::Plus, 12., colors.muted))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.knowledge_ui.folder_menu = None;
-                                            this.open_knowledge_new_document_modal(
-                                                KnowledgeDocumentKind::Markdown,
-                                                Some(plus_id.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                            cx.stop_propagation();
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!(
-                                            "knowledge-sidebar-folder-menu-{button_menu_selector_id}"
-                                        )
-                                    })
-                                    .size(px(20.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(colors.radius)
-                                    .hover(move |style| style.bg(colors.border))
-                                    .child(app_icon(AppIcon::List, 12., colors.muted))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(
-                                            move |this, event: &MouseDownEvent, _, cx| {
-                                                this.knowledge_ui.folder_menu =
-                                                    Some(KnowledgeFolderMenu {
-                                                        position: event.position,
-                                                        folder_id: button_menu_id.clone(),
-                                                        submenu_open: false,
-                                                    });
-                                                cx.stop_propagation();
-                                                cx.notify();
-                                            },
-                                        ),
-                                    ),
-                            ),
-                    )
-                };
-                let row = row
-                    .on_drag(
-                        DraggedKnowledgeNode {
-                            id: drag_id,
-                            kind: KnowledgeNodeKind::Folder,
-                        },
-                        |drag, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.new(|_| drag.clone())
-                        },
-                    )
-                    .drag_over::<DraggedKnowledgeNode>(|style, _, _, _| style)
-                    .on_drag_move(
-                        cx.listener(
-                            move |this, event: &DragMoveEvent<DraggedKnowledgeNode>, _, cx| {
-                                if event.drag(cx).id == drag_hover_id {
-                                    return;
-                                }
-                                let ratio = (f32::from(event.event.position.y)
-                                    - f32::from(event.bounds.origin.y))
-                                    / f32::from(event.bounds.size.height).max(1.);
-                                let position = if (0.3..0.7).contains(&ratio) {
-                                    KnowledgeDropPosition::Inside
-                                } else if ratio < 0.5 {
-                                    KnowledgeDropPosition::Before
-                                } else {
-                                    KnowledgeDropPosition::After
-                                };
-                                this.knowledge_ui.drag_hover =
-                                    Some((drag_hover_id.clone(), position));
-                                cx.notify();
-                            },
                         ),
-                    )
-                    .on_drop(cx.listener(
-                        move |this, drag: &DraggedKnowledgeNode, _, cx| {
-                            let position = this
-                                .knowledge_ui
-                                .drag_hover
-                                .as_ref()
-                                .filter(|(id, _)| id == &drop_id)
-                                .map(|(_, position)| *position)
-                                .unwrap_or(KnowledgeDropPosition::After);
-                            this.knowledge_ui.drag_hover = None;
-                            this.drop_knowledge_node(
-                                drag,
-                                Some(drop_id.clone()),
-                                position,
-                                cx,
-                            );
-                            cx.stop_propagation();
-                        },
-                    ));
-                rows.push(row.into_any_element());
-                if collapsed {
-                    continue;
+                ),
+        )
+    };
+    row.on_drag(
+        DraggedKnowledgeNode {
+            id: drag_id,
+            kind: KnowledgeNodeKind::Folder,
+        },
+        |drag, _, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| drag.clone())
+        },
+    )
+    .drag_over::<DraggedKnowledgeNode>(|style, _, _, _| style)
+    .on_drag_move(
+        cx.listener(
+            move |this, event: &DragMoveEvent<DraggedKnowledgeNode>, _, cx| {
+                if event.drag(cx).id == drag_hover_id {
+                    return;
                 }
-                if knowledge_ui.creating_folder
-                    && knowledge_ui.creating_folder_parent.as_deref() == Some(folder_id.as_str())
-                {
-                    rows.push(
-                        knowledge_sidebar_folder_create_row(knowledge_ui, depth + 1, colors, cx)
-                            .into_any_element(),
-                    );
-                }
-                knowledge_sidebar_tree_rows(
-                    state,
-                    knowledge_ui,
-                    Some(&folder_id),
-                    depth + 1,
-                    colors,
-                    cx,
-                    rows,
-                );
-            }
-        }
-    }
+                let ratio = (f32::from(event.event.position.y)
+                    - f32::from(event.bounds.origin.y))
+                    / f32::from(event.bounds.size.height).max(1.);
+                let position = if (0.3..0.7).contains(&ratio) {
+                    KnowledgeDropPosition::Inside
+                } else if ratio < 0.5 {
+                    KnowledgeDropPosition::Before
+                } else {
+                    KnowledgeDropPosition::After
+                };
+                this.knowledge_ui.drag_hover = Some((drag_hover_id.clone(), position));
+                cx.notify();
+            },
+        ),
+    )
+    .on_drop(cx.listener(
+        move |this, drag: &DraggedKnowledgeNode, _, cx| {
+            let position = this
+                .knowledge_ui
+                .drag_hover
+                .as_ref()
+                .filter(|(id, _)| id == &drop_id)
+                .map(|(_, position)| *position)
+                .unwrap_or(KnowledgeDropPosition::After);
+            this.knowledge_ui.drag_hover = None;
+            this.drop_knowledge_node(drag, Some(drop_id.clone()), position, cx);
+            cx.stop_propagation();
+        },
+    ))
 }
 
 struct KnowledgeSidebarNavItem {
@@ -1034,20 +1285,17 @@ fn knowledge_sidebar(
     let knowledge = &state.knowledge;
     let accent = colors.warning;
     let filter = knowledge_ui.sidebar_filter.trim().to_lowercase();
-    let recent_count = knowledge.documents.len().min(5);
-    let favorite_count = knowledge
-        .documents
-        .iter()
-        .filter(|document| document.favorite)
-        .count();
-    let doc_count = knowledge.documents.len();
-    let sag_count = knowledge.sag_participating_documents().count();
+    let index = knowledge_index_for(knowledge, &knowledge_ui.knowledge_index_cache);
+    let recent_count = index.documents.len().min(5);
+    let favorite_count = index.favorite_count;
+    let doc_count = index.documents.len();
+    let sag_count = index.sag_indices.len();
 
     let mut tree = div()
         .id("knowledge-sidebar-tree")
         .flex_1()
         .min_h(px(0.))
-        .overflow_y_scroll()
+        .overflow_hidden()
         .pt(px(4.))
         .pb(px(8.))
         .flex()
@@ -1201,68 +1449,125 @@ fn knowledge_sidebar(
             .bg(colors.border),
     );
 
-    if !filter.is_empty() {
-        let matches = knowledge_sidebar_documents(state, knowledge_ui);
-        if matches.is_empty() {
-            tree = tree.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_size(ui_text_size(12.))
-                    .text_color(colors.muted)
-                    .child(tr("app.knowledge.sidebar.no_match")),
-            );
+    let (_, rows, item_sizes) = knowledge_sidebar_rows(knowledge, knowledge_ui);
+    let rows_empty = rows.is_empty();
+    let sidebar_scroll = knowledge_ui.knowledge_sidebar_scroll.clone();
+    let list_rows = rows.clone();
+    let list_index = index.clone();
+    let virtual_tree = v_virtual_list(
+        cx.entity(),
+        "knowledge-sidebar-vlist",
+        item_sizes,
+        move |this, range, _window, cx| {
+            let knowledge = &this.controller.state().knowledge;
+            range
+                .map(|ix| match &list_rows[ix] {
+                    KnowledgeSidebarRow::CreateFolder { depth } => {
+                        knowledge_sidebar_folder_create_row(
+                            &this.knowledge_ui,
+                            *depth,
+                            colors,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                    KnowledgeSidebarRow::Document {
+                        document_index,
+                        depth,
+                    } => {
+                        let document = &list_index.documents[*document_index];
+                        let selected = knowledge.mode == KnowledgeMode::Document
+                            && !this.knowledge_ui.show_list
+                            && knowledge.selected_id.as_deref() == Some(document.id.as_str());
+                        let drag_hover = this
+                            .knowledge_ui
+                            .drag_hover
+                            .as_ref()
+                            .filter(|(id, _)| id == &document.id)
+                            .map(|(_, position)| *position);
+                        knowledge_sidebar_doc_row(
+                            document,
+                            22.0 + *depth as f32 * 16.0,
+                            selected,
+                            knowledge.dirty,
+                            drag_hover,
+                            colors,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                    KnowledgeSidebarRow::Folder {
+                        folder_index,
+                        depth,
+                        collapsed,
+                        count,
+                    } => {
+                        let folder = &list_index.folders[*folder_index];
+                        let selected = knowledge.mode == KnowledgeMode::Document
+                            && this.knowledge_ui.show_list
+                            && this.knowledge_ui.sidebar_view
+                                == KnowledgeSidebarView::Folder(folder.id.clone());
+                        let drag_hover = this
+                            .knowledge_ui
+                            .drag_hover
+                            .as_ref()
+                            .filter(|(id, _)| id == &folder.id)
+                            .map(|(_, position)| *position);
+                        knowledge_sidebar_folder_row(
+                            folder,
+                            &this.knowledge_ui,
+                            *depth,
+                            *collapsed,
+                            selected,
+                            *count,
+                            drag_hover,
+                            colors,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                })
+                .collect()
+        },
+    )
+    .track_scroll(&sidebar_scroll);
+
+    let empty_text = if rows_empty {
+        Some(if filter.is_empty() {
+            tr("app.knowledge.sidebar.empty")
         } else {
-            for document in matches {
-                let selected = knowledge.mode == KnowledgeMode::Document
-                    && !knowledge_ui.show_list
-                    && knowledge.selected_id.as_deref() == Some(document.id.as_str());
-                let drag_hover = knowledge_ui
-                    .drag_hover
-                    .as_ref()
-                    .filter(|(id, _)| id == &document.id)
-                    .map(|(_, position)| *position);
-                tree = tree.child(knowledge_sidebar_doc_row(
-                    document,
-                    22.,
-                    selected,
-                    knowledge.dirty,
-                    drag_hover,
-                    colors,
-                    cx,
-                ));
-            }
-        }
+            tr("app.knowledge.sidebar.no_match")
+        })
     } else {
-        let mut rows = Vec::new();
-        if knowledge_ui.creating_folder && knowledge_ui.creating_folder_parent.is_none() {
-            rows.push(
-                knowledge_sidebar_folder_create_row(knowledge_ui, 0, colors, cx)
-                    .into_any_element(),
-            );
-        }
-        knowledge_sidebar_tree_rows(state, knowledge_ui, None, 0, colors, cx, &mut rows);
-        if rows.is_empty() {
-            tree = tree.child(
+        None
+    };
+    let viewport = div()
+        .debug_selector(|| "knowledge-sidebar-tree-viewport".into())
+        .flex_1()
+        .min_h(px(0.))
+        .flex()
+        .flex_col()
+        .when_some(empty_text, |this, text| {
+            this.child(
                 div()
                     .px_3()
                     .py_2()
                     .text_size(ui_text_size(12.))
                     .text_color(colors.muted)
-                    .child(tr("app.knowledge.sidebar.empty")),
-            );
-        } else {
-            for row in rows {
-                tree = tree.child(row);
-            }
-        }
-    }
+                    .child(text),
+            )
+        })
+        .when(!rows_empty, |this| {
+            this.child(virtual_tree).vertical_scrollbar(&sidebar_scroll)
+        });
+    tree = tree.child(viewport);
 
     let filter_input = knowledge_ui.sidebar_filter_input.clone();
     let filter_has_value = !knowledge_ui.sidebar_filter.is_empty();
 
     div()
         .debug_selector(|| "knowledge-sidebar".into())
+        .relative()
         .w(px(if compact {
             connection_browser_width.min(260.)
         } else {
@@ -1440,6 +1745,11 @@ fn knowledge_sidebar(
                         })),
                 ),
         )
+        .child(connection_browser_resize_handle(
+            connection_browser_width,
+            colors,
+            cx,
+        ))
 }
 
 impl NavicatMain {

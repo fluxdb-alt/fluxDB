@@ -47,8 +47,8 @@ use fluxdb_app::{
     copy_table_requires_source_ddl, copy_table_sql_preview_with_source_ddl,
     create_table_common_type_options, create_table_provider, create_table_special_type_options,
     drop_table_sql_preview, er_neighborhood_included_tables, er_place_avoiding_overlaps,
-    er_relation_layout, format_sql_text_for_dialect, knowledge_tree_entries, mongo_query_limit,
-    rename_table_sql_preview, resolve_http_env_template_lossy, resolve_http_env_template_segments,
+    er_relation_layout, format_sql_text_for_dialect, mongo_query_limit, rename_table_sql_preview,
+    resolve_http_env_template_lossy, resolve_http_env_template_segments,
     truncate_table_sql_preview,
 };
 use fluxdb_core::{
@@ -192,6 +192,7 @@ include!("main_parts/knowledge_view.rs");
 include!("main_parts/knowledge_sidebar.rs");
 include!("main_parts/knowledge_tabs.rs");
 include!("main_parts/knowledge_dialogs.rs");
+include!("main_parts/knowledge_import.rs");
 include!("main_parts/knowledge_folder_actions.rs");
 include!("main_parts/knowledge_folder_modals.rs");
 include!("main_parts/knowledge_document_view.rs");

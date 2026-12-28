@@ -12,7 +12,8 @@ fn knowledge_search_view(
     let knowledge = &state.knowledge;
     let accent = colors.warning;
     let query_empty = knowledge.search_query.trim().is_empty();
-    let sag_document_count = knowledge.sag_participating_documents().count();
+    let index = knowledge_index_for(knowledge, &this.knowledge_ui.knowledge_index_cache);
+    let sag_document_count = index.sag_indices.len();
     let search_input = this.knowledge_ui.search_input.clone();
     let clear_disabled = query_empty && !knowledge.search_performed && !knowledge.searching;
     let highlight_terms = if query_empty {
@@ -194,10 +195,10 @@ fn knowledge_search_view(
 
     for hit in &knowledge.search_results {
         let document_id = hit.document_id.clone();
-        let document = knowledge
-            .documents
-            .iter()
-            .find(|document| document.id == hit.document_id);
+        let document = index
+            .document_pos
+            .get(&hit.document_id)
+            .map(|&document_ix| &index.documents[document_ix]);
         let kind = document
             .map(|document| document.kind)
             .unwrap_or_default();
@@ -371,21 +372,58 @@ fn knowledge_search_view(
         )
         .child(results);
 
+    let docs_scroll = this.knowledge_ui.knowledge_search_docs_scroll.clone();
+    let docs_sizes = knowledge_search_docs_item_sizes(
+        &this.knowledge_ui,
+        index.sag_indices.len(),
+    );
     div()
         .flex_1()
         .min_h(px(0.))
         .flex()
         .child(main)
-        .child(knowledge_search_aside(knowledge, colors))
+        .child(knowledge_search_aside(
+            knowledge,
+            index,
+            docs_scroll,
+            docs_sizes,
+            colors,
+            cx,
+        ))
 }
 
-fn knowledge_search_aside(knowledge: &KnowledgeState, colors: UiColors) -> Div {
+fn knowledge_search_docs_item_sizes(
+    knowledge_ui: &KnowledgeUi,
+    count: usize,
+) -> Rc<Vec<Size<Pixels>>> {
+    {
+        let cache = knowledge_ui.knowledge_search_docs_sizes.borrow();
+        if let Some((cached_count, sizes)) = cache.as_ref()
+            && *cached_count == count
+        {
+            return sizes.clone();
+        }
+    }
+    let sizes: Rc<Vec<Size<Pixels>>> =
+        Rc::new((0..count).map(|_| size(px(0.), px(24.))).collect());
+    *knowledge_ui.knowledge_search_docs_sizes.borrow_mut() = Some((count, sizes.clone()));
+    sizes
+}
+
+fn knowledge_search_aside(
+    knowledge: &KnowledgeState,
+    index: Rc<KnowledgeIndex>,
+    docs_scroll: VirtualListScrollHandle,
+    docs_sizes: Rc<Vec<Size<Pixels>>>,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
     let result_count = if knowledge.search_performed {
         knowledge.search_results.len().to_string()
     } else {
         "—".to_string()
     };
-    let sag_document_count = knowledge.sag_participating_documents().count();
+    let sag_document_count = index.sag_indices.len();
     let scope_body = div()
         .flex()
         .flex_col()
@@ -423,33 +461,61 @@ fn knowledge_search_aside(knowledge: &KnowledgeState, colors: UiColors) -> Div {
                 .child(tr("app.knowledge.search.aside_docs_empty")),
         );
     } else {
-        for document in knowledge.sag_participating_documents() {
-            docs_body = docs_body.child(
-                div()
-                    .py_1()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
+        // 参与 SAG 的文档可能上万篇，侧栏只虚拟渲染可见行。
+        let list_index = index.clone();
+        let list_scroll = docs_scroll.clone();
+        let virtual_docs = v_virtual_list(
+            cx.entity(),
+            "knowledge-search-docs-vlist",
+            docs_sizes,
+            move |_this, range, _window, _cx| {
+                range
+                    .map(|ix| {
+                        let document_ix = list_index.sag_indices[ix];
+                        let document = &list_index.documents[document_ix];
+                        let debug_id = document.id.clone();
                         div()
-                            .size(px(6.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(colors.success),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(ui_text_size(12.))
-                            .text_color(colors.text)
-                            .child(document.title.clone()),
-                    ),
-            );
-        }
+                            .debug_selector(move || format!("knowledge-search-aside-doc-{debug_id}"))
+                            .h(px(24.))
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(colors.success),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(ui_text_size(12.))
+                                    .text_color(colors.text)
+                                    .child(document.title.clone()),
+                            )
+                            .into_any_element()
+                    })
+                    .collect()
+            },
+        )
+        .track_scroll(&list_scroll);
+        docs_body = docs_body.child(
+            div()
+                .debug_selector(|| "knowledge-search-docs-viewport".into())
+                .h(px(240.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(virtual_docs)
+                .vertical_scrollbar(&list_scroll),
+        );
     }
     docs_body = docs_body.child(
         div()
