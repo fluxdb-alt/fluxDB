@@ -305,6 +305,8 @@ impl NavicatMain {
         self.query_output_tabs.remove(&key);
         self.query_plan_selected_nodes.remove(&key);
         self.query_plan_view_modes.remove(&key);
+        self.query_plan_cache.remove(&key);
+        self.query_plan_panels.remove(&key);
         self.collapsed_query_outputs.remove(&key);
         self.query_output_heights.remove(&key);
         self.query_output_widths.remove(&key);

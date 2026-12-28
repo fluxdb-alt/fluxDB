@@ -165,7 +165,7 @@ const CONNECTION_COLOR_PALETTE: &[(&str, u32)] = &[
     ("#3478f6", 0x3478f6),
     ("#a142f4", 0xa142f4),
 ];
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct UiColors {
     is_dark: bool,
     app_bg: gpui::Rgba,

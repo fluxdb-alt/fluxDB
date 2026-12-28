@@ -1539,6 +1539,9 @@ struct NavicatMain {
     query_plan_selected_nodes: BTreeMap<QueryPaneKey, usize>,
     /// 执行计划的展示模式：图形树 / 原始结果表格。
     query_plan_view_modes: BTreeMap<QueryPaneKey, QueryPlanViewMode>,
+    /// 已解析计划与独立计划面板实体；结果变化时失效，避免父视图重渲染重复解析/重建。
+    query_plan_cache: BTreeMap<QueryPaneKey, CachedQueryPlan>,
+    query_plan_panels: BTreeMap<QueryPaneKey, Entity<QueryPlanPanel>>,
     collapsed_query_outputs: BTreeSet<QueryPaneKey>,
     results_placement: ResultsPlacement,
     query_result_display_pages: BTreeMap<QueryResultDisplayKey, SortedQueryResultPage>,

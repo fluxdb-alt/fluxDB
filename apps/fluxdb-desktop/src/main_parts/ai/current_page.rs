@@ -72,11 +72,15 @@ impl NavicatMain {
                 page.snapshot =
                     fluxdb_app::capture_editor_snapshot(tab.id.0, target, &text, selection);
                 let database_kind = self.query_editor_database_kind(tab.id);
+                let has_plan = query
+                    .results
+                    .last()
+                    .is_some_and(|page| fluxdb_app::query_plan_from_page(database_kind, page).is_some());
                 let output = self
                     .query_output_tabs
                     .get(&key)
                     .copied()
-                    .filter(|output| query_output_tab_exists(*output, query, database_kind))
+                    .filter(|output| query_output_tab_exists(*output, query, has_plan))
                     .unwrap_or_else(|| {
                         if query_result_entry_count(query) > 0 {
                             QueryOutputTab::Result(0)

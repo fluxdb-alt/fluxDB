@@ -4583,8 +4583,13 @@ fn query_output_panel(
     }
 
     let database_kind = this.query_editor_database_kind(tab_id);
-    let selected =
-        selected_query_output_tab(pane, this.query_output_tabs.get(&key).copied(), database_kind);
+    let plan = this.query_plan_for(key, pane, database_kind);
+    let has_plan = plan.is_some();
+    let selected = selected_query_output_tab(
+        pane,
+        this.query_output_tabs.get(&key).copied(),
+        has_plan,
+    );
     let size = match placement {
         ResultsPlacement::Bottom => query_output_height(key, this, window),
         ResultsPlacement::Right => query_output_width(key, this, window),
@@ -4613,7 +4618,11 @@ fn query_output_panel(
             QueryOutputTab::Summary => {
                 query_execution_summary_view(key, &pane.summaries, colors, cx).into_any_element()
             }
-            QueryOutputTab::Plan => query_plan_view(key, pane, this, colors, cx).into_any_element(),
+            QueryOutputTab::Plan => match (plan, pane.results.last()) {
+                (Some(plan), Some(page)) => this
+                    .query_plan_panel_view(key, page, plan, colors, cx),
+                _ => query_output_empty_state(colors).into_any_element(),
+            },
         }
     };
 
@@ -4627,6 +4636,7 @@ fn query_output_panel(
             key,
             pane,
             database_kind,
+            has_plan,
             selected,
             colors,
             cx,
@@ -4847,10 +4857,10 @@ fn collapsed_query_output_button(
 fn selected_query_output_tab(
     pane: &QueryPaneState,
     stored: Option<QueryOutputTab>,
-    database_kind: DatabaseKind,
+    has_plan: bool,
 ) -> QueryOutputTab {
     stored
-        .filter(|tab| query_output_tab_exists(*tab, pane, database_kind))
+        .filter(|tab| query_output_tab_exists(*tab, pane, has_plan))
         .unwrap_or_else(|| {
             if query_result_entry_count(pane) > 0 {
                 QueryOutputTab::Result(0)
@@ -4863,16 +4873,13 @@ fn selected_query_output_tab(
 fn query_output_tab_exists(
     tab: QueryOutputTab,
     pane: &QueryPaneState,
-    database_kind: DatabaseKind,
+    has_plan: bool,
 ) -> bool {
     match tab {
         QueryOutputTab::Result(index) => index < query_result_entry_count(pane),
         QueryOutputTab::Summary => !pane.summaries.is_empty() || pane.error.is_some(),
         // 只有当前结果能解析成计划时才出现；否则宁可回退到原始结果表格。
-        QueryOutputTab::Plan => pane
-            .results
-            .last()
-            .is_some_and(|page| fluxdb_app::query_plan_from_page(database_kind, page).is_some()),
+        QueryOutputTab::Plan => has_plan,
     }
 }
 
@@ -4890,6 +4897,7 @@ fn query_output_tabs(
     key: QueryPaneKey,
     pane: &QueryPaneState,
     database_kind: DatabaseKind,
+    has_plan: bool,
     selected: QueryOutputTab,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
@@ -4950,7 +4958,7 @@ fn query_output_tabs(
         .flex_none(),
     );
 
-    if query_output_tab_exists(QueryOutputTab::Plan, pane, database_kind) {
+    if query_output_tab_exists(QueryOutputTab::Plan, pane, has_plan) {
         tab_strip = tab_strip.child(
             query_output_tab_button(
                 key,

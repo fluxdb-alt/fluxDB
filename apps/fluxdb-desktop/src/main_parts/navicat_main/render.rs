@@ -149,10 +149,14 @@ impl Render for NavicatMain {
                 return None;
             };
             let key = QueryPaneKey::new(tab.id, editor.active_pane);
+            let database_kind = self.query_editor_database_kind(tab.id);
+            let has_plan = self
+                .query_plan_for(key, editor.active(), database_kind)
+                .is_some();
             Some(selected_query_output_tab(
                 editor.active(),
                 self.query_output_tabs.get(&key).copied(),
-                self.query_editor_database_kind(tab.id),
+                has_plan,
             ))
         });
         let statusbar_data_total_rows = state.active_tab().and_then(|tab| {
