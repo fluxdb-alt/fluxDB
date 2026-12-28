@@ -98,6 +98,52 @@ impl NavicatMain {
     }
 }
 
+fn object_list_search_input_box(
+    tab_id: TabId,
+    input: Entity<InputState>,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let input = agent_surface::surface_input(
+        "object-list-search",
+        tr("app.placeholder.search"),
+        input,
+        true,
+        256,
+        move |this, text, _window, cx| {
+            this.dispatch(
+                AppCommand::SetObjectListSearch {
+                    tab_id,
+                    search: text.to_string(),
+                },
+                cx,
+            );
+            cx.notify();
+        },
+        cx,
+    );
+    div()
+        .w_full()
+        .h(px(32.))
+        .rounded(colors.radius)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.input_bg)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .child(
+            input
+                .small()
+                .appearance(false)
+                .focus_bordered(false)
+                .w_full()
+                .h(px(28.))
+                .px_2()
+                .text_size(ui_text_size(13.)),
+        )
+}
+
 fn object_list_content(
     tab_id: TabId,
     list: &ObjectListState,
@@ -244,9 +290,11 @@ fn object_list_toolbar(
         .child(
             div()
                 .w(px(240.))
-                .child(user_admin_input_box(
+                .child(object_list_search_input_box(
+                    tab_id,
                     this.object_list_search_input.clone(),
                     colors,
+                    cx,
                 )),
         )
         .child(
@@ -496,14 +544,15 @@ fn object_list_error(
                 .child(error.message.clone()),
         )
         .child(
-            Button::new(("object-list-retry", tab_id.0))
-                .label(tr("app.common.retry"))
-                .small()
-                .outline()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.start_object_list_load(tab_id, cx);
-                }))
-                .into_any_element(),
+            agent_surface::surface_button(
+                format!("object-list-retry:{}", tab_id.0),
+                tr("app.common.retry"),
+                move |this, _, cx| this.start_object_list_load(tab_id, cx),
+                cx,
+            )
+            .small()
+            .outline()
+            .into_any_element(),
         )
 }
 

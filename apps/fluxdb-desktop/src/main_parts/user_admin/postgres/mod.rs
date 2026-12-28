@@ -186,22 +186,28 @@ fn pg_role_admin_content(
 
     // 「保存」确认框：展示本次要执行的 SQL，确认后才提交。
     if let Some(pending) = &admin.pending_sql {
-        root = root.child(user_admin_sql_preview_modal(
-            tab_id,
-            pending,
-            admin.pg_save_status == PgRoleSaveStatus::Saving,
-            admin.pg_plan_error.as_ref(),
-            colors,
-            cx,
-        ));
+        root = root.child(agent_surface::surface_modal(cx, |cx| {
+            user_admin_sql_preview_modal(
+                tab_id,
+                pending,
+                admin.pg_save_status == PgRoleSaveStatus::Saving,
+                admin.pg_plan_error.as_ref(),
+                colors,
+                cx,
+            )
+        }));
     }
     // 删除确认框（仅已存在、非预定义角色）。
     if let Some(name) = admin.pg_pending_delete.clone() {
-        root = root.child(pg_delete_role_modal(tab_id, name, this.focus_handle.clone(), colors, cx));
+        root = root.child(agent_surface::surface_modal(cx, |cx| {
+            pg_delete_role_modal(tab_id, name, this.focus_handle.clone(), colors, cx)
+        }));
     }
     // 有草稿时切换角色确认框：确认=丢弃草稿并切换；取消=留在当前角色。
     if let Some(target) = admin.pg_pending_switch.clone() {
-        root = root.child(pg_switch_role_modal(tab_id, target, this.focus_handle.clone(), colors, cx));
+        root = root.child(agent_surface::surface_modal(cx, |cx| {
+            pg_switch_role_modal(tab_id, target, this.focus_handle.clone(), colors, cx)
+        }));
     }
     root
 }
@@ -226,6 +232,20 @@ fn pg_user_admin_toolbar(
         .as_deref()
         .is_some_and(|name| !UserAdminState::pg_is_predefined_role(name))
         && admin.pg_draft.as_ref().is_none_or(|d| !d.create);
+    let refresh_key = agent_surface::register_surface_button(
+        "user-admin-refresh",
+        tr("app.common.refresh"),
+        !admin.loading_users && !admin.pg_has_draft_changes(),
+        move |this, _window, cx| {
+            if !this
+                .user_admin_state_for(tab_id)
+                .is_some_and(|admin| admin.loading_users || admin.pg_has_draft_changes())
+            {
+                this.start_user_admin_pg_roles_load(tab_id, cx);
+            }
+        },
+        cx,
+    );
     h_flex()
         .items_center()
         .gap_2()
@@ -311,8 +331,13 @@ fn pg_user_admin_toolbar(
             .debug_selector(|| "pg-user-admin-refresh".into())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.start_user_admin_pg_roles_load(tab_id, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &refresh_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),
@@ -385,12 +410,15 @@ fn pg_user_admin_role_list(
             user_admin_empty_row(tr("app.pg_role.empty_roles"), colors),
         );
     } else {
+        let enabled = !admin.loading_users && admin.pg_save_status != PgRoleSaveStatus::Saving;
         for role in &roles {
             let active = admin.pg_selected_role.as_deref() == Some(role.name.as_str())
                 && admin.pg_draft.as_ref().is_none_or(|d| !d.create);
             let dirty = admin.pg_selected_role.as_deref() == Some(role.name.as_str())
                 && admin.pg_has_draft_changes();
-            list = list.child(pg_user_admin_role_row(tab_id, role, active, dirty, colors, cx));
+            list = list.child(pg_user_admin_role_row(
+                tab_id, role, active, dirty, enabled, colors, cx,
+            ));
         }
         // 新建草稿行（角色名留空 → 「新角色 · 待创建」）。
         if let Some(draft) = &admin.pg_draft
@@ -421,7 +449,7 @@ fn pg_user_admin_role_list(
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(user_admin_input_box(this.user_admin_search_input.clone(), colors).flex_1())
+                        .child(user_admin_search_input_box(tab_id, this.user_admin_search_input.clone(), admin.pg_save_status != PgRoleSaveStatus::Saving, colors, cx).flex_1())
                         .child(
                             user_admin_add_user_button(admin.loading_users, colors).on_mouse_down(
                                 MouseButton::Left,
@@ -497,12 +525,21 @@ fn pg_user_admin_role_row(
     role: &PgRole,
     active: bool,
     dirty: bool,
+    enabled: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
     let name = role.name.clone();
     let name_tooltip = name.clone();
     let identity = pg_role_identity_label(role);
+    let key = agent_surface::register_surface_list_item(
+        format!("user-admin-item:pg:{}", role.name),
+        role.name.clone(),
+        active,
+        enabled,
+        move |this, _window, cx| this.pg_select_role(tab_id, name.clone(), cx),
+        cx,
+    );
     div()
         .id(SharedString::from(format!("pg-role-row-{}", role.name)))
         .h(px(52.))
@@ -518,8 +555,8 @@ fn pg_user_admin_role_row(
         .tooltip(move |window, cx| Tooltip::new(name_tooltip.clone()).build(window, cx))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.pg_select_role(tab_id, name.clone(), cx);
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )

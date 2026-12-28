@@ -371,14 +371,15 @@ fn settings_theme_palette(
                 })),
         )
         .child(
-            Button::new("settings-theme-new")
-                .small()
-                .primary()
-                .debug_selector(|| "settings-theme-new".into())
-                .label(tr("app.settings.appearance.theme_new"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_theme_editor(window, cx);
-                })),
+            agent_surface::surface_button(
+                "settings-theme-new",
+                tr("app.settings.appearance.theme_new"),
+                |this, window, cx| this.open_theme_editor(window, cx),
+                cx,
+            )
+            .small()
+            .primary()
+            .debug_selector(|| "settings-theme-new".into()),
         );
     div()
         .flex()
@@ -527,7 +528,12 @@ fn theme_palette_card(
                 ),
         );
 
-    let card = Button::new(SharedString::from(format!("theme-palette-{}", config.name)))
+    let card = agent_surface::surface_button_content(
+        SharedString::from(format!("theme-palette-{}", config.name)),
+        config.name.clone(),
+        move |this, _, cx| this.set_theme_name(theme_mode, name.clone(), cx),
+        cx,
+    )
         .w_full()
         .h(px(94.))
         .p_0()
@@ -539,9 +545,6 @@ fn theme_palette_card(
             colors.border.into()
         })
         .bg(colors.panel_bg)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.set_theme_name(theme_mode, name.clone(), cx);
-        }))
         .child(
             div()
                 .flex()
@@ -729,11 +732,34 @@ fn settings_code_font_row(
         .read(cx)
         .focus_handle(cx)
         .is_focused(window);
-    if !focused && line_height_input.read(cx).value().to_string() != expected {
-        line_height_input.update(cx, |input, cx| {
-            input.set_value(expected.clone(), window, cx)
-        });
-    }
+    agent_surface::sync_surface_input_value(line_height_input, &expected, None, window, cx);
+    let reject_input = line_height_input.clone();
+    let reject_value = expected.clone();
+    let field = agent_surface::surface_input(
+        "settings-line-height-input",
+        tr("app.settings.appearance.code_line_height"),
+        line_height_input.clone(),
+        true,
+        8,
+        move |this, text, window, cx| {
+            let Ok(value) = text.trim().parse::<u32>() else {
+                reject_input.update(cx, |input, cx| {
+                    input.set_value(reject_value.clone(), window, cx)
+                });
+                return;
+            };
+            this.settings_editor_draft.editor_line_height = value.clamp(13, 28);
+            cx.notify();
+        },
+        cx,
+    )
+    .appearance(false)
+    .focus_bordered(false)
+    .w_full()
+    .h_full()
+    .px_2()
+    .text_size(ui_text_size(12.))
+    .text_color(colors.text);
     let focus_border = if colors.is_dark {
         rgb(0x8ab4ff)
     } else {
@@ -780,16 +806,7 @@ fn settings_code_font_row(
                         .items_center()
                         .overflow_hidden()
                         .cursor_text()
-                        .child(
-                            Input::new(line_height_input)
-                                .appearance(false)
-                                .focus_bordered(false)
-                                .w_full()
-                                .h_full()
-                                .px_2()
-                                .text_size(ui_text_size(12.))
-                                .text_color(colors.text),
-                        ),
+                        .child(field),
                 ),
         )
 }
@@ -904,14 +921,10 @@ fn settings_theme_mode_button(
     cx: &mut Context<NavicatMain>,
 ) -> Button {
     let label = label.into();
-    Button::new(SharedString::from(format!(
-        "settings-theme-mode-{mode:?}"
-    )))
-        .label(label)
-        .small()
-        .rounded(colors.radius)
-        .when(active, |button| button.primary())
-        .on_click(cx.listener(move |this, _, _, cx| {
+    agent_surface::surface_button(
+        SharedString::from(format!("settings-theme-mode-{mode:?}")),
+        label.clone(),
+        move |this, _, cx| {
             this.set_theme_mode(mode, cx);
             this.show_message(
                 if mode == ThemeMode::Dark {
@@ -922,7 +935,12 @@ fn settings_theme_mode_button(
                 AppMessageKind::Success,
                 cx,
             );
-        }))
+        },
+        cx,
+    )
+    .small()
+    .rounded(colors.radius)
+    .when(active, |button| button.primary())
 }
 
 fn settings_appearance_preview(colors: UiColors, accent: gpui::Rgba) -> GroupBox {

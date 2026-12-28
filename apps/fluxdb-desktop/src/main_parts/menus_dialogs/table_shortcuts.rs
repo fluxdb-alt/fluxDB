@@ -40,12 +40,11 @@ fn settings_table_shortcut_groups(
                     .child(tr("app.table_shortcuts.group_hint")),
             )
             .child(
-                Button::new("table-shortcut-group-add")
-                    .small()
-                    .ghost()
-                    .disabled(at_limit)
-                    .child(tr("app.table_shortcuts.add_group"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                agent_surface::surface_button_enabled(
+                    "table-shortcut-group-add",
+                    tr("app.table_shortcuts.add_group"),
+                    !at_limit,
+                    move |this, window, cx| {
                         if at_limit {
                             this.show_message(
                                 tr("app.table_shortcuts.group_limit").as_ref(),
@@ -55,7 +54,11 @@ fn settings_table_shortcut_groups(
                             return;
                         }
                         this.open_table_shortcut_dialog_new(window, cx);
-                    })),
+                    },
+                    cx,
+                )
+                .small()
+                .ghost(),
             ),
     )
 }
@@ -129,13 +132,16 @@ fn settings_table_shortcut_group_row(
                         }),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("table-shortcut-edit:{index}")))
-                        .small()
-                        .ghost()
-                        .child(tr("app.table_shortcuts.manage"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                    agent_surface::surface_button(
+                        SharedString::from(format!("table-shortcut-edit:{index}")),
+                        tr("app.table_shortcuts.manage"),
+                        move |this, window, cx| {
                             this.open_table_shortcut_dialog_at(index, window, cx);
-                        })),
+                        },
+                        cx,
+                    )
+                    .small()
+                    .ghost(),
                 )
                 .child(
                     Button::new(SharedString::from(format!("table-shortcut-clear:{index}")))
@@ -374,12 +380,11 @@ fn table_shortcut_dialog_modal(
                                         )),
                                 )
                                 .child(
-                                    Button::new("table-shortcut-add-table")
-                                        .small()
-                                        .ghost()
-                                        .disabled(at_target_limit)
-                                        .child(tr("app.table_shortcuts.add_table"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                    agent_surface::surface_button_enabled(
+                                        "table-shortcut-add-table",
+                                        tr("app.table_shortcuts.add_table"),
+                                        !at_target_limit,
+                                        move |this, window, cx| {
                                             if at_target_limit {
                                                 this.show_message(
                                                     tr("app.table_shortcuts.target_limit")
@@ -390,7 +395,11 @@ fn table_shortcut_dialog_modal(
                                                 return;
                                             }
                                             this.open_quick_open_table_for_shortcut(window, cx);
-                                        })),
+                                        },
+                                        cx,
+                                    )
+                                    .small()
+                                    .ghost(),
                                 ),
                         )
                         .child(
@@ -457,13 +466,14 @@ fn table_shortcut_dialog_modal(
                         })
                         .child(div().flex_1())
                         .child(
-                            Button::new("table-shortcut-cancel")
-                                .small()
-                                .ghost()
-                                .child(tr("app.common.cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_table_shortcut_dialog(cx);
-                                })),
+                            agent_surface::surface_button(
+                                "table-shortcut-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| this.close_table_shortcut_dialog(cx),
+                                cx,
+                            )
+                            .small()
+                            .ghost(),
                         )
                         .child(
                             Button::new("table-shortcut-save")

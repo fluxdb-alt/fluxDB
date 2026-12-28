@@ -161,6 +161,7 @@ mod object_list_tests {
 
     #[gpui::test]
     fn double_click_tables_group_opens_overview_and_table_row_opens_data(cx: &mut TestAppContext) {
+        let _guard = crate::i18n_e2e_tests::locale_guard();
         let temp = tempfile::tempdir().expect("temp");
         let db_path = temp.path().join("overview.db");
         let config = seed_sqlite(&db_path);

@@ -345,15 +345,10 @@ fn settings_connection_security_panel(
         )
         .child(div().flex_1())
         .child(
-            Button::new("settings-access-level-add-button")
-                .debug_selector(|| "settings-access-level-add-button".into())
-                .small()
-                .primary()
-                .cursor_pointer()
-                .rounded(colors.radius)
-                .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Plus)))
-                .child(tr("app.settings.connection_security.add_level"))
-                .on_click(cx.listener(move |this, _, window, cx| {
+            agent_surface::surface_button_content(
+                "settings-access-level-add-button",
+                tr("app.settings.connection_security.add_level"),
+                |this, window, cx| {
                     this.access_level_editor = Some(AccessLevelEditor {
                         original_id: None,
                         color: "#3b82f6".to_string(),
@@ -365,7 +360,16 @@ fn settings_connection_security_panel(
                         input.set_value("#3b82f6", window, cx)
                     });
                     cx.notify();
-                })),
+                },
+                cx,
+            )
+                .debug_selector(|| "settings-access-level-add-button".into())
+                .small()
+                .primary()
+                .cursor_pointer()
+                .rounded(colors.radius)
+                .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Plus)))
+                .child(tr("app.settings.connection_security.add_level")),
         );
 
     let mut group = settings_panel_group_el(header).footer(
@@ -472,9 +476,39 @@ fn settings_connection_security_panel(
                     .items_center()
                     .gap_1()
                     .child(
-                        Button::new(SharedString::from(format!(
-                            "settings-access-level-edit-{edit_id}"
-                        )))
+                        agent_surface::surface_button_content(
+                            SharedString::from(format!(
+                                "settings-access-level-edit-{edit_id}"
+                            )),
+                            tr("app.common.edit"),
+                            {
+                                let edit_id = edit_id.clone();
+                                move |this, window, cx| {
+                                    let Some(level) = this
+                                        .settings_editor_draft
+                                        .access_levels
+                                        .iter()
+                                        .find(|level| level.id == edit_id)
+                                        .cloned()
+                                    else {
+                                        return;
+                                    };
+                                    this.access_level_editor = Some(AccessLevelEditor {
+                                        original_id: Some(level.id.clone()),
+                                        color: level.color.clone(),
+                                        write_access: level.write_access,
+                                    });
+                                    this.access_level_name_input.update(cx, |input, cx| {
+                                        input.set_value(level.name.clone(), window, cx)
+                                    });
+                                    this.access_level_color_input.update(cx, |input, cx| {
+                                        input.set_value(level.color.clone(), window, cx)
+                                    });
+                                    cx.notify();
+                                }
+                            },
+                            cx,
+                        )
                         .debug_selector({
                             let id = edit_id.clone();
                             move || format!("settings-access-level-edit:{id}")
@@ -488,36 +522,54 @@ fn settings_connection_security_panel(
                                 .path(app_icon_path(AppIcon::Edit))
                                 .text_color(colors.muted),
                         )
-                        .tooltip(tr("app.common.edit"))
-                        .accessibility_label(tr("app.common.edit"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let Some(level) = this
-                                .settings_editor_draft
-                                .access_levels
-                                .iter()
-                                .find(|level| level.id == edit_id)
-                                .cloned()
-                            else {
-                                return;
-                            };
-                            this.access_level_editor = Some(AccessLevelEditor {
-                                original_id: Some(level.id.clone()),
-                                color: level.color.clone(),
-                                write_access: level.write_access,
-                            });
-                            this.access_level_name_input.update(cx, |input, cx| {
-                                input.set_value(level.name.clone(), window, cx)
-                            });
-                            this.access_level_color_input.update(cx, |input, cx| {
-                                input.set_value(level.color.clone(), window, cx)
-                            });
-                            cx.notify();
-                        })),
+                        .tooltip(tr("app.common.edit")),
                     )
                     .child(
-                        Button::new(SharedString::from(format!(
-                            "settings-access-level-delete-{delete_id}"
-                        )))
+                        agent_surface::surface_button_content(
+                            SharedString::from(format!(
+                                "settings-access-level-delete-{delete_id}"
+                            )),
+                            tr("app.common.delete"),
+                            {
+                                let delete_id = delete_id.clone();
+                                move |this, _, cx| {
+                                    let in_use =
+                                        this.controller.state().connections.iter().any(
+                                            |connection| {
+                                                connection.config.access_level_id()
+                                                    == Some(delete_id.as_str())
+                                            },
+                                        );
+                                    if in_use {
+                                        this.show_message(
+                                            tr("app.settings.connection_security.level_in_use"),
+                                            AppMessageKind::Warning,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    if this.settings_editor_draft.access_levels.len() <= 1 {
+                                        this.show_message(
+                                            tr("app.settings.connection_security.level_last"),
+                                            AppMessageKind::Warning,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    this.settings_editor_draft
+                                        .access_levels
+                                        .retain(|level| level.id != delete_id);
+                                    if this.access_level_editor.as_ref().is_some_and(|editor| {
+                                        editor.original_id.as_deref()
+                                            == Some(delete_id.as_str())
+                                    }) {
+                                        this.access_level_editor = None;
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                            cx,
+                        )
                         .debug_selector({
                             let id = delete_id.clone();
                             move || format!("settings-access-level-delete:{id}")
@@ -531,46 +583,7 @@ fn settings_connection_security_panel(
                                 .path(app_icon_path(AppIcon::Trash))
                                 .text_color(colors.danger),
                         )
-                        .tooltip(tr("app.common.delete"))
-                        .accessibility_label(tr("app.common.delete"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let in_use = this.controller.state().connections.iter().any(
-                                |connection| {
-                                    connection.config.access_level_id()
-                                        == Some(delete_id.as_str())
-                                },
-                            );
-                            if in_use {
-                                this.show_message(
-                                    tr("app.settings.connection_security.level_in_use"),
-                                    AppMessageKind::Warning,
-                                    cx,
-                                );
-                                return;
-                            }
-                            if this.settings_editor_draft.access_levels.len() <= 1 {
-                                this.show_message(
-                                    tr("app.settings.connection_security.level_last"),
-                                    AppMessageKind::Warning,
-                                    cx,
-                                );
-                                return;
-                            }
-                            this.settings_editor_draft
-                                .access_levels
-                                .retain(|level| level.id != delete_id);
-                            if this
-                                .access_level_editor
-                                .as_ref()
-                                .is_some_and(|editor| {
-                                    editor.original_id.as_deref()
-                                        == Some(delete_id.as_str())
-                                })
-                            {
-                                this.access_level_editor = None;
-                            }
-                            cx.notify();
-                        })),
+                        .tooltip(tr("app.common.delete")),
                     ),
             ),
         );
@@ -650,30 +663,34 @@ fn settings_connection_security_panel(
             )
             .child(div().flex_1())
             .child(
-                Button::new("settings-access-level-cancel")
-                    .debug_selector(|| "settings-access-level-cancel".into())
-                    .label(tr("app.common.cancel"))
-                    .small()
-                    .ghost()
-                    .cursor_pointer()
-                    .rounded(colors.radius)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                agent_surface::surface_button(
+                    "settings-access-level-cancel",
+                    tr("app.common.cancel"),
+                    |this, _, cx| {
                         this.access_level_editor = None;
                         cx.notify();
-                    })),
+                    },
+                    cx,
+                )
+                .debug_selector(|| "settings-access-level-cancel".into())
+                .small()
+                .ghost()
+                .cursor_pointer()
+                .rounded(colors.radius),
             )
             .child(
-                Button::new("settings-access-level-confirm")
-                    .debug_selector(|| "settings-access-level-confirm".into())
-                    .label(tr("app.common.confirm"))
-                    .small()
-                    .primary()
-                    .cursor_pointer()
-                    .rounded(colors.radius)
-                    .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Check)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        confirm_access_level_editor(this, cx);
-                    })),
+                agent_surface::surface_button(
+                    "settings-access-level-confirm",
+                    tr("app.common.confirm"),
+                    |this, _, cx| confirm_access_level_editor(this, cx),
+                    cx,
+                )
+                .debug_selector(|| "settings-access-level-confirm".into())
+                .small()
+                .primary()
+                .cursor_pointer()
+                .rounded(colors.radius)
+                .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Check))),
             );
 
         let name_field = settings_access_level_field(
@@ -702,58 +719,67 @@ fn settings_connection_security_panel(
             .border_color(colors.border)
             .bg(colors.input_bg)
             .child(
-                Button::new("settings-access-level-read-only")
-                    .debug_selector(|| "settings-access-level-read-only".into())
-                    .label(tr("app.connection.access_level.read_only"))
-                    .small()
-                    .ghost()
-                    .cursor_pointer()
-                    .rounded(colors.radius)
-                    .when(write_access == AccessWriteAccess::ReadOnly, |button| {
-                        button.primary()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                agent_surface::surface_button(
+                    "settings-access-level-read-only",
+                    tr("app.connection.access_level.read_only"),
+                    |this, _, cx| {
                         if let Some(editor) = &mut this.access_level_editor {
                             editor.write_access = AccessWriteAccess::ReadOnly;
                         }
                         cx.notify();
-                    })),
+                    },
+                    cx,
+                )
+                .debug_selector(|| "settings-access-level-read-only".into())
+                .small()
+                .ghost()
+                .cursor_pointer()
+                .rounded(colors.radius)
+                .when(write_access == AccessWriteAccess::ReadOnly, |button| {
+                    button.primary()
+                }),
             )
             .child(
-                Button::new("settings-access-level-read-write")
-                    .debug_selector(|| "settings-access-level-read-write".into())
-                    .label(tr("app.connection.access_level.read_write"))
-                    .small()
-                    .ghost()
-                    .cursor_pointer()
-                    .rounded(colors.radius)
-                    .when(write_access == AccessWriteAccess::ReadWrite, |button| {
-                        button.primary()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                agent_surface::surface_button(
+                    "settings-access-level-read-write",
+                    tr("app.connection.access_level.read_write"),
+                    |this, _, cx| {
                         if let Some(editor) = &mut this.access_level_editor {
                             editor.write_access = AccessWriteAccess::ReadWrite;
                         }
                         cx.notify();
-                    })),
+                    },
+                    cx,
+                )
+                .debug_selector(|| "settings-access-level-read-write".into())
+                .small()
+                .ghost()
+                .cursor_pointer()
+                .rounded(colors.radius)
+                .when(write_access == AccessWriteAccess::ReadWrite, |button| {
+                    button.primary()
+                }),
             )
             .child(
-                Button::new("settings-access-level-full")
-                    .debug_selector(|| "settings-access-level-full".into())
-                    .label(tr("app.connection.access_level.full"))
-                    .small()
-                    .ghost()
-                    .cursor_pointer()
-                    .rounded(colors.radius)
-                    .when(write_access == AccessWriteAccess::Full, |button| {
-                        button.primary()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                agent_surface::surface_button(
+                    "settings-access-level-full",
+                    tr("app.connection.access_level.full"),
+                    |this, _, cx| {
                         if let Some(editor) = &mut this.access_level_editor {
                             editor.write_access = AccessWriteAccess::Full;
                         }
                         cx.notify();
-                    })),
+                    },
+                    cx,
+                )
+                .debug_selector(|| "settings-access-level-full".into())
+                .small()
+                .ghost()
+                .cursor_pointer()
+                .rounded(colors.radius)
+                .when(write_access == AccessWriteAccess::Full, |button| {
+                    button.primary()
+                }),
             );
 
         let left = div()

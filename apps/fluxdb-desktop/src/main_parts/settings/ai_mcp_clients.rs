@@ -253,19 +253,29 @@ fn ai_mcp_manual_connection(
                                 cx,
                             );
                         })))
-                    .child(Button::new("ai-mcp-config-details").small().ghost().cursor_pointer()
-                        .child(if panel.mcp_details_open {
+                    .child({
+                        let details_label = if panel.mcp_details_open {
                             tr("app.ai.mcp.hide_details")
                         } else {
                             tr("app.ai.mcp.show_details")
-                        })
+                        };
+                        agent_surface::surface_button_content(
+                            "ai-mcp-config-details",
+                            details_label.clone(),
+                            |this, _, cx| {
+                                this.ai_mcp_details_open = !this.ai_mcp_details_open;
+                                cx.notify();
+                            },
+                            cx,
+                        )
+                        .small()
+                        .ghost()
+                        .cursor_pointer()
+                        .child(details_label)
                         .icon(gpui_component::Icon::default().path(app_icon_path(
                             if panel.mcp_details_open { AppIcon::ChevronUp } else { AppIcon::ChevronDown }
                         )))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ai_mcp_details_open = !this.ai_mcp_details_open;
-                            cx.notify();
-                        }))))
+                    }))
             }))
         .when_some(panel.mcp_connection_error.clone(), |this, error| {
             this.child(div().text_size(ui_text_size(12.)).text_color(colors.danger).child(error))

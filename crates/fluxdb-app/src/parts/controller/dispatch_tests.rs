@@ -127,7 +127,7 @@ mod controller_dispatch_tests {
     }
 
     #[test]
-    fn inactive_data_editor_keeps_active_tab_and_allows_initial_ai_query() {
+    fn inactive_data_editor_keeps_active_tab_and_allows_initial_load() {
         let mut controller = AppController::new();
         let config = sqlite_draft("lazy-tabs").into_config(ConnectionId(1));
         controller.dispatch(AppCommand::ReplaceConnections(vec![config]));
@@ -171,10 +171,7 @@ mod controller_dispatch_tests {
         assert!(editor.loading);
         assert!(editor.page.is_none());
         assert!(matches!(
-            controller.dispatch(AppCommand::BeginAiTableQuery {
-                tab_id: lazy_tab,
-                limit: 100,
-            }),
+            controller.dispatch(AppCommand::BeginDataPageLoad(lazy_tab)),
             AppEvent::DataPageLoadStarted { .. }
         ));
     }

@@ -798,12 +798,6 @@ pub fn mark_builtin_long_tail_tools(catalog: &mut ToolCatalog) -> fluxdb_core::R
             "Create saved HTTP request",
             "http.create_request",
         ),
-        (
-            "http.page_request",
-            "http",
-            "Operate HTTP panel",
-            "http.page_request",
-        ),
     ] {
         if catalog.describe(id).is_some() {
             catalog.mark_toolbox_tool(

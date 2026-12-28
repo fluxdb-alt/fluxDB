@@ -32,6 +32,15 @@ fn server_kill_modal(
         .map(|session| server_sql_preview(&session.sql, 200))
         .unwrap_or_default();
     let checked = confirm.checked;
+    let close_key = agent_surface::register_surface_dialog(
+        "server-panel-kill-modal",
+        title.clone(),
+        |this, _, cx| {
+            this.server_kill_confirm = None;
+            cx.notify();
+        },
+        cx,
+    );
     server_modal_shell(
         "server-panel-kill-modal",
         colors,
@@ -63,10 +72,17 @@ fn server_kill_modal(
                             .child(app_icon(AppIcon::Close, 15., colors.muted))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.server_kill_confirm = None;
-                                    cx.notify();
-                                    cx.stop_propagation();
+                                cx.listener({
+                                    let close_key = close_key.clone();
+                                    move |this, _, window, cx| {
+                                        this.run_surface_handler(
+                                            &close_key,
+                                            &serde_json::Value::Null,
+                                            window,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }
                                 }),
                             ),
                     ),
@@ -129,10 +145,17 @@ fn server_kill_modal(
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.server_kill_confirm = None;
-                            cx.notify();
-                            cx.stop_propagation();
+                        cx.listener({
+                            let close_key = close_key.clone();
+                            move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &close_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }
                         }),
                     ))
                     .child(server_dialog_button(
@@ -166,6 +189,16 @@ fn server_maintenance_modal(
     let message = tr("app.server_panel.maintenance.message")
         .replace("%{database}", &database)
         .replace("%{action}", confirm.action.as_str());
+    let title = tr("app.server_panel.maintenance.title").to_string();
+    let close_key = agent_surface::register_surface_dialog(
+        "server-panel-maintenance-modal",
+        title.clone(),
+        |this, _, cx| {
+            this.server_maintenance_confirm = None;
+            cx.notify();
+        },
+        cx,
+    );
     server_modal_shell(
         "server-panel-maintenance-modal",
         colors,
@@ -178,7 +211,7 @@ fn server_maintenance_modal(
                     .pb_3()
                     .text_size(ui_text_size(17.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(tr("app.server_panel.maintenance.title")),
+                    .child(title),
             )
             .child(
                 div()
@@ -205,10 +238,17 @@ fn server_maintenance_modal(
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.server_maintenance_confirm = None;
-                            cx.notify();
-                            cx.stop_propagation();
+                        cx.listener({
+                            let close_key = close_key.clone();
+                            move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &close_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }
                         }),
                     ))
                     .child(server_dialog_button(

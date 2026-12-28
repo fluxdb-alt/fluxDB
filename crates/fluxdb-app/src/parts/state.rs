@@ -2969,6 +2969,22 @@ struct CompletionTriggersKey {
     schema: Option<String>,
 }
 
+/// 会话目标绑定容器：绑定只在当前 AI 会话内有效，切换/新建会话后惰性清空。
+#[derive(Default)]
+pub(crate) struct AiTargetBindings {
+    session_id: Option<String>,
+    resolver: crate::TargetResolver,
+}
+
+impl AiTargetBindings {
+    fn sync_session(&mut self, session_id: Option<&str>) {
+        if self.session_id.as_deref() != session_id {
+            self.resolver.clear();
+            self.session_id = session_id.map(str::to_string);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppController {
     state: AppState,
@@ -3006,8 +3022,11 @@ pub struct AppController {
     /// 端点最近一次启动失败的原因（端口占用等）；成功启动或关闭开关时清空。
     /// 用于设置页把「未开启」与「启动失败」区分开。
     mcp_http_error: Arc<Mutex<Option<String>>>,
-    /// 主窗口注入的 MCP UI 动作槽；端点重启时共享同一槽，不丢失宿主能力。
-    mcp_ui_actions: crate::McpUiActionSlot,
+    /// UI Pilot 页面快照 broker：桌面适配器发布，app 循环读取，同一控制器副本共享。
+    ui_page_broker: Arc<crate::PageBroker>,
+    /// AI 会话内目标解析绑定：page.open_table 后记录名字 → 完整对象路径；
+    /// 只在内存中，随 `ai_conversation.session_id` 变化惰性清空，不含凭据。
+    ai_target_resolver: Arc<Mutex<AiTargetBindings>>,
     /// 知识库深度检索的取消标志（按 generation 共享给后台任务）。
     knowledge_search_cancel: Arc<Mutex<Option<(u64, fluxdb_core::CancelFlag)>>>,
 }

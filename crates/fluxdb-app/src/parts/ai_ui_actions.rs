@@ -8,8 +8,8 @@ use std::sync::mpsc;
 #[derive(Clone, Debug)]
 pub enum UiAction {
     TablePage(std::sync::Arc<crate::AiTablePageRequest>),
-    HttpPage(std::sync::Arc<crate::AiHttpPageRequest>),
-    EditSqlEditor(std::sync::Arc<crate::SqlEditorEditRequest>),
+    /// 已通过页面协议校验的 UI Pilot 动作；桌面端适配器执行后把回执写入 broker。
+    PageAction(crate::PageAction),
     /// 提交一个待确认的持久化设置变更；用户点击“保存并应用”后才落库。
     ProposeConfig(crate::ConfigProposal),
 }
@@ -102,10 +102,6 @@ impl UiActionError {
 pub trait UiActionSink: Send + Sync {
     fn submit(&self, action: UiAction) -> Result<(), UiActionError>;
 }
-
-/// MCP 端点启动早于主窗口装配，因此共享一个可后置注入的 UI 动作槽，调用时再读取。
-pub type McpUiActionSlot =
-    std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<dyn UiActionSink>>>>;
 
 pub struct UiActionSender {
     sender: mpsc::SyncSender<UiAction>,

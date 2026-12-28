@@ -18,7 +18,8 @@ impl AppController {
             er_catalog: Arc::new(Mutex::new(ErCatalogCache::default())),
             mcp_http: Arc::new(Mutex::new(None)),
             mcp_http_error: Arc::new(Mutex::new(None)),
-            mcp_ui_actions: Arc::new(Mutex::new(None)),
+            ui_page_broker: Arc::new(crate::PageBroker::new()),
+            ai_target_resolver: Arc::new(Mutex::new(AiTargetBindings::default())),
             knowledge_search_cancel: Arc::new(Mutex::new(None)),
         }
     }
@@ -66,13 +67,6 @@ impl AppController {
     fn clear_query_cancel_flag(&self, key: QueryPaneKey) {
         if let Ok(mut flags) = self.query_cancel_flags.lock() {
             flags.remove(&key);
-        }
-    }
-
-    /// 注入桌面主窗口的 UI 动作接收端生产者，供 MCP `http.page_request` 驱动界面。
-    pub fn install_mcp_ui_actions(&self, sink: Arc<dyn crate::UiActionSink>) {
-        if let Ok(mut slot) = self.mcp_ui_actions.lock() {
-            *slot = Some(sink);
         }
     }
 
@@ -848,4 +842,9 @@ impl AppController {
         self.recency.lock().map(|r| r.enabled()).unwrap_or(false)
     }
 
+
+    /// 共享页面快照 broker；桌面端发布快照与回执，UI Pilot 循环读取。
+    pub fn ui_page_broker(&self) -> Arc<crate::PageBroker> {
+        Arc::clone(&self.ui_page_broker)
+    }
 }

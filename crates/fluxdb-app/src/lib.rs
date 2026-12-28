@@ -41,8 +41,9 @@ use fluxdb_core::{
     QueryUpdateRollbackSnapshot, RedisConnectionProfile, RedisHashFieldTtl, RedisServerActivity,
     RedisServerVersion, RoutineRef, Row, RowIdentity, RowUpdate, ServerActivity,
     ServerMaintenanceAction, ServerMaintenanceRequest, ServerSession, Settings, SidebarLayout,
-    SortSpec, SqlDialect as _, TableFingerprint, TableRef, TriggerInfo, TriggerRef, UploadPayload,
-    UserAdminSqlDialect, UserFacingError, UserRoleMember, UserRoleMembership, WorkbenchHistoryItem,
+    SortSpec, SqlDialect as _, TableFingerprint, TableRef, ToolExecutionContext, ToolReceipt,
+    ToolReceiptStatus, TriggerInfo, TriggerRef, UploadPayload, UserAdminSqlDialect,
+    UserFacingError, UserRoleMember, UserRoleMembership, WorkbenchHistoryItem,
     WorkbenchHistoryScope, WorkbenchHistoryStore, WriteCommit, WriteReviewOutcome,
     WriteRiskDecision, WriteRiskFacts, database_user_admin_provider, grants_from_query_result,
     parse_knowledge_content_blocks, reversed_sort_specs, role_memberships_from_grants,
@@ -172,23 +173,21 @@ include!("parts/ai_write_risk_redis.rs");
 include!("parts/ai_write_review.rs");
 include!("parts/ai_execution_policy.rs");
 include!("parts/ai_context.rs");
-include!("parts/ai_page_context.rs");
-include!("parts/ai_knowledge_context.rs");
 include!("parts/ai_knowledge_mcp_tools.rs");
 include!("parts/settings_surface.rs");
 include!("parts/ai_ui_actions.rs");
+#[path = "parts/ui_pilot/mod.rs"]
+pub mod ui_pilot;
+pub use ui_pilot::*;
 include!("parts/ai_config_tools.rs");
 include!("parts/config_proposal_apply.rs");
 include!("parts/ai_content_search.rs");
-include!("parts/ai_editor_read.rs");
-include!("parts/ai_sql_editor_edit.rs");
 include!("parts/ai_table_page.rs");
 include!("parts/sql_files.rs");
 include!("parts/ai_references.rs");
 include!("parts/ai_file_tools.rs");
 include!("parts/builtin_manual.rs");
 include!("parts/ai_http_tools.rs");
-include!("parts/ai_http_page.rs");
 include!("parts/ai_file_content.rs");
 include!("parts/ai_reference_details.rs");
 include!("parts/ai_database_context.rs");

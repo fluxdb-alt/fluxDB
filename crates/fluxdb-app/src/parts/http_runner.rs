@@ -992,18 +992,39 @@ pub fn http_tool_redact_url(raw: &str) -> String {
     text
 }
 
+/// 单个请求/响应头值脱敏：敏感头统一替换为 `[REDACTED]`。
+pub fn http_tool_redact_header_value(name: &str, value: &str) -> String {
+    if http_tool_is_sensitive_name(name) {
+        "[REDACTED]".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
 pub fn http_tool_redact_headers(headers: &[(String, String)]) -> Vec<serde_json::Value> {
     headers
         .iter()
         .map(|(name, value)| {
-            let value = if http_tool_is_sensitive_name(name) {
-                "[REDACTED]"
-            } else {
-                value.as_str()
-            };
-            serde_json::json!({ "name": name, "value": value })
+            serde_json::json!({
+                "name": name,
+                "value": http_tool_redact_header_value(name, value),
+            })
         })
         .collect()
+}
+
+/// 原始请求头文本脱敏：保留普通头，敏感头值替换为 `[REDACTED]`。
+pub fn http_tool_redact_headers_text(text: &str) -> String {
+    http_tool_parse_header_lines(text)
+        .into_iter()
+        .map(|(name, value)| {
+            format!(
+                "{name}: {}",
+                http_tool_redact_header_value(&name, &value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn http_tool_preview_body(body: &str) -> (String, bool) {
@@ -1363,6 +1384,12 @@ mod http_runner_tests {
         ]);
         assert_eq!(headers[0]["value"], "[REDACTED]");
         assert_eq!(headers[1]["value"], "application/json");
+        assert_eq!(
+            http_tool_redact_headers_text(
+                "Authorization: Bearer secret\nX-Trace: trace-1\nCookie: sid=cookie-secret"
+            ),
+            "Authorization: [REDACTED]\nX-Trace: trace-1\nCookie: [REDACTED]"
+        );
     }
 
     #[test]

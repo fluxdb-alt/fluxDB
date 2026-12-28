@@ -646,11 +646,11 @@ fn advise_with_model(
     if circuit.open_until_ms > now_ms {
         return JevAdvice::NotAttempted(origin.circuit_reason.into());
     }
-    let request = fluxdb_core::DecisionRequest {
-        model: model_profile_id.to_string(),
-        candidates: ids.to_vec(),
+    let request = fluxdb_core::DecisionRequest::single(
+        model_profile_id.to_string(),
+        ids.to_vec(),
         prompt,
-    };
+    );
     let provider = match decision_provider_from_storage(storage, model_profile_id) {
         Ok(provider) => provider,
         Err(error) => {

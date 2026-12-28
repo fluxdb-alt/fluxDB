@@ -309,8 +309,7 @@ fn mongo_section_bar(
         .iter()
         .position(|(section, _)| *section == state.section)
         .unwrap_or(0);
-    let view = cx.entity().downgrade();
-    let tab_bar = MONGO_SECTIONS
+    let labels: Vec<SharedString> = MONGO_SECTIONS
         .iter()
         .map(|(section, label)| {
             // 与 Compass 一致：索引页签直接带索引数量，不再另占页面右上角。
@@ -318,25 +317,25 @@ fn mongo_section_bar(
                 .then(|| mongo_index_count(state))
                 .flatten()
             {
-                Some(count) => Tab::from(SharedString::from(format!("{} {count}", tr(label)))),
-                None => Tab::from(tr(label)),
+                Some(count) => SharedString::from(format!("{} {count}", tr(label))),
+                None => tr(label),
             }
         })
-        .fold(
-            TabBar::new(("mongo-section-tabs", tab_id.0))
-                .segmented()
-                .small()
-                .selected_index(selected)
-                .on_click(move |index, _, cx| {
-                    if let Some((section, _)) = MONGO_SECTIONS.get(*index) {
-                        let section = *section;
-                        let _ = view.update(cx, |this, cx| {
-                            this.select_mongo_section(tab_id, section, cx);
-                        });
-                    }
-                }),
-            |bar, tab| bar.child(tab),
-        );
+        .collect();
+    let tab_bar = agent_surface::surface_tab_bar(
+        format!("mongo-section-tabs:{}", tab_id.0),
+        &labels,
+        selected,
+        true,
+        move |this, index, _window, cx| {
+            if let Some((section, _)) = MONGO_SECTIONS.get(index) {
+                this.select_mongo_section(tab_id, *section, cx);
+            }
+        },
+        cx,
+    )
+    .segmented()
+    .small();
 
     div()
         .h(px(MONGO_SECTION_HEIGHT))
@@ -1017,6 +1016,16 @@ fn mongo_query_advanced_toggle(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Button {
+    let label = tr("app.mongo.query.advanced");
+    let surface_key = agent_surface::register_surface_button(
+        format!("mongo-query-advanced:{}", tab_id.0),
+        label.clone(),
+        true,
+        move |this, _, cx| {
+            this.toggle_mongo_query_advanced(tab_id, cx);
+        },
+        cx,
+    );
     Button::new(("mongo-query-advanced", tab_id.0))
         .debug_selector(|| "mongo-query-advanced".to_string())
         .small()
@@ -1024,7 +1033,7 @@ fn mongo_query_advanced_toggle(
         .ghost()
         .px(px(0.))
         .text_size(ui_text_size(10.))
-        .label(tr("app.mongo.query.advanced"))
+        .label(label)
         // 首层开着、第二层收起时，低频条件同样不可见：这里也要给计数。
         .when(advanced_count > 0 && !expanded, |this| {
             this.child(mongo_query_count_badge(
@@ -1043,8 +1052,8 @@ fn mongo_query_advanced_toggle(
             11.,
             colors.muted,
         ))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_mongo_query_advanced(tab_id, cx);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.run_surface_handler(&surface_key, &serde_json::Value::Null, window, cx);
             cx.stop_propagation();
         }))
 }
@@ -1106,6 +1115,18 @@ fn mongo_query_reset_button(
     cx: &mut Context<NavicatMain>,
 ) -> Button {
     let label = tr("app.mongo.query.reset");
+    let surface_key = agent_surface::register_surface_button(
+        format!("mongo-query-reset:{}", tab_id.0),
+        label.clone(),
+        !loading,
+        move |this, window, cx| {
+            if loading {
+                return;
+            }
+            this.reset_mongo_query(tab_id, window, cx);
+        },
+        cx,
+    );
     Button::new(("mongo-query-reset", tab_id.0))
         .debug_selector(|| "mongo-query-reset".to_string())
         .small()
@@ -1118,7 +1139,7 @@ fn mongo_query_reset_button(
         .child(app_icon(AppIcon::Refresh, 13., colors.muted))
         .disabled(loading)
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.reset_mongo_query(tab_id, window, cx);
+            this.run_surface_handler(&surface_key, &serde_json::Value::Null, window, cx);
             cx.stop_propagation();
         }))
 }
@@ -1160,6 +1181,16 @@ fn mongo_query_options_button(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Button {
+    let label = tr("app.mongo.query.options");
+    let surface_key = agent_surface::register_surface_button(
+        format!("mongo-query-options:{}", tab_id.0),
+        label.clone(),
+        true,
+        move |this, _, cx| {
+            this.toggle_mongo_query_options(tab_id, cx);
+        },
+        cx,
+    );
     Button::new(("mongo-query-options", tab_id.0))
         .debug_selector(|| "mongo-query-options".to_string())
         .small()
@@ -1172,7 +1203,7 @@ fn mongo_query_options_button(
                 .border_1()
                 .border_color(tone.green_line)
         })
-        .label(tr("app.mongo.query.options"))
+        .label(label)
         // 角标只在收起且确有生效条件时出现：收起时格子不可见，这是「条件还在」的唯一提示。
         .when(option_count > 0 && !expanded, |this| {
             this.child(mongo_query_count_badge(
@@ -1191,8 +1222,8 @@ fn mongo_query_options_button(
             11.,
             if expanded { colors.success } else { colors.muted },
         ))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_mongo_query_options(tab_id, cx);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.run_surface_handler(&surface_key, &serde_json::Value::Null, window, cx);
             cx.stop_propagation();
         }))
 }
@@ -1209,6 +1240,25 @@ fn mongo_query_builder_toggle(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Button {
+    let label = if group_count > 1 {
+        SharedString::from(format!(
+            "{} · {} {}",
+            tr("app.mongo.query.builder"),
+            group_count,
+            tr("app.mongo.query.builder_groups")
+        ))
+    } else {
+        tr("app.mongo.query.builder")
+    };
+    let surface_key = agent_surface::register_surface_button(
+        format!("mongo-query-builder-toggle:{}", tab_id.0),
+        label.clone(),
+        true,
+        move |this, window, cx| {
+            this.toggle_mongo_query_builder(tab_id, window, cx);
+        },
+        cx,
+    );
     Button::new(("mongo-query-builder-toggle", tab_id.0))
         .debug_selector(|| "mongo-query-builder-toggle".to_string())
         .small()
@@ -1219,23 +1269,14 @@ fn mongo_query_builder_toggle(
         .when(expanded, |this| {
             this.bg(tone.green_soft).text_color(colors.success)
         })
-        .label(if group_count > 1 {
-            SharedString::from(format!(
-                "{} · {} {}",
-                tr("app.mongo.query.builder"),
-                group_count,
-                tr("app.mongo.query.builder_groups")
-            ))
-        } else {
-            tr("app.mongo.query.builder")
-        })
+        .label(label)
         .child(app_icon(
             AppIcon::Filter,
             12.,
             if expanded { colors.success } else { colors.muted },
         ))
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.toggle_mongo_query_builder(tab_id, window, cx);
+            this.run_surface_handler(&surface_key, &serde_json::Value::Null, window, cx);
             cx.stop_propagation();
         }))
 }
@@ -1250,6 +1291,23 @@ fn mongo_results_toolbar(
         .iter()
         .position(|(mode, _)| *mode == state.display)
         .unwrap_or(0);
+    let labels: Vec<SharedString> = MONGO_DISPLAY_MODES
+        .iter()
+        .map(|(_, label)| tr(label))
+        .collect();
+    let bar_id = format!("mongo-display-tabs:{}", tab_id.0);
+    let tab_keys = agent_surface::register_surface_tabs(
+        bar_id.clone(),
+        &labels,
+        selected,
+        true,
+        move |this, index, _window, cx| {
+            if let Some((mode, _)) = MONGO_DISPLAY_MODES.get(index) {
+                this.select_mongo_display(tab_id, *mode, cx);
+            }
+        },
+        cx,
+    );
     let view = cx.entity().downgrade();
     let bar = MONGO_DISPLAY_MODES
         .iter()
@@ -1259,17 +1317,17 @@ fn mongo_results_toolbar(
             Tab::from(tr(label)).debug_selector(move || format!("mongo-display-tab:{mode:?}"))
         })
         .fold(
-            TabBar::new(("mongo-display-tabs", tab_id.0))
+            TabBar::new(bar_id)
                 .segmented()
                 .small()
                 .selected_index(selected)
-                .on_click(move |index, _, cx| {
-                    if let Some((mode, _)) = MONGO_DISPLAY_MODES.get(*index) {
-                        let mode = *mode;
-                        let _ = view.update(cx, |this, cx| {
-                            this.select_mongo_display(tab_id, mode, cx);
-                        });
-                    }
+                .on_click(move |index, window, cx| {
+                    let Some(key) = tab_keys.get(*index).cloned() else {
+                        return;
+                    };
+                    let _ = view.update(cx, |this, cx| {
+                        this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                    });
                 }),
             |bar, tab| bar.child(tab),
         );

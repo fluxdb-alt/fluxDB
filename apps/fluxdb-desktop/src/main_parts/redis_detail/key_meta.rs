@@ -82,29 +82,45 @@ fn redis_key_detail_toolbar(
         .text_color(colors.muted)
         .child(redis_key_refresh_label(refreshed_at))
         .child(
-            Button::new(("redis-key-detail-refresh", tab_id.0))
-                .ghost()
-                .xsmall()
-                .h(px(24.))
-                .flex_none()
-                .disabled(refreshing)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_1()
-                        .child(if refreshing {
-                            loading_spinner_with_color(13., colors.muted).into_any_element()
-                        } else {
-                            app_icon(AppIcon::Refresh, 13., colors.muted).into_any_element()
-                        })
-                        .child(tr("app.redis.refresh.action")),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.request_redis_key_refresh(tab_id, key.clone(), refresh_kind, cx);
-                    cx.stop_propagation();
-                })),
+            {
+                let refresh_key = agent_surface::register_surface_button(
+                    "redis-key-detail-refresh",
+                    tr("app.redis.refresh.action"),
+                    !refreshing,
+                    move |this, _window, cx| {
+                        this.request_redis_key_refresh(tab_id, key.clone(), refresh_kind, cx);
+                    },
+                    cx,
+                );
+                Button::new(("redis-key-detail-refresh", tab_id.0))
+                    .ghost()
+                    .xsmall()
+                    .h(px(24.))
+                    .flex_none()
+                    .disabled(refreshing)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .child(if refreshing {
+                                loading_spinner_with_color(13., colors.muted).into_any_element()
+                            } else {
+                                app_icon(AppIcon::Refresh, 13., colors.muted).into_any_element()
+                            })
+                            .child(tr("app.redis.refresh.action")),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &refresh_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }))
+            },
         )
 }
 

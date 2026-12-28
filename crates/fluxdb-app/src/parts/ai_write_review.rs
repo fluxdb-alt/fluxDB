@@ -120,11 +120,11 @@ impl StorageWriteRiskReviewer {
                 }
             }
         };
-        let request = fluxdb_core::DecisionRequest {
-            model: model_profile_id,
-            candidates: candidates.clone(),
-            prompt: jev_review_prompt(evidence),
-        };
+        let request = fluxdb_core::DecisionRequest::single(
+            model_profile_id,
+            candidates.clone(),
+            jev_review_prompt(evidence),
+        );
         let response = match crate::ai_executor::block_on_cancellable(
             fluxdb_core::DecisionProvider::decide(&provider, request, cancel.clone()),
             cancel,

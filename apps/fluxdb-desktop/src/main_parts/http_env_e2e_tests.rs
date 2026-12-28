@@ -2058,6 +2058,20 @@ pm.request.body.update("changed-body");"#,
                 .insert(tab_id, fluxdb_app::HttpAuthKind::OAuth2);
             cx.notify();
         });
+        wait_until(cx, "鉴权面板", |cx| {
+            redraw_and_bounds(cx, selector(format!("http-auth-scroll:{}", tab_id.0)))
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_auth_inputs
+                    .get(&(tab_id, fluxdb_app::http_auth_keys::GRANT_TYPE))
+                    .cloned()
+                    .expect("grant type input")
+            },
+            "authorization_code",
+        );
         let pane = wait_until(cx, "鉴权面板", |cx| {
             redraw_and_bounds(cx, selector(format!("http-auth-scroll:{}", tab_id.0)))
         });
@@ -2068,14 +2082,16 @@ pm.request.body.update("changed-body");"#,
         let field = |cx: &mut VisualTestContext, key: &str| {
             redraw_and_bounds(cx, selector(format!("http-auth-field:{key}:{}", tab_id.0)))
         };
-        let before = field(cx, fluxdb_app::http_auth_keys::REDIRECT_URI).expect("回调地址字段可见");
+        let before = field(cx, fluxdb_app::http_auth_keys::AUTHORIZATION_URL)
+            .expect("授权地址字段可见");
         cx.simulate_event(gpui::ScrollWheelEvent {
             position: pane.center(),
             delta: gpui::ScrollDelta::Lines(gpui::point(0., -6.)),
             ..Default::default()
         });
         cx.run_until_parked();
-        let after = field(cx, fluxdb_app::http_auth_keys::REDIRECT_URI).expect("回调地址字段可见");
+        let after = field(cx, fluxdb_app::http_auth_keys::AUTHORIZATION_URL)
+            .expect("授权地址字段可见");
         assert!(
             after.origin.y < before.origin.y,
             "滚轮应推动鉴权表单: before={before:?} after={after:?}"

@@ -90,6 +90,13 @@
                 .downcast::<NavicatMain>()
                 .expect("production view")
         });
+        // 首页默认隐藏侧边栏；测试按旧布局直接断言连接行，先展开数据库模块。
+        vcx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.home_sidebar_visible = true;
+                cx.notify();
+            });
+        });
         redis_e2e_redraw(vcx);
         (vcx, view, temp)
     }

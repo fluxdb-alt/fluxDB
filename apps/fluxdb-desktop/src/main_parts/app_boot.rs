@@ -105,9 +105,6 @@ fn main() {
             // 从空连接启动：首启不注入 demo 假连接，侧边栏真实连接完全来自持久化存储，
             // 无持久连接时保持为空（空连接不造假数据显示）。
             let mut controller = AppController::new();
-            // MCP 端点跑在应用进程内，外部调用的 UI 动作由主窗口持续消费。
-            let (mcp_ui_actions_tx, mcp_ui_actions_rx) = fluxdb_app::ui_action_channel(16);
-            controller.install_mcp_ui_actions(Arc::new(mcp_ui_actions_tx));
             controller.set_completion_index_storage(storage.clone());
             controller.set_ai_storage(storage.clone());
             // 大字段完整内容的受控存储：连接器外置与详情分段读取共用。
@@ -170,12 +167,8 @@ fn main() {
                     #[cfg(not(target_os = "macos"))]
                     install_close_quit_confirm(window, cx);
                     let view = cx.new(|cx| {
-                        let mut main =
-                            navicat_main_new(window, cx, controller, storage, theme_mode);
-                        main.mcp_ui_actions = Some(mcp_ui_actions_rx);
-                        main
+                        navicat_main_new(window, cx, controller, storage, theme_mode)
                     });
-                    view.update(cx, |this, cx| this.start_mcp_ui_action_pump(window, cx));
                     // 调试入口：首帧后聚焦请求体并打开查找/替换面板（仅 debug 构建，用于截图验证）。
                     if cfg!(debug_assertions)
                         && let Ok(mode) = std::env::var("FLUXDB_DEBUG_BODY_SEARCH")
@@ -1393,11 +1386,7 @@ fn navicat_main_new(
          _event: &SelectEvent<SearchableVec<String>>,
          window,
          cx| {
-            // 类型切换：仅抽屉开启时重置切换到的新类型的子表单依赖字段。
-            if this.redis_add_key_drawer.is_some() {
-                this.reset_redis_add_key_active_form(window, cx);
-                cx.notify();
-            }
+            this.on_redis_add_key_type_changed(window, cx);
         },
     );
     let redis_add_key_name_input =
@@ -3404,8 +3393,6 @@ fn navicat_main_new(
         update_auto_check_pending: auto_check_updates,
         manual_sync_pending: true,
         _manual_sync_task: None,
-        mcp_ui_actions: None,
-        _mcp_ui_action_pump: None,
         update_cancel: Arc::new(AtomicBool::new(false)),
         update_downloaded_bytes: Arc::new(AtomicU64::new(0)),
         update_total_bytes: Arc::new(AtomicU64::new(0)),
@@ -4095,6 +4082,8 @@ fn navicat_main_new(
         pending_dangerous_redis_command: None,
         pending_config_proposal: None,
         config_proposal_busy: false,
+        pending_surface_approval: None,
+        capability_registry: Rc::new(agent_surface::CapabilityRegistry::builtin()),
         config_delete_confirmed: false,
         sql_file_modal: Rc::new(std::cell::RefCell::new(SqlFileModalData::default())),
         task_center: TaskCenterState::from_history(task_history),
@@ -4151,6 +4140,7 @@ fn navicat_main_new(
         backup_log_task: None,
         backup_tasks: Vec::new(),
         backup_task_seq: 0,
+        backup_list_cache: BTreeMap::new(),
         query_parameter_history: BTreeMap::new(),
         display_database_connection: None,
         display_database_selection: BTreeSet::new(),
@@ -4575,5 +4565,6 @@ fn navicat_main_new(
         table_info_resize_start: None,
     };
     app.restore_workspace_snapshot(cx);
+    app.ensure_all_backup_list_caches();
     app
 }

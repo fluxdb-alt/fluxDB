@@ -889,6 +889,7 @@ impl NavicatMain {
                 if !self.tab_order.contains(tab_id) {
                     self.tab_order.push(*tab_id);
                 }
+                self.ensure_backup_list_cache_for_tab(*tab_id);
                 self.start_data_page_load_if_needed(*tab_id, cx);
                 self.start_foreign_keys_prefetch(*tab_id, cx);
                 self.start_logical_relationships_prefetch(*tab_id, cx);
@@ -988,10 +989,8 @@ impl NavicatMain {
             }
             AppEvent::HttpRequestFinished { tab_id, result } => {
                 if self.http_cancelled_requests.remove(tab_id) {
-                    self.cancel_ai_http_page_for_tab(*tab_id, "http_page_cancelled");
                     return;
                 }
-                self.complete_ai_http_page_result(*tab_id, result, cx);
                 if let Some(mut record) = self.http_pending_history.remove(tab_id) {
                     match result {
                         Ok(response) => {
@@ -1143,6 +1142,7 @@ impl NavicatMain {
             }
             AppEvent::TabActivated(tab_id) => {
                 self.sync_query_editor_text(*tab_id, None, cx);
+                self.ensure_backup_list_cache_for_tab(*tab_id);
                 self.start_completion_index_warmup_for_tab(*tab_id, cx);
                 // 恢复的表标签首次激活时才加载数据；已加载的标签由内部守卫跳过。
                 self.start_data_page_load_if_needed(*tab_id, cx);
@@ -1157,9 +1157,22 @@ impl NavicatMain {
                 }
             }
             AppEvent::TabClosed(tab_id) => {
-                self.cancel_ai_http_page_for_tab(*tab_id, "http_page_cancelled");
                 self.ai_chat_tab_closed(*tab_id, cx);
                 self.close_mongo_tab_state(*tab_id);
+                let live_backup_tabs: Vec<(ConnectionId, String)> = self
+                    .controller
+                    .state()
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| match &tab.kind {
+                        TabKind::BackupList(list) => {
+                            Some((list.connection_id, list.database.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                self.backup_list_cache
+                    .retain(|key, _| live_backup_tabs.contains(key));
                 if self.hovered_tab == Some(*tab_id) {
                     self.hovered_tab = None;
                 }

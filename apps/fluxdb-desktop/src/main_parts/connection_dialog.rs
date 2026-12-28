@@ -371,14 +371,18 @@ fn topbar(
         )
         // 全局入口：关闭/重新打开不会重放任务。
         .child(
-            Button::new("ask-ai")
-                .debug_selector(|| "ask-ai".into())
-                .small()
-                .ghost()
-                .cursor_pointer()
-                .child(app_icon(AppIcon::Bot, 16., colors.muted))
-                .tooltip(tr("app.topbar.ask_ai"))
-                .on_click(cx.listener(|this, _, window, cx| this.open_ai_chat(window, cx))),
+            agent_surface::surface_button_content(
+                "ask-ai",
+                tr("app.topbar.ask_ai"),
+                |this, window, cx| this.open_ai_chat(window, cx),
+                cx,
+            )
+            .debug_selector(|| "ask-ai".into())
+            .small()
+            .ghost()
+            .cursor_pointer()
+            .child(app_icon(AppIcon::Bot, 16., colors.muted))
+            .tooltip(tr("app.topbar.ask_ai")),
         )
         .child(
             topbar_icon_button(
@@ -623,13 +627,16 @@ fn exit_confirm_modal(colors: UiColors, cx: &mut Context<NavicatMain>) -> Div {
                         .border_t_1()
                         .border_color(colors.border_soft)
                         .child(
-                            Button::new("exit-confirm-cancel")
-                                .label(tr("app.common.cancel"))
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "exit-confirm-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.pending_exit_confirm = false;
                                     cx.notify();
-                                })),
+                                },
+                                cx,
+                            )
+                            .small(),
                         )
                         .child(
                             Button::new("exit-confirm-quit")
@@ -709,7 +716,7 @@ fn new_connection_modal(
                     cx.stop_propagation();
                 }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(connection_dialog_header(title, colors, view.clone()))
+                .child(connection_dialog_header(title, colors, cx))
                 .child(
                     div()
                         .flex_1()
@@ -742,7 +749,7 @@ fn new_connection_modal(
                                 ),
                         ),
                 )
-                .child(connection_footer(form, saving, test_busy, colors, view)),
+                .child(connection_footer(form, saving, test_busy, colors, view, cx)),
         )
 }
 
@@ -750,7 +757,7 @@ fn new_connection_modal(
 fn connection_dialog_header(
     title: SharedString,
     colors: UiColors,
-    view: Entity<NavicatMain>,
+    cx: &mut Context<NavicatMain>,
 ) -> impl IntoElement {
     div()
         .h(px(58.))
@@ -768,16 +775,21 @@ fn connection_dialog_header(
         )
         .child(div().flex_1())
         .child(
-            Button::new("new-connection-close")
-                .label("×")
-                .ghost()
-                .w(px(30.))
-                .h(px(30.))
-                .text_size(ui_text_size(20.))
-                .on_click(move |_, _, cx| {
-                    view.update(cx, |this, cx| this.cancel_new_connection(cx));
+            agent_surface::surface_button_content(
+                "new-connection-close",
+                tr("app.common.close"),
+                |this, _, cx| {
+                    this.cancel_new_connection(cx);
                     cx.stop_propagation();
-                }),
+                },
+                cx,
+            )
+            .label("×")
+            .ghost()
+            .w(px(30.))
+            .h(px(30.))
+            .text_size(ui_text_size(20.))
+            .debug_selector(|| "new-connection-close".into()),
         )
 }
 
@@ -1174,6 +1186,15 @@ fn connection_access_level_row(
 ) -> Div {
     let levels = settings.access_levels.clone();
     let none_selected = form.access_level_id.trim().is_empty();
+    let none_key = agent_surface::register_surface_button(
+        "new-connection-access-level:none",
+        tr("app.connection.access_level.none"),
+        true,
+        |this, _, cx| {
+            this.set_new_connection_access_level("", cx);
+        },
+        cx,
+    );
     let mut choices = div()
         .flex()
         .items_center()
@@ -1212,8 +1233,13 @@ fn connection_access_level_row(
                 .child(tr("app.connection.access_level.none"))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_new_connection_access_level("", cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &none_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 ),
@@ -1233,6 +1259,18 @@ fn connection_access_level_row(
                 tr("app.connection.access_level.full")
             }
         };
+        let level_key = agent_surface::register_surface_button(
+            format!("new-connection-access-level:{}", level.id),
+            level.name.clone(),
+            true,
+            {
+                let level_id = level_id.clone();
+                move |this, _, cx| {
+                    this.set_new_connection_access_level(&level_id, cx);
+                }
+            },
+            cx,
+        );
         choices = choices.child(
             div()
                 .id(SharedString::from(format!(
@@ -1279,8 +1317,13 @@ fn connection_access_level_row(
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_new_connection_access_level(&level_id, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &level_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 ),
@@ -1325,6 +1368,25 @@ fn connection_tab_strip(
     if matches!(kind, DatabaseKind::Sqlite | DatabaseKind::DuckDb) {
         tabs.retain(|(tab, _)| *tab != NewConnectionTab::Tls);
     }
+    let tab_labels: Vec<SharedString> = tabs.iter().map(|(_, label)| label.clone()).collect();
+    let selected_index = tabs
+        .iter()
+        .position(|(tab, _)| *tab == active_tab)
+        .unwrap_or(0);
+    let tab_kinds: Vec<NewConnectionTab> = tabs.iter().map(|(tab, _)| *tab).collect();
+    let tab_keys = agent_surface::register_surface_tabs(
+        "new-connection-tabs",
+        &tab_labels,
+        selected_index,
+        true,
+        move |this, index, _, cx| {
+            let Some(tab) = tab_kinds.get(index).copied() else {
+                return;
+            };
+            this.set_new_connection_tab(tab, cx);
+        },
+        cx,
+    );
     let mut row = div()
         .h(px(39.))
         .flex_none()
@@ -1336,6 +1398,7 @@ fn connection_tab_strip(
         .border_color(colors.border);
     for (index, (tab, label)) in tabs.into_iter().enumerate() {
         let selected = tab == active_tab;
+        let tab_key = tab_keys[index].to_string();
         row = row.child(
             div()
                 .id(format!("new-connection-tab-{index}"))
@@ -1361,8 +1424,13 @@ fn connection_tab_strip(
                 .cursor_pointer()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_new_connection_tab(tab, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &tab_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 )
@@ -1379,6 +1447,7 @@ fn connection_footer(
     test_busy: bool,
     colors: UiColors,
     view: Entity<NavicatMain>,
+    cx: &mut Context<NavicatMain>,
 ) -> Div {
     div()
         .h(px(58.))
@@ -1415,16 +1484,17 @@ fn connection_footer(
                 }),
         )
         .child(
-            Button::new("new-connection-cancel")
-                .label(tr("app.common.cancel"))
-                .ghost()
-                .on_click({
-                    let view = view.clone();
-                    move |_, _, cx| {
-                        view.update(cx, |this, cx| this.cancel_new_connection(cx));
-                        cx.stop_propagation();
-                    }
-                }),
+            agent_surface::surface_button(
+                "new-connection-cancel",
+                tr("app.common.cancel"),
+                |this, _, cx| {
+                    this.cancel_new_connection(cx);
+                    cx.stop_propagation();
+                },
+                cx,
+            )
+            .ghost()
+            .debug_selector(|| "new-connection-cancel".into()),
         )
         .child(
             Button::new("new-connection-save-only")

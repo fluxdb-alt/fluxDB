@@ -110,13 +110,16 @@ fn delete_connection_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("delete-connection-cancel")
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "delete-connection-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_delete_connection(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("delete-connection-confirm")
@@ -241,13 +244,16 @@ fn delete_database_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("delete-database-cancel")
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "delete-database-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_delete_database(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("delete-database-confirm")
@@ -390,13 +396,16 @@ fn disconnect_connection_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("disconnect-connection-cancel")
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "disconnect-connection-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_disconnect_connection(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("disconnect-connection-confirm")
@@ -533,13 +542,16 @@ fn close_workspace_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("close-workspace-cancel")
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "close-workspace-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_close_workspace_scope(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("close-workspace-confirm")
@@ -651,13 +663,16 @@ fn delete_data_row_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("delete-data-row-cancel")
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "delete-data-row-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_delete_data_cell_row(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("delete-data-row-confirm")
@@ -763,13 +778,16 @@ fn dirty_data_action_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("dirty-refresh-cancel")
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "dirty-refresh-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_dirty_data_action(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("dirty-data-action-confirm")
@@ -927,13 +945,16 @@ fn dirty_tab_close_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("dirty-tab-close-cancel")
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "dirty-tab-close-cancel",
+                                tr("app.common.cancel"),
+                                move |this, _, cx| {
                                     this.dispatch(AppCommand::CancelCloseDirtyTab(tab_id), cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("dirty-tab-close-confirm")
@@ -1018,14 +1039,17 @@ fn close_query_pane_modal(colors: UiColors, cx: &mut Context<NavicatMain>) -> im
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("close-query-pane-cancel")
-                                .debug_selector(|| "close-query-pane-cancel".into())
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "close-query-pane-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_close_query_pane(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .debug_selector(|| "close-query-pane-cancel".into())
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("close-query-pane-move")
@@ -1227,15 +1251,18 @@ fn apply_data_changes_modal(
                                 .items_center()
                                 .gap_2()
                                 .child(
-                                    Button::new("apply-data-changes-cancel")
-                                        .debug_selector(|| "apply-data-changes-cancel".into())
-                                        .label(tr("app.common.cancel"))
-                                        .w(px(78.))
-                                        .disabled(submitting)
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    agent_surface::surface_button_enabled(
+                                        "apply-data-changes-cancel",
+                                        tr("app.common.cancel"),
+                                        !submitting,
+                                        |this, _, cx| {
                                             this.cancel_apply_data_changes(cx);
                                             cx.stop_propagation();
-                                        })),
+                                        },
+                                        cx,
+                                    )
+                                    .debug_selector(|| "apply-data-changes-cancel".into())
+                                    .w(px(78.)),
                                 )
                                 .child(
                                     Button::new("apply-data-changes-confirm")

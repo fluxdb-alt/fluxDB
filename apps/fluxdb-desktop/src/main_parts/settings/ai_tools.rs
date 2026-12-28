@@ -72,14 +72,9 @@ fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedStrin
     };
     let desc: SharedString = match id {
         "connections.list" => tr("app.ai.tools.desc.connections_list"),
-        "editor.search" => tr("app.ai.tools.desc.editor_search"),
-        "editor.apply_edit" => tr("app.ai.tools.desc.editor_apply_edit"),
-        "editor.read_range" => tr("app.ai.tools.desc.editor_read_range"),
-        "page.read_rows" => tr("app.ai.tools.desc.page_read_rows"),
         "page.find_table" => tr("app.ai.tools.desc.page_find_table"),
         "page.browse_objects" => tr("app.ai.tools.desc.page_browse_objects"),
         "page.open_table" => tr("app.ai.tools.desc.page_open_table"),
-        "page.query_table" => tr("app.ai.tools.desc.page_query_table"),
         "file.search" => tr("app.ai.tools.desc.file_search"),
         "file.search_content" => tr("app.ai.tools.desc.file_search_content"),
         "file.read" => tr("app.ai.tools.desc.file_read"),
@@ -88,7 +83,6 @@ fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedStrin
         "http.describe_request" => tr("app.ai.tools.desc.http_describe_request"),
         "http.send_request" => tr("app.ai.tools.desc.http_send_request"),
         "http.create_request" => tr("app.ai.tools.desc.http_create_request"),
-        "http.page_request" => tr("app.ai.tools.desc.http_page_request"),
         "plan.update" => tr("app.ai.tools.desc.plan_update"),
 
         "toolbox.inspect" => tr("app.ai.tools.desc.toolbox_inspect"),
@@ -106,9 +100,6 @@ fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedStrin
         "redis.execute" => tr("app.ai.tools.desc.redis_execute"),
         "redis.subscribe" => tr("app.ai.tools.desc.redis_subscribe"),
         "redis.server_info" => tr("app.ai.tools.desc.redis_server_info"),
-        "mongo.read_documents" => tr("app.ai.tools.desc.mongo_read_documents"),
-        "knowledge.read_document" => tr("app.ai.tools.desc.knowledge_read_document"),
-        "knowledge.search_results" => tr("app.ai.tools.desc.knowledge_search_results"),
         "knowledge.mcp_search" => tr("app.ai.tools.desc.knowledge_mcp_search"),
         "knowledge.mcp_read_document" => tr("app.ai.tools.desc.knowledge_mcp_read_document"),
         "knowledge.mcp_list_folders" => tr("app.ai.tools.desc.knowledge_mcp_list_folders"),
@@ -126,15 +117,13 @@ fn ai_tool_text(id: &str, group: &str, desc: &str) -> (SharedString, SharedStrin
 
 /// 页签按钮：选中态下边框高亮。
 fn ai_tools_tab_button(
-    label: impl Into<SharedString>,
-    value: AiToolsTab,
-    active: AiToolsTab,
+    label: SharedString,
+    selected: bool,
+    select_key: SharedString,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> impl IntoElement {
-    let label = label.into();
     let debug_label = label.clone();
-    let is_active = value == active;
     div()
         .id(SharedString::from(format!("ai-tools-tab:{label}")))
         .debug_selector(move || format!("ai-tools-tab:{debug_label}"))
@@ -143,30 +132,29 @@ fn ai_tools_tab_button(
         .pb_2()
         .cursor_pointer()
         .border_b_2()
-        .border_color(if is_active {
+        .border_color(if selected {
             colors.info
         } else {
             colors.info.alpha(0.0)
         })
         .text_size(ui_text_size(12.))
-        .text_color(if is_active { colors.text } else { colors.muted })
-        .font_weight(if is_active {
+        .text_color(if selected { colors.text } else { colors.muted })
+        .font_weight(if selected {
             gpui::FontWeight::SEMIBOLD
         } else {
             gpui::FontWeight::NORMAL
         })
         .hover(move |style| style.text_color(colors.text))
-        .child(label.clone())
+        .child(label)
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.ai_tools_tab = value;
-                if matches!(value, AiToolsTab::Mcp) {
-                    this.refresh_mcp_install_status(cx);
-                    // 默认 Profile 缺失时就地补建，页面无需额外的加载入口。
-                    this.ensure_mcp_profile(cx);
-                }
-                cx.notify();
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(
+                    &select_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         )
@@ -174,41 +162,62 @@ fn ai_tools_tab_button(
 
 /// 页签条。
 fn ai_tools_tab_bar(active: AiToolsTab, colors: UiColors, cx: &mut Context<NavicatMain>) -> Div {
-    div()
+    let labels = vec![
+        tr("app.ai.tools.tab.tools"),
+        tr("app.ai.tools.tab.mcp"),
+        tr("app.ai.tools.tab.plugins"),
+        tr("app.ai.tools.tab.audit"),
+    ];
+    let active_index = match active {
+        AiToolsTab::Tools => 0,
+        AiToolsTab::Mcp => 1,
+        AiToolsTab::Plugins => 2,
+        AiToolsTab::Audit => 3,
+    };
+    let keys = agent_surface::register_surface_tabs(
+        "ai-tools-tabs",
+        &labels,
+        active_index,
+        true,
+        |this, index, _window, cx| {
+            let value = match index {
+                0 => AiToolsTab::Tools,
+                1 => AiToolsTab::Mcp,
+                2 => AiToolsTab::Plugins,
+                _ => AiToolsTab::Audit,
+            };
+            this.ai_tools_tab = value;
+            if matches!(value, AiToolsTab::Mcp) {
+                this.refresh_mcp_install_status(cx);
+                // 默认 Profile 缺失时就地补建，页面无需额外的加载入口。
+                this.ensure_mcp_profile(cx);
+            }
+            cx.notify();
+        },
+        cx,
+    );
+    let mut bar = div()
         .border_b_1()
         .border_color(colors.border_soft)
         .flex()
         .items_center()
-        .gap_1()
-        .child(ai_tools_tab_button(
-            tr("app.ai.tools.tab.tools"),
-            AiToolsTab::Tools,
-            active,
+        .gap_1();
+    for (index, label) in labels.into_iter().enumerate() {
+        let value = match index {
+            0 => AiToolsTab::Tools,
+            1 => AiToolsTab::Mcp,
+            2 => AiToolsTab::Plugins,
+            _ => AiToolsTab::Audit,
+        };
+        bar = bar.child(ai_tools_tab_button(
+            label,
+            value == active,
+            keys[index].clone(),
             colors,
             cx,
-        ))
-        .child(ai_tools_tab_button(
-            tr("app.ai.tools.tab.mcp"),
-            AiToolsTab::Mcp,
-            active,
-            colors,
-            cx,
-        ))
-        .child(ai_tools_tab_button(
-            tr("app.ai.tools.tab.plugins"),
-            AiToolsTab::Plugins,
-            active,
-            colors,
-            cx,
-        ))
-        .child(ai_tools_tab_button(
-            tr("app.ai.tools.tab.audit"),
-            AiToolsTab::Audit,
-            active,
-            colors,
-            cx,
-        ))
-        .child(div().flex_1())
+        ));
+    }
+    bar.child(div().flex_1())
         .child(
             Button::new("ai-refresh-tools")
                 .debug_selector(|| "ai-refresh-tools".into())
@@ -394,12 +403,8 @@ fn ai_tool_row(
         )
         .child(div().w(px(120.)).flex().items_start().child(if artifact {
             ai_pill(tr("app.ai.tools.risk.artifact"), colors.info, colors).into_any_element()
-        } else if matches!(id, "page.find_table" | "page.browse_objects" | "page.open_table" | "page.query_table") {
+        } else if matches!(id, "page.find_table" | "page.browse_objects" | "page.open_table") {
             ai_pill(tr("app.ai.page_query.risk"), colors.info, colors).into_any_element()
-        } else if id == "http.page_request" {
-            ai_pill(tr("app.ai.http_page.risk"), colors.info, colors).into_any_element()
-        } else if id == "editor.apply_edit" {
-            ai_pill(tr("app.ai.sql_edit.local_edit"), colors.info, colors).into_any_element()
         } else if id == "toolbox.load" || id == "config.propose" {
             ai_pill(tr("app.ai.tools.risk.proposal"), colors.info, colors).into_any_element()
         } else if write {
@@ -783,20 +788,23 @@ fn ai_audit_panel(state: &AppState, panel: &AiSettingsPanelState, colors: UiColo
     // 搜索与筛选只作用于当前快照；清空筛选按钮在有筛选时可见。
     let mut toolbar = div().flex().items_center().gap_2().child(ai_session_search_field(
         &panel.audit_filter_input,
+        "ai-audit-filter-input",
+        tr("app.placeholder.search_audit"),
+        true,
         colors,
         cx,
     ));
     if filter.is_some() || !query.is_empty() {
         toolbar = toolbar.child(
-            Button::new("ai-audit-clear-filter")
-                .debug_selector(|| "ai-audit-clear-filter".into())
-                .small()
-                .ghost()
-                .cursor_pointer()
-                .child(tr("app.ai.audit.clear_filter"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.clear_ai_audit_filter(window, cx)
-                })),
+            agent_surface::surface_button(
+                "ai-audit-clear-filter",
+                tr("app.ai.audit.clear_filter"),
+                |this, window, cx| this.clear_ai_audit_filter(window, cx),
+                cx,
+            )
+            .small()
+            .ghost()
+            .cursor_pointer(),
         );
     }
     toolbar = toolbar.child(div().flex_1()).child(
@@ -865,6 +873,13 @@ fn ai_audit_stat_card(
         "ai-audit-stat:{}",
         decision.map(fluxdb_app::AiAuditDecision::key).unwrap_or("all")
     );
+    let stat_key = agent_surface::register_surface_button(
+        selector.clone(),
+        format!("{label} ({count})"),
+        true,
+        move |this, _window, cx| this.set_ai_audit_filter(decision, cx),
+        cx,
+    );
     let dot = decision.map(|d| match d {
         fluxdb_app::AiAuditDecision::Allow => colors.success,
         fluxdb_app::AiAuditDecision::RequireApproval => colors.warning,
@@ -913,8 +928,8 @@ fn ai_audit_stat_card(
                 .text_color(if selected { colors.text } else { colors.muted })
                 .child(count.to_string()),
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.set_ai_audit_filter(decision, cx);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.run_surface_handler(&stat_key, &serde_json::Value::Null, window, cx);
         }))
         .into_any_element()
 }

@@ -1000,15 +1000,18 @@ fn database_backup_modal_footer(
         .justify_end()
         .gap_2()
         .child(
-            Button::new("backup-close")
-                .debug_selector(|| "backup-close".into())
-                .label(tr("app.common.close"))
-                .small()
-                .w(px(78.))
-                .on_click(cx.listener(|this, _, _, cx| {
+            agent_surface::surface_button(
+                "backup-close",
+                tr("app.common.close"),
+                |this, _, cx| {
                     this.cancel_backup_modal(cx);
                     cx.stop_propagation();
-                })),
+                },
+                cx,
+            )
+            .debug_selector(|| "backup-close".into())
+            .small()
+            .w(px(78.)),
         );
     if let Some(task_id) = log_task {
         let task = tasks.iter().find(|task| task.id == task_id);

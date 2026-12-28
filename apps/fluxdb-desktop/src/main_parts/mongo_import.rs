@@ -718,6 +718,15 @@ fn mongo_import_header(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let close_key = agent_surface::register_surface_button(
+        "mongo-import-close",
+        tr("app.common.close"),
+        !form.running,
+        |this, _, cx| {
+            this.close_mongo_import_dialog(cx);
+        },
+        cx,
+    );
     div()
         .h(px(58.))
         .flex_none()
@@ -744,8 +753,8 @@ fn mongo_import_header(
                 .ghost()
                 .compact()
                 .disabled(form.running)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.close_mongo_import_dialog(cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(&close_key, &serde_json::Value::Null, window, cx);
                     cx.stop_propagation();
                 })),
         )
@@ -1244,6 +1253,21 @@ fn mongo_import_option_toggle(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> impl IntoElement {
+    let surface_key = agent_surface::register_surface_button(
+        id,
+        label.clone(),
+        enabled,
+        move |this, _, cx| {
+            if !enabled {
+                return;
+            }
+            this.set_mongo_import_options(
+                move |options| options.empty_as_null = !options.empty_as_null,
+                cx,
+            );
+        },
+        cx,
+    );
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -1270,13 +1294,13 @@ fn mongo_import_option_toggle(
         .gap_1p5()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                if enabled {
-                    this.set_mongo_import_options(
-                        move |options| options.empty_as_null = !options.empty_as_null,
-                        cx,
-                    );
-                }
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(
+                    &surface_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         )
@@ -1348,13 +1372,17 @@ fn mongo_import_footer(
                     })),
             )
             .child(
-                Button::new("mongo-import-close-log")
-                    .label(tr("app.common.close"))
-                    .disabled(form.running)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                agent_surface::surface_button_enabled(
+                    "mongo-import-close-log",
+                    tr("app.common.close"),
+                    !form.running,
+                    |this, _, cx| {
                         this.close_mongo_import_dialog(cx);
                         cx.stop_propagation();
-                    })),
+                    },
+                    cx,
+                )
+                .debug_selector(|| "mongo-import-close-log".into()),
             )
         })
         .when(form.tab == ImportDialogTab::General, |this| {
@@ -1370,17 +1398,21 @@ fn mongo_import_footer(
                 )
             })
             .child(
-                Button::new("mongo-import-cancel")
-                    .label(if form.running {
+                agent_surface::surface_button_enabled(
+                    "mongo-import-cancel",
+                    if form.running {
                         tr("app.mongo.import.running_short")
                     } else {
                         tr("app.common.close")
-                    })
-                    .disabled(form.running)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    },
+                    !form.running,
+                    |this, _, cx| {
                         this.close_mongo_import_dialog(cx);
                         cx.stop_propagation();
-                    })),
+                    },
+                    cx,
+                )
+                .debug_selector(|| "mongo-import-cancel".into()),
             )
             .child(
                 Button::new("mongo-import-start")

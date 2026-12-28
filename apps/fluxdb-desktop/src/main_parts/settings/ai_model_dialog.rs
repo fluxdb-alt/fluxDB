@@ -285,11 +285,22 @@ fn ai_model_options_panel(
                 .text_color(colors.muted)
                 .child(app_icon(AppIcon::Search, 14., colors.muted))
                 .child(
-                    Input::new(filter_input)
-                        .appearance(false)
-                        .focus_bordered(false)
-                        .w_full()
-                        .text_size(ui_text_size(12.5)),
+                    agent_surface::surface_input(
+                        "ai-model-dialog-filter",
+                        tr("app.placeholder.search_model"),
+                        filter_input.clone(),
+                        true,
+                        200,
+                        |this, text, _window, cx| {
+                            this.ai_model_dialog_filter = text.to_string();
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                    .appearance(false)
+                    .focus_bordered(false)
+                    .w_full()
+                    .text_size(ui_text_size(12.5)),
                 ),
         )
         .child(
@@ -314,6 +325,20 @@ fn ai_model_dialog(
     let inputs = &dialog.inputs;
     let is_new = dialog.model_id.is_none();
     let egress = dialog.egress;
+    let dialog_title = if is_new {
+        tr("app.ai.models.new")
+    } else {
+        tr("app.ai.model_dialog.edit_title")
+    };
+    let close_key = agent_surface::register_surface_dialog(
+        "ai-model-dialog",
+        dialog_title.clone(),
+        |this, _, cx| {
+            this.ai_model_dialog = None;
+            cx.notify();
+        },
+        cx,
+    );
     let this = cx.entity().downgrade();
 
     let mask = div()
@@ -332,10 +357,17 @@ fn ai_model_dialog(
         .justify_center()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.ai_model_dialog = None;
-                cx.notify();
-                cx.stop_propagation();
+            cx.listener({
+                let close_key = close_key.clone();
+                move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &close_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }
             }),
         );
 
@@ -366,11 +398,18 @@ fn ai_model_dialog(
                 cx.stop_propagation();
             }),
         )
-        .on_action(cx.listener(|this, _: &CancelDialog, _, cx| {
-            // Esc 等同取消，不写入任何数据。
-            this.ai_model_dialog = None;
-            cx.notify();
-            cx.stop_propagation();
+        .on_action(cx.listener({
+            let close_key = close_key.clone();
+            move |this, _: &CancelDialog, window, cx| {
+                // Esc 等同取消，不写入任何数据。
+                this.run_surface_handler(
+                    &close_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
+                cx.stop_propagation();
+            }
         }))
         .child(
             div()
@@ -384,21 +423,21 @@ fn ai_model_dialog(
                     div()
                         .text_size(ui_text_size(14.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(if is_new {
-                            tr("app.ai.models.new")
-                        } else {
-                            tr("app.ai.model_dialog.edit_title")
-                        }),
+                        .child(dialog_title),
                 )
                 .child(
-                    Button::new("ai-model-close")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    agent_surface::surface_button_content(
+                        "ai-model-close",
+                        tr("app.common.close"),
+                        |this, _, cx| {
                             this.ai_model_dialog = None;
                             cx.notify();
-                        })),
+                        },
+                        cx,
+                    )
+                    .small()
+                    .ghost()
+                    .icon(IconName::Close),
                 ),
         )
         .child(
@@ -569,15 +608,18 @@ fn ai_model_dialog(
                 .flex()
                 .gap_2()
                 .child(
-                    Button::new("ai-model-cancel")
-                        .debug_selector(|| "ai-model-cancel".into())
-                        .small()
-                        .ghost()
-                        .child(tr("app.common.cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    agent_surface::surface_button(
+                        "ai-model-cancel",
+                        tr("app.common.cancel"),
+                        |this, _, cx| {
                             this.ai_model_dialog = None;
                             cx.notify();
-                        })),
+                        },
+                        cx,
+                    )
+                    .debug_selector(|| "ai-model-cancel".into())
+                    .small()
+                    .ghost(),
                 )
                 .child(
                     Button::new("ai-model-save")

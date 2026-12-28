@@ -268,20 +268,86 @@ pub struct ToolExecutionContext {
     pub progress: Option<Arc<dyn ToolProgressSink>>,
 }
 
+/// 单问题调用的默认问题 ID；响应顶层字段对应第一个问题。
+pub const DEFAULT_DECISION_QUESTION_ID: &str = "decision";
+
+/// 决策问题中的一个候选项：稳定 ID + 可选公开说明。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecisionCandidate {
+    pub id: String,
+    /// 公开说明（不含凭据与私有推理）；缺省时 Provider 使用占位说明。
+    pub description: Option<String>,
+}
+
+impl DecisionCandidate {
+    /// 只有稳定 ID 的候选（单问题调用使用）。
+    pub fn id(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            description: None,
+        }
+    }
+}
+
+/// 决策请求中的一个选择问题。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecisionQuestion {
+    /// 请求内唯一的问题 ID；响应按此 ID 返回各题答案。
+    pub id: String,
+    pub candidates: Vec<DecisionCandidate>,
+    /// 问题级说明；`None` 时由 Provider 使用默认说明。
+    pub prompt: Option<String>,
+}
+
 /// 决策（Jev）请求：只在需要做选择/排序/分类时调用，不参与主模型 tool calling。
+///
+/// 单问题调用用 [`DecisionRequest::single`]，问题 ID 固定为
+/// [`DEFAULT_DECISION_QUESTION_ID`]；需要一次请求问多个问题时在 `questions`
+/// 中给出各自的问题 ID 与候选。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecisionRequest {
     pub model: String,
-    /// 候选项（模型/插件/条目的稳定 ID）。
-    pub candidates: Vec<String>,
-    /// 公开的决策提示（不含私有推理）。
+    /// 公开的决策提示（不含私有推理），多问题时作为公共状态。
     pub prompt: String,
+    /// 问题列表（至少一个；第一个为主问题，响应顶层字段对应它）。
+    pub questions: Vec<DecisionQuestion>,
+}
+
+impl DecisionRequest {
+    /// 构造单问题请求，保持既有 `candidates`/`prompt` 调用语义。
+    pub fn single(
+        model: impl Into<String>,
+        candidates: Vec<String>,
+        prompt: impl Into<String>,
+    ) -> Self {
+        Self {
+            model: model.into(),
+            prompt: prompt.into(),
+            questions: vec![DecisionQuestion {
+                id: DEFAULT_DECISION_QUESTION_ID.to_string(),
+                candidates: candidates.into_iter().map(DecisionCandidate::id).collect(),
+                prompt: None,
+            }],
+        }
+    }
+}
+
+/// 单个问题的决策结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecisionAnswer {
+    pub question_id: String,
+    pub chosen: Option<String>,
+    pub scores: Vec<(String, f64)>,
+    /// 该问题 Provider 报出的置信度（0–1）；缺失为 `None`。
+    pub confidence: Option<f64>,
 }
 
 /// 决策响应：稳定 ID + 分数；无法决策时给明确原因。
 ///
 /// `confidence` 与 `usage` 只承载 Provider 明确返回的事实：置信度缺失时是 `None`
 /// 而不是伪造 0，`usage` 缺失时调用方必须按 `unknown` 计量，不能当作零消耗。
+/// 顶层 `chosen`/`scores`/`confidence` 对应第一个问题；多问题时从 `answers` 按
+/// 问题 ID 读取。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecisionResponse {
     pub chosen: Option<String>,
@@ -291,6 +357,8 @@ pub struct DecisionResponse {
     pub confidence: Option<f64>,
     /// 本次决策请求的 token 用量；Provider 未返回时为 `None`。
     pub usage: Option<Usage>,
+    /// 每个问题的答案（含主问题）；单问题调用时只有一个元素。
+    pub answers: Vec<DecisionAnswer>,
 }
 
 /// 生成模型能力（运行时的多实现边界）。

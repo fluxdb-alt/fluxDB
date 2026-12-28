@@ -299,6 +299,16 @@ fn redis_server_panel_content(
     let client_count = activity.map(|activity| activity.clients.len()).unwrap_or(0);
     let slowlog_count = activity.map(|activity| activity.slowlog.len()).unwrap_or(0);
     let action_busy = this.redis_server_panel_action_busy(tab_id);
+    let busy = panel.loading || action_busy;
+    let refresh_key = agent_surface::register_surface_button(
+        "redis-server-panel-refresh",
+        "刷新 Redis 服务器状态",
+        !busy,
+        move |this, _window, cx| {
+            this.start_redis_server_panel_load(tab_id, cx);
+        },
+        cx,
+    );
 
     div()
         .id("redis-server-panel")
@@ -376,35 +386,35 @@ fn redis_server_panel_content(
                         "redis-server-panel-refresh",
                         AppIcon::Refresh,
                         tr("app.redis_server_panel.refresh").to_string(),
-                        false,
+                        busy,
                         colors,
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.start_redis_server_panel_load(tab_id, cx);
-                            cx.stop_propagation();
+                        cx.listener({
+                            let refresh_key = refresh_key.clone();
+                            move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &refresh_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }
                         }),
                     ),
                 )
-                .child(
-                    server_toggle(
-                        ("redis-server-panel-auto", tab_id.0),
-                        tr("app.redis_server_panel.auto_refresh").to_string(),
-                        panel.auto_refresh,
-                        colors,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            let enabled = this
-                                .redis_server_panel_state_for(tab_id)
-                                .is_some_and(|panel| !panel.auto_refresh);
-                            this.set_redis_server_panel_auto_refresh(tab_id, enabled, cx);
-                            cx.stop_propagation();
-                        }),
-                    ),
-                ),
+                .child(server_switch(
+                    "redis-server-panel-auto-refresh",
+                    tr("app.redis_server_panel.auto_refresh"),
+                    panel.auto_refresh,
+                    colors,
+                    move |this, enabled, cx| {
+                        this.set_redis_server_panel_auto_refresh(tab_id, enabled, cx);
+                    },
+                    cx,
+                )),
         )
         .child(redis_server_panel_subtabs(tab_id, panel, colors, cx))
         .when_some(panel.error.clone(), |this, error| {
@@ -440,13 +450,18 @@ fn redis_server_panel_content(
                             "redis-server-panel-retry",
                             AppIcon::Refresh,
                             tr("app.redis_server_panel.retry").to_string(),
-                            false,
+                            busy,
                             colors,
                         )
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.start_redis_server_panel_load(tab_id, cx);
+                            cx.listener(move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &refresh_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
                                 cx.stop_propagation();
                             }),
                         ),
@@ -481,10 +496,14 @@ fn redis_server_panel_content(
                 }),
         )
         .when_some(this.redis_server_kill_confirm.clone(), |this, confirm| {
-            this.child(redis_server_kill_modal(confirm, colors, cx))
+            this.child(agent_surface::surface_modal(cx, |cx| {
+                redis_server_kill_modal(confirm, colors, cx)
+            }))
         })
         .when_some(this.redis_server_clear_confirm, |this, confirm| {
-            this.child(redis_server_clear_modal(confirm, colors, cx))
+            this.child(agent_surface::surface_modal(cx, |cx| {
+                redis_server_clear_modal(confirm, colors, cx)
+            }))
         })
 }
 
@@ -510,72 +529,47 @@ fn redis_server_panel_subtabs(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let item = |tab: RedisServerTab, label: String| {
-        let active = panel.active_tab == tab;
-        let debug_subtab =
-            format!("redis-server-panel-subtab-{}-{}", tab_id.0, redis_server_tab_index(tab));
-        div()
-            .id(gpui::ElementId::Name(
-                format!("redis-server-panel-subtab-{}-{}", tab_id.0, redis_server_tab_index(tab))
-                    .into(),
-            ))
-            .debug_selector(move || debug_subtab.clone())
-            .h_full()
-            .px_3()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(ui_text_size(12.))
-            .font_weight(if active {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::NORMAL
-            })
-            .text_color(if active { colors.text } else { colors.muted })
-            .border_b_2()
-            .border_color(if active { colors.info } else { colors.border_soft })
-            .hover(move |style| style.bg(colors.hover))
-            .child(label)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.dispatch(
-                        AppCommand::SetRedisServerPanelTab { tab_id, tab },
-                        cx,
-                    );
-                    cx.stop_propagation();
-                }),
-            )
-    };
+    let tabs = [
+        RedisServerTab::Overview,
+        RedisServerTab::Clients,
+        RedisServerTab::SlowLog,
+    ];
+    let selected = tabs
+        .iter()
+        .position(|tab| *tab == panel.active_tab)
+        .unwrap_or(0);
+    let labels: Vec<SharedString> = tabs
+        .iter()
+        .map(|tab| match tab {
+            RedisServerTab::Overview => tr("app.redis_server_panel.tab.overview"),
+            RedisServerTab::Clients => tr("app.redis_server_panel.tab.clients"),
+            RedisServerTab::SlowLog => tr("app.redis_server_panel.tab.slowlog"),
+        })
+        .collect();
+    let tab_bar = agent_surface::surface_tab_bar(
+        format!("redis-server-panel-tabs:{}", tab_id.0),
+        &labels,
+        selected,
+        true,
+        move |this, index, _window, cx| {
+            if let Some(tab) = tabs.get(index).copied() {
+                this.dispatch(AppCommand::SetRedisServerPanelTab { tab_id, tab }, cx);
+            }
+        },
+        cx,
+    )
+    .underline()
+    .small();
+
     div()
         .h(px(36.))
         .flex_none()
         .px_4()
         .flex()
         .items_center()
-        .gap_1()
         .border_b_1()
         .border_color(colors.border)
-        .child(item(
-            RedisServerTab::Overview,
-            tr("app.redis_server_panel.tab.overview").to_string(),
-        ))
-        .child(item(
-            RedisServerTab::Clients,
-            tr("app.redis_server_panel.tab.clients").to_string(),
-        ))
-        .child(item(
-            RedisServerTab::SlowLog,
-            tr("app.redis_server_panel.tab.slowlog").to_string(),
-        ))
-}
-
-fn redis_server_tab_index(tab: RedisServerTab) -> u8 {
-    match tab {
-        RedisServerTab::Overview => 0,
-        RedisServerTab::Clients => 1,
-        RedisServerTab::SlowLog => 2,
-    }
+        .child(tab_bar)
 }
 
 fn redis_server_overview_view(

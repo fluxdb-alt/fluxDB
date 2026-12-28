@@ -83,6 +83,13 @@ mod sql_file_open_e2e_tests {
                 .downcast::<NavicatMain>()
                 .expect("production view")
         });
+        // 首页默认隐藏侧边栏；展开数据库模块后才有拖入目标。
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.home_sidebar_visible = true;
+                cx.notify();
+            });
+        });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
@@ -152,7 +159,7 @@ mod sql_file_open_e2e_tests {
     /// 拖入本地 CSV/JSON：自动创建内存 DuckDB 连接、打开可编辑数据页并写回文件。
     #[gpui::test]
     fn dropping_local_data_files_opens_editable_duckdb_data_tabs(cx: &mut TestAppContext) {
-        use fluxdb_app::{PageContextKind, TabKind};
+        use fluxdb_app::TabKind;
 
         cx.background_executor.allow_parking();
         let temp = tempfile::tempdir().expect("isolated profile");
@@ -201,6 +208,13 @@ mod sql_file_open_e2e_tests {
                 .clone()
                 .downcast::<NavicatMain>()
                 .expect("production view")
+        });
+        // 首页默认隐藏侧边栏；展开数据库模块后才有拖入目标。
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.home_sidebar_visible = true;
+                cx.notify();
+            });
         });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -277,11 +291,11 @@ mod sql_file_open_e2e_tests {
             assert_eq!(page.rows[0].values[0].display_label(), "alice");
             assert_eq!(page.rows[1].values[0].display_label(), "bob");
             assert!(app.data_tab_supports_edit(tab.id));
-            let context = app.capture_ai_page_context(cx, true);
-            assert_eq!(context.kind, PageContextKind::Other);
-            assert!(context.data_grant.is_none());
-            assert!(context.snapshot.excerpt.is_none());
-            assert!(!context.details.to_string().contains("alice"));
+            let context = app.capture_ai_active_context(cx);
+            assert!(context.target.is_empty());
+            assert!(context.selected_text.is_none());
+            assert!(context.excerpt.is_none());
+            assert!(!app.capture_ai_context_json(cx).contains("alice"));
             let connection = app
                 .controller
                 .state()

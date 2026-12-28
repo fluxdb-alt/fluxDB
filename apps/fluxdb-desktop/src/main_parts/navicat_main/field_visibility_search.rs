@@ -572,6 +572,22 @@ impl NavicatMain {
         cx.notify();
     }
 
+    fn apply_redis_type_filter_index(
+        &mut self,
+        tab_id: TabId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(option) = redis_type_filter_options().into_iter().nth(index) else {
+            return;
+        };
+        self.redis_type_select.update(cx, |select, cx| {
+            select.set_selected_index(Some(IndexPath::new(index)), window, cx);
+        });
+        self.set_redis_type_filter(tab_id, option.value, cx);
+    }
+
     fn sync_redis_search_controls(
         &mut self,
         tab_id: TabId,
@@ -921,7 +937,7 @@ fn scroll_table_field_clear_of_field_jump(
 }
 
 /// 「全部类型」的稳定筛选值；显示文案随语言变化，业务比较不依赖译文。
-const REDIS_TYPE_FILTER_ALL: &str = "__all__";
+const REDIS_TYPE_FILTER_ALL: &str = "all";
 /// 单连接 + 单 DB 的 Redis Key 搜索历史上限（保留最近 N 条）。
 const SEARCH_HISTORY_LIMIT: usize = 200;
 

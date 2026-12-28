@@ -103,6 +103,47 @@ fn er_relationship_panel(
         .get(&tab_id)
         .and_then(|id| id.as_ref())
         .is_some();
+    let close_key = agent_surface::register_surface_button(
+        "er-rel-close",
+        tr("app.er_relationship.close_panel"),
+        true,
+        move |this, _window, cx| {
+            this.er_relationship_panel_resize_start = None;
+            this.er_relationship_panel_open.remove(&close_tab);
+            cx.notify();
+        },
+        cx,
+    );
+    let new_key = if form_open {
+        String::new()
+    } else {
+        let enabled = !loading && this.er_group_has_tables(tab_id);
+        agent_surface::register_surface_button(
+            "er-rel-new",
+            tr("app.er_relationship.new"),
+            enabled,
+            move |this, window, cx| {
+                this.er_relationship_form_open.insert(tab_id);
+                this.er_prepare_new_relationship_form(tab_id, window, cx);
+                cx.notify();
+            },
+            cx,
+        )
+    };
+    let back_key = if form_open {
+        agent_surface::register_surface_button(
+            "er-rel-new",
+            tr("app.er_relationship.back_to_list"),
+            true,
+            move |this, _window, cx| {
+                this.er_relationship_form_open.remove(&tab_id);
+                cx.notify();
+            },
+            cx,
+        )
+    } else {
+        String::new()
+    };
     let accent = er_accent_color(cx);
     let header_title = if form_open {
         if editing {
@@ -170,9 +211,13 @@ fn er_relationship_panel(
                 .small()
                 .child(app_icon(AppIcon::ChevronLeft, 13., colors.muted))
                 .label(tr("app.er_relationship.back_to_list"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.er_relationship_form_open.remove(&tab_id);
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &back_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                 })),
         );
     } else {
@@ -183,10 +228,16 @@ fn er_relationship_panel(
                 .child(app_icon(AppIcon::Plus, 13., colors.panel_bg))
                 .label(tr("app.er_relationship.new"))
                 .disabled(loading || !this.er_group_has_tables(tab_id))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.er_relationship_form_open.insert(tab_id);
-                    this.er_prepare_new_relationship_form(tab_id, window, cx);
-                    cx.notify();
+                .on_click(cx.listener({
+                    let new_key = new_key.clone();
+                    move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &new_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
+                    }
                 })),
         );
     }
@@ -196,11 +247,14 @@ fn er_relationship_panel(
             .small()
             .tooltip(tr("app.er_relationship.close_panel"))
             .child(app_icon(AppIcon::Close, 15., colors.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 // 关闭面板：清理拖拽起点，避免下次打开残留旧状态。
-                this.er_relationship_panel_resize_start = None;
-                this.er_relationship_panel_open.remove(&close_tab);
-                cx.notify();
+                this.run_surface_handler(
+                    &close_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
             })),
     );
     panel = panel.child(header);
@@ -318,7 +372,15 @@ fn er_relationship_panel(
     } else if loading {
         panel = panel.child(inline_loading_row(tr("app.er_relationship.loading"), colors));
     } else if let Some(error) = error {
-        let retry_tab = tab_id;
+        let retry_key = agent_surface::register_surface_button(
+            "er-rel-retry-list",
+            tr("app.common.retry"),
+            true,
+            move |this, _window, cx| {
+                this.retry_er_relationships(tab_id, cx);
+            },
+            cx,
+        );
         panel = panel.child(
             div()
                 .flex()
@@ -332,8 +394,13 @@ fn er_relationship_panel(
                         .secondary()
                         .small()
                         .label(tr("app.common.retry"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.retry_er_relationships(retry_tab, cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_surface_handler(
+                                &retry_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
                         })),
                 ),
         );
@@ -366,9 +433,12 @@ fn er_relationship_panel(
                             loading || !this.er_group_has_tables(tab_id),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.er_relationship_form_open.insert(tab_id);
-                            this.er_prepare_new_relationship_form(tab_id, window, cx);
-                            cx.notify();
+                            this.run_surface_handler(
+                                &new_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
                         })),
                 ),
         );
@@ -1393,7 +1463,16 @@ fn er_relationship_form_footer(
         .and_then(|id| id.as_ref())
         .is_some();
     let submit_tab = tab_id;
-    let cancel_tab = tab_id;
+    let cancel_key = agent_surface::register_surface_button(
+        "er-rel-form-cancel",
+        tr("app.common.cancel"),
+        !submitting,
+        move |this, _window, cx| {
+            this.er_relationship_form_open.remove(&tab_id);
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .flex_none()
         .px(px(14.))
@@ -1434,9 +1513,13 @@ fn er_relationship_form_footer(
                         .small()
                         .label(tr("app.common.cancel"))
                         .disabled(submitting)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.er_relationship_form_open.remove(&cancel_tab);
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_surface_handler(
+                                &cancel_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
                         })),
                 )
                 .child(

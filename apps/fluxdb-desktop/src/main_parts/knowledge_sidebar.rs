@@ -199,7 +199,15 @@ fn knowledge_sidebar_doc_row(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
-    let id = document.id.clone();
+    let open_id = document.id.clone();
+    let open_key = agent_surface::register_surface_list_item(
+        format!("knowledge-doc:{}", document.id),
+        document.title.clone(),
+        selected,
+        true,
+        move |this, window, cx| this.open_knowledge_document(&open_id, window, cx),
+        cx,
+    );
     let delete_id = document.id.clone();
     let delete_debug_id = document.id.clone();
     let sag_id = document.id.clone();
@@ -254,7 +262,7 @@ fn knowledge_sidebar_doc_row(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
-                this.open_knowledge_document(&id, window, cx);
+                this.run_surface_handler(&open_key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )
@@ -439,7 +447,20 @@ fn knowledge_sidebar_doc_row(
         ))
 }
 
-fn knowledge_sidebar_inline_name_input(input: &Entity<InputState>, colors: UiColors) -> Div {
+fn knowledge_sidebar_inline_name_input(
+    input: &Entity<InputState>,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let field = agent_surface::surface_input(
+        "knowledge-folder-rename-input",
+        tr("app.knowledge.folder.rename_placeholder"),
+        input.clone(),
+        true,
+        256,
+        |_this, _text, _window, cx| cx.notify(),
+        cx,
+    );
     div()
         .flex_1()
         .min_w(px(0.))
@@ -451,7 +472,7 @@ fn knowledge_sidebar_inline_name_input(input: &Entity<InputState>, colors: UiCol
         .bg(colors.input_bg)
         .flex()
         .items_center()
-        .child(Input::new(input).xsmall().appearance(false))
+        .child(field.xsmall().appearance(false))
 }
 
 fn knowledge_sidebar_inline_name_action(
@@ -506,14 +527,26 @@ fn knowledge_sidebar_folder_create_row(
                 .bg(colors.input_bg)
                 .flex()
                 .items_center()
-                .child(
-                    Input::new(&knowledge_ui.folder_name_input)
+                .child({
+                    let field = agent_surface::surface_input(
+                        "knowledge-folder-name-input",
+                        tr("app.knowledge.sidebar.new_folder_placeholder"),
+                        knowledge_ui.folder_name_input.clone(),
+                        true,
+                        256,
+                        |this, text, _window, cx| {
+                            this.knowledge_ui.folder_name = text.to_string();
+                            cx.notify();
+                        },
+                        cx,
+                    );
+                    field
                         .appearance(false)
                         .focus_bordered(false)
                         .w_full()
                         .h_full()
-                        .text_size(ui_text_size(13.)),
-                ),
+                        .text_size(ui_text_size(13.))
+                }),
         )
         .child(
             knowledge_sidebar_triangle(
@@ -735,6 +768,7 @@ fn knowledge_sidebar_tree_rows(
                     row.child(knowledge_sidebar_inline_name_input(
                         &knowledge_ui.rename_folder_input,
                         colors,
+                        cx,
                     ))
                     .child(knowledge_sidebar_inline_name_action(
                         tr("app.knowledge.folder.inline_confirm"),
@@ -935,9 +969,38 @@ fn knowledge_sidebar_nav_row(
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
     let id = item.id;
-    let view = item.view.clone();
-    let search_mode = matches!(view, KnowledgeSidebarView::Search);
-    let manual_mode = matches!(view, KnowledgeSidebarView::BuiltinManual);
+    let handler_view = item.view;
+    let key = agent_surface::register_surface_list_item(
+        id,
+        item.label.clone(),
+        selected,
+        true,
+        move |this, window, cx| {
+            if matches!(handler_view, KnowledgeSidebarView::Search) {
+                this.knowledge_ui.sidebar_view = KnowledgeSidebarView::Search;
+                this.knowledge_ui.show_list = false;
+                this.dispatch(
+                    AppCommand::SetKnowledgeMode {
+                        mode: KnowledgeMode::Search,
+                    },
+                    cx,
+                );
+            } else if matches!(handler_view, KnowledgeSidebarView::BuiltinManual) {
+                this.open_knowledge_document(fluxdb_core::BUILTIN_USER_GUIDE_ID, window, cx);
+            } else {
+                this.knowledge_ui.sidebar_view = handler_view.clone();
+                this.knowledge_ui.show_list = true;
+                this.dispatch(
+                    AppCommand::SetKnowledgeMode {
+                        mode: KnowledgeMode::Document,
+                    },
+                    cx,
+                );
+            }
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -955,33 +1018,8 @@ fn knowledge_sidebar_nav_row(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
-                if search_mode {
-                    this.knowledge_ui.sidebar_view = KnowledgeSidebarView::Search;
-                    this.knowledge_ui.show_list = false;
-                    this.dispatch(
-                        AppCommand::SetKnowledgeMode {
-                            mode: KnowledgeMode::Search,
-                        },
-                        cx,
-                    );
-                } else if manual_mode {
-                    this.open_knowledge_document(
-                        fluxdb_core::BUILTIN_USER_GUIDE_ID,
-                        window,
-                        cx,
-                    );
-                } else {
-                    this.knowledge_ui.sidebar_view = view.clone();
-                    this.knowledge_ui.show_list = true;
-                    this.dispatch(
-                        AppCommand::SetKnowledgeMode {
-                            mode: KnowledgeMode::Document,
-                        },
-                        cx,
-                    );
-                }
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
-                cx.notify();
             }),
         )
         .child(
@@ -1260,6 +1298,18 @@ fn knowledge_sidebar(
 
     let filter_input = knowledge_ui.sidebar_filter_input.clone();
     let filter_has_value = !knowledge_ui.sidebar_filter.is_empty();
+    let filter_field = agent_surface::surface_input(
+        "knowledge-sidebar-filter-input",
+        tr("app.knowledge.sidebar.filter_placeholder"),
+        filter_input.clone(),
+        true,
+        256,
+        |this, text, _window, cx| {
+            this.knowledge_ui.sidebar_filter = text.to_string();
+            cx.notify();
+        },
+        cx,
+    );
 
     div()
         .debug_selector(|| "knowledge-sidebar".into())
@@ -1302,7 +1352,16 @@ fn knowledge_sidebar(
                         .flex_none()
                         .items_center()
                         .gap_1()
-                        .child(
+                        .child({
+                            let new_folder_key = agent_surface::register_surface_button(
+                                "knowledge-sidebar-new-folder",
+                                tr("app.knowledge.sidebar.new_folder"),
+                                true,
+                                |this, window, cx| {
+                                    this.begin_knowledge_folder_create(window, cx);
+                                },
+                                cx,
+                            );
                             sidebar_title_button(
                                 AppIcon::Folder,
                                 tr("app.knowledge.sidebar.new_folder"),
@@ -1311,12 +1370,17 @@ fn knowledge_sidebar(
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.begin_knowledge_folder_create(window, cx);
+                                cx.listener(move |this, _, window, cx| {
+                                    this.run_surface_handler(
+                                        &new_folder_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
                                     cx.stop_propagation();
                                 }),
-                            ),
-                        )
+                            )
+                        })
                         .child(
                             sidebar_title_button(
                                 AppIcon::Refresh,
@@ -1333,7 +1397,20 @@ fn knowledge_sidebar(
                                 }),
                             ),
                         )
-                        .child(
+                        .child({
+                            let new_note_key = agent_surface::register_surface_button(
+                                "knowledge-sidebar-title-new-note",
+                                tr("app.knowledge.sidebar.new_note"),
+                                true,
+                                |this, window, cx| {
+                                    this.create_knowledge_document(
+                                        KnowledgeDocumentKind::Markdown,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                                cx,
+                            );
                             sidebar_title_button(
                                 AppIcon::Plus,
                                 tr("app.knowledge.sidebar.new_note"),
@@ -1342,16 +1419,17 @@ fn knowledge_sidebar(
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.create_knowledge_document(
-                                        KnowledgeDocumentKind::Markdown,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.run_surface_handler(
+                                        &new_note_key,
+                                        &serde_json::Value::Null,
                                         window,
                                         cx,
                                     );
                                     cx.stop_propagation();
                                 }),
-                            ),
-                        ),
+                            )
+                        }),
                 ),
         )
         .child(
@@ -1374,7 +1452,7 @@ fn knowledge_sidebar(
                         .text_color(colors.muted)
                         .child(app_icon(AppIcon::Search, 16., colors.muted))
                         .child(
-                            Input::new(&knowledge_ui.sidebar_filter_input)
+                            filter_field
                                 .appearance(false)
                                 .focus_bordered(false)
                                 .flex_1()
@@ -1383,6 +1461,19 @@ fn knowledge_sidebar(
                                 .text_size(ui_text_size(13.)),
                         )
                         .when(filter_has_value, |this| {
+                            let clear_key = agent_surface::register_surface_button(
+                                "knowledge-sidebar-filter-clear",
+                                tr("app.knowledge.search.clear"),
+                                true,
+                                move |this, window, cx| {
+                                    filter_input.update(cx, |input, cx| {
+                                        input.set_value("", window, cx);
+                                    });
+                                    this.knowledge_ui.sidebar_filter.clear();
+                                    cx.notify();
+                                },
+                                cx,
+                            );
                             this.child(
                                 div()
                                     .id("knowledge-sidebar-filter-clear")
@@ -1397,12 +1488,13 @@ fn knowledge_sidebar(
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, window, cx| {
-                                            filter_input.update(cx, |input, cx| {
-                                                input.set_value("", window, cx);
-                                            });
-                                            this.knowledge_ui.sidebar_filter.clear();
+                                            this.run_surface_handler(
+                                                &clear_key,
+                                                &serde_json::Value::Null,
+                                                window,
+                                                cx,
+                                            );
                                             cx.stop_propagation();
-                                            cx.notify();
                                         }),
                                     ),
                             )
@@ -1418,26 +1510,30 @@ fn knowledge_sidebar(
                 .border_color(colors.border)
                 .bg(colors.sidebar_bg)
                 .child(
-                    Button::new("knowledge-sidebar-new-note")
-                        .small()
-                        .w_full()
-                        .rounded(colors.radius_lg)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .child(app_icon(AppIcon::Plus, 14., colors.text))
-                                .child(tr("app.knowledge.sidebar.new_note")),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
+                    agent_surface::surface_button_content(
+                        "knowledge-sidebar-new-note",
+                        tr("app.knowledge.sidebar.new_note"),
+                        |this, window, cx| {
                             this.create_knowledge_document(
                                 KnowledgeDocumentKind::Markdown,
                                 window,
                                 cx,
                             );
-                        })),
+                        },
+                        cx,
+                    )
+                    .small()
+                    .w_full()
+                    .rounded(colors.radius_lg)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(app_icon(AppIcon::Plus, 14., colors.text))
+                            .child(tr("app.knowledge.sidebar.new_note")),
+                    ),
                 ),
         )
 }

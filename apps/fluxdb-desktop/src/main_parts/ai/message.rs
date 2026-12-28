@@ -267,6 +267,12 @@ fn ai_chat_part(
     {
         return ai_chat_er_proposal_card(part, &payload, colors, cx);
     }
+    if part.kind == "notice"
+        && payload.get("kind").and_then(serde_json::Value::as_str)
+            == Some("ui_pilot_run")
+    {
+        return ai_chat_ui_pilot_card(part, &payload, colors);
+    }
     if part.kind == "plan" {
         return ai_chat_plan_card(part, &payload, colors);
     }
@@ -707,6 +713,330 @@ fn ai_chat_plan_card(
                 ),
         )
         .child(div().flex().flex_col().gap_1p5().children(rows))
+        .into_any_element()
+}
+
+fn ai_pilot_step_label(op: &str) -> gpui::SharedString {
+    match op {
+        "open_table" => tr("app.ai.chat.ui_pilot.step.open_table"),
+        "set_filter" => tr("app.ai.chat.ui_pilot.step.set_filter"),
+        "clear_filters" => tr("app.ai.chat.ui_pilot.step.clear_filters"),
+        "set_sort" => tr("app.ai.chat.ui_pilot.step.set_sort"),
+        "clear_sort" => tr("app.ai.chat.ui_pilot.step.clear_sort"),
+        "next_page" => tr("app.ai.chat.ui_pilot.step.next_page"),
+        "prev_page" => tr("app.ai.chat.ui_pilot.step.prev_page"),
+        "show_table_info" => tr("app.ai.chat.ui_pilot.step.show_table_info"),
+        "select_document" => tr("app.ai.chat.ui_pilot.step.select_document"),
+        "press" => tr("app.ai.chat.ui_pilot.step.press"),
+        "select" => tr("app.ai.chat.ui_pilot.step.select"),
+        "choose" => tr("app.ai.chat.ui_pilot.step.choose"),
+        "close" => tr("app.ai.chat.ui_pilot.step.close"),
+        "set_text" => tr("app.ai.chat.ui_pilot.step.set_text"),
+        "set_query_text" => tr("app.ai.chat.ui_pilot.step.set_query_text"),
+        "run_query" => tr("app.ai.chat.ui_pilot.step.run_query"),
+        "set_redis_command_text" => tr("app.ai.chat.ui_pilot.step.set_redis_command_text"),
+        "run_redis_command" => tr("app.ai.chat.ui_pilot.step.run_redis_command"),
+        "set_mongo_workbench_text" => tr("app.ai.chat.ui_pilot.step.set_mongo_workbench_text"),
+        "run_mongo_workbench" => tr("app.ai.chat.ui_pilot.step.run_mongo_workbench"),
+        "cancel_server_query" => tr("app.ai.chat.ui_pilot.step.cancel_server_query"),
+        "kill_server_session" => tr("app.ai.chat.ui_pilot.step.kill_server_session"),
+        "run_server_maintenance" => tr("app.ai.chat.ui_pilot.step.run_server_maintenance"),
+        "kill_redis_server_client" => {
+            tr("app.ai.chat.ui_pilot.step.kill_redis_server_client")
+        }
+        "clear_redis_slowlog" => tr("app.ai.chat.ui_pilot.step.clear_redis_slowlog"),
+        "load_more_redis_keys" => tr("app.ai.chat.ui_pilot.step.load_more_redis_keys"),
+        "select_redis_key" => tr("app.ai.chat.ui_pilot.step.select_redis_key"),
+        "set_redis_key_value" => tr("app.ai.chat.ui_pilot.step.set_redis_key_value"),
+        "rename_redis_key" => tr("app.ai.chat.ui_pilot.step.rename_redis_key"),
+        "set_redis_key_ttl" => tr("app.ai.chat.ui_pilot.step.set_redis_key_ttl"),
+        "clear_redis_key_ttl" => tr("app.ai.chat.ui_pilot.step.clear_redis_key_ttl"),
+        "delete_redis_key" => tr("app.ai.chat.ui_pilot.step.delete_redis_key"),
+        "create_redis_key" => tr("app.ai.chat.ui_pilot.step.create_redis_key"),
+        "view_backup_tables" => tr("app.ai.chat.ui_pilot.step.view_backup_tables"),
+        "view_restore_records" => {
+            tr("app.ai.chat.ui_pilot.step.view_restore_records")
+        }
+        "edit_backup_note" => tr("app.ai.chat.ui_pilot.step.edit_backup_note"),
+        "restore_backup" => tr("app.ai.chat.ui_pilot.step.restore_backup"),
+        "delete_backup" => tr("app.ai.chat.ui_pilot.step.delete_backup"),
+        "cancel_backup_task" => tr("app.ai.chat.ui_pilot.step.cancel_backup_task"),
+        "kill_mongo_operation" => tr("app.ai.chat.ui_pilot.step.kill_mongo_operation"),
+        "publish_pubsub_message" => {
+            tr("app.ai.chat.ui_pilot.step.publish_pubsub_message")
+        }
+        "set_websocket_draft" => tr("app.ai.chat.ui_pilot.step.set_websocket_draft"),
+        "connect_websocket" => tr("app.ai.chat.ui_pilot.step.connect_websocket"),
+        "send_websocket_message" => tr("app.ai.chat.ui_pilot.step.send_websocket_message"),
+        "set_http_request_draft" => tr("app.ai.chat.ui_pilot.step.set_http_request_draft"),
+        "send_http_request" => tr("app.ai.chat.ui_pilot.step.send_http_request"),
+        "run_terminal_command" => tr("app.ai.chat.ui_pilot.step.run_terminal_command"),
+        "set_create_table_field" => tr("app.ai.chat.ui_pilot.step.set_create_table_field"),
+        "select_create_table_column" => {
+            tr("app.ai.chat.ui_pilot.step.select_create_table_column")
+        }
+        "remove_create_table_column" => {
+            tr("app.ai.chat.ui_pilot.step.remove_create_table_column")
+        }
+        "set_create_table_column_field" => {
+            tr("app.ai.chat.ui_pilot.step.set_create_table_column_field")
+        }
+        "toggle_create_table_column_flag" => {
+            tr("app.ai.chat.ui_pilot.step.toggle_create_table_column_flag")
+        }
+        "set_create_table_option_field" => {
+            tr("app.ai.chat.ui_pilot.step.set_create_table_option_field")
+        }
+        "save_create_table" => tr("app.ai.chat.ui_pilot.step.save_create_table"),
+        "reobserve" => tr("app.ai.chat.ui_pilot.step.reobserve"),
+        "ask_user" => tr("app.ai.chat.ui_pilot.step.ask_user"),
+        "blocked" => tr("app.ai.chat.ui_pilot.step.blocked"),
+        "done" => tr("app.ai.chat.ui_pilot.step.done"),
+        "validate" => tr("app.ai.chat.ui_pilot.step.validate"),
+        _ => tr("app.ai.chat.ui_pilot.step.unknown"),
+    }
+}
+
+fn ai_pilot_outcome(
+    outcome: &str,
+    colors: UiColors,
+) -> Option<(gpui::SharedString, gpui::Rgba, AppIcon)> {
+    match outcome {
+        "ok" => Some((
+            tr("app.ai.chat.ui_pilot.outcome.ok"),
+            colors.success,
+            AppIcon::CircleCheck,
+        )),
+        "stale" => Some((
+            tr("app.ai.chat.ui_pilot.outcome.stale"),
+            colors.warning,
+            AppIcon::TriangleAlert,
+        )),
+        "rejected" => Some((
+            tr("app.ai.chat.ui_pilot.outcome.rejected"),
+            colors.muted,
+            AppIcon::CircleSlash,
+        )),
+        "denied" => Some((
+            tr("app.ai.chat.ui_pilot.outcome.denied"),
+            colors.warning,
+            AppIcon::TriangleAlert,
+        )),
+        "failed" => Some((
+            tr("app.ai.chat.ui_pilot.outcome.failed"),
+            colors.danger,
+            AppIcon::Close,
+        )),
+        "cancelled" => Some((
+            tr("app.ai.chat.ui_pilot.outcome.cancelled"),
+            colors.muted,
+            AppIcon::CircleSlash,
+        )),
+        _ => None,
+    }
+}
+
+/// UI Pilot 运行摘要卡：展示状态、决策来源与每步候选/回执，不暴露模型原始文本。
+fn ai_chat_ui_pilot_card(
+    part: &fluxdb_app::AiConversationPart,
+    payload: &serde_json::Value,
+    colors: UiColors,
+) -> gpui::AnyElement {
+    let status_code = payload
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let (status_icon, status_text, status_color) = match status_code {
+        "done" => (
+            AppIcon::CircleCheck,
+            tr("app.ai.chat.ui_pilot.status.done"),
+            colors.success,
+        ),
+        "need_user" => (
+            AppIcon::TriangleAlert,
+            tr("app.ai.chat.ui_pilot.status.need_user"),
+            colors.warning,
+        ),
+        "blocked" => (
+            AppIcon::TriangleAlert,
+            tr("app.ai.chat.ui_pilot.status.blocked"),
+            colors.warning,
+        ),
+        "stopped" => (
+            AppIcon::CircleSlash,
+            tr("app.ai.chat.ui_pilot.status.stopped"),
+            colors.muted,
+        ),
+        "paused" => (
+            AppIcon::TriangleAlert,
+            tr("app.ai.chat.ui_pilot.status.paused"),
+            colors.warning,
+        ),
+        _ => (
+            AppIcon::Info,
+            tr("app.ai.chat.ui_pilot.status.unknown"),
+            colors.muted,
+        ),
+    };
+    let driver_text = match payload.get("driver").and_then(serde_json::Value::as_str) {
+        Some("jev") => tr("app.ai.chat.ui_pilot.driver.jev"),
+        Some("llm") => tr("app.ai.chat.ui_pilot.driver.llm"),
+        _ => tr("app.ai.chat.ui_pilot.driver.unavailable"),
+    };
+    let actions = payload
+        .get("actions_executed")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let decisions = payload
+        .get("decisions")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let summary = tr("app.ai.chat.ui_pilot.summary")
+        .replace("%{actions}", &actions.to_string())
+        .replace("%{decisions}", &decisions.to_string());
+    let steps = payload
+        .get("steps")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rows: Vec<gpui::AnyElement> = steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let op = step
+                .get("op")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let outcome = step
+                .get("outcome")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|outcome| ai_pilot_outcome(outcome, colors));
+            let (icon, tone) = outcome
+                .as_ref()
+                .map(|(_, color, icon)| (*icon, *color))
+                .unwrap_or((AppIcon::Info, colors.info));
+            let candidate_id = step
+                .get("candidate_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty());
+            div()
+                .id(SharedString::from(format!("ai-pilot-step:{}:{index}", part.id)))
+                .debug_selector({
+                    let id = part.id.clone();
+                    move || format!("ai-pilot-step:{id}:{index}")
+                })
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(app_icon(icon, 12., tone))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_size(ui_text_size(11.))
+                                .text_color(colors.text)
+                                .truncate()
+                                .child(ai_pilot_step_label(op)),
+                        )
+                        .when_some(candidate_id, |this, candidate_id| {
+                            this.child(
+                                div()
+                                    .text_size(ui_text_size(10.))
+                                    .text_color(colors.muted)
+                                    .truncate()
+                                    .child(candidate_id.to_string()),
+                            )
+                        }),
+                )
+                .when_some(outcome, |row, (label, color, _)| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(ui_text_size(10.))
+                            .text_color(color)
+                            .child(label),
+                    )
+                })
+                .into_any_element()
+        })
+        .collect();
+    div()
+        .id(SharedString::from(format!("ai-pilot:{}", part.id)))
+        .debug_selector({
+            let id = part.id.clone();
+            move || format!("ai-pilot:{id}")
+        })
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(colors.border_soft)
+        .bg(colors.panel_bg)
+        .p_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(app_icon(AppIcon::Bot, 12., colors.muted))
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .text_size(ui_text_size(11.))
+                                .text_color(colors.text)
+                                .truncate()
+                                .child(tr("app.ai.chat.ui_pilot.title")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(app_icon(status_icon, 12., status_color))
+                        .child(
+                            div()
+                                .text_size(ui_text_size(10.))
+                                .text_color(status_color)
+                                .child(status_text),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_size(ui_text_size(10.))
+                .text_color(colors.muted)
+                .child(driver_text)
+                .child(summary),
+        )
+        .when(!rows.is_empty(), |this| {
+            this.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .children(rows),
+            )
+        })
         .into_any_element()
 }
 

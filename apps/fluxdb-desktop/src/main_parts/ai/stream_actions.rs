@@ -133,7 +133,6 @@ impl NavicatMain {
     }
 
     fn ai_chat_finish_stream(&mut self) {
-        self.cancel_ai_http_page_pending("http_page_cancelled");
         self.ai_chat.stream.reset();
         self.ai_chat.running = None;
         self.ai_chat.cancel = None;

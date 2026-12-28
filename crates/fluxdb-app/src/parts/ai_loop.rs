@@ -14,48 +14,6 @@
 
 use std::collections::HashMap;
 
-/// 只填筛选条件不构成执行路径选择，允许 AI 后续在页面或 SQL 间继续决定。
-fn sql_page_query_is_prefill(arguments_json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(arguments_json)
-        .is_ok_and(|value| value["execute"] == false)
-}
-
-/// 一轮里页面筛选查询与直接 SQL 查询只能二选一；只填条件不算执行。
-fn query_path_conflict(
-    tool_id: &str,
-    arguments_json: &str,
-    page_queried: bool,
-    sql_queried: bool,
-) -> bool {
-    (tool_id == "db.run" && page_queried)
-        || (tool_id == "page.query_table"
-            && !sql_page_query_is_prefill(arguments_json)
-            && (page_queried || sql_queried))
-}
-
-#[cfg(test)]
-mod ai_query_path_tests {
-    use super::{query_path_conflict, sql_page_query_is_prefill};
-
-    #[test]
-    fn page_and_sql_queries_are_mutually_exclusive_per_turn() {
-        let page = r#"{"execute":true,"page_ref":"p"}"#;
-        let prefill = r#"{"execute":false,"page_ref":"p"}"#;
-        assert!(query_path_conflict("db.run", "{}", true, false));
-        assert!(query_path_conflict("page.query_table", page, false, true));
-        assert!(query_path_conflict("page.query_table", page, true, false));
-        assert!(!query_path_conflict(
-            "page.query_table",
-            prefill,
-            true,
-            false
-        ));
-        assert!(!query_path_conflict("page.query_table", page, false, false));
-        assert!(!query_path_conflict("db.run", "{}", false, true));
-        assert!(sql_page_query_is_prefill(prefill));
-    }
-}
-
 /// 运行限制。
 #[derive(Clone, Copy, Debug)]
 pub struct LoopLimits {
@@ -354,8 +312,6 @@ impl<'a> TurnRunner<'a> {
         // 本轮只读工具的成功结果：相同调用第二次出现时直接复用，避免模型重复烧轮次。
         let mut successful_read_results: HashMap<String, String> = HashMap::new();
         let mut last_text = String::new();
-        // 页面筛选查询与直接 SQL 查询互斥；浏览/打开表不算执行路径。
-        let (mut page_queried, mut sql_queried) = (false, false);
 
         for iteration in 1..=self.limits.max_iterations {
             if cancel.is_cancelled() {
@@ -608,19 +564,7 @@ impl<'a> TurnRunner<'a> {
                         original.arguments_json = call.arguments_json.clone();
                     }
                 }
-                let conflicts = query_path_conflict(
-                    &call.tool_id,
-                    &call.arguments_json,
-                    page_queried,
-                    sql_queried,
-                );
-                let prepared = match if conflicts {
-                    Err(ToolError::invalid_arguments(
-                        "本轮已选择另一种查询方式；页面查询与 SQL 查询不能在同一轮重复执行",
-                    ))
-                } else {
-                    self.tools.prepare(&call.tool_id, &call.arguments_json)
-                } {
+                let prepared = match self.tools.prepare(&call.tool_id, &call.arguments_json) {
                     Ok(prepared) => prepared,
                     Err(error) => {
                         let notice = format!(
@@ -935,16 +879,6 @@ impl<'a> TurnRunner<'a> {
                             error_code: receipt.error_code.clone(),
                             retryable: receipt_retryable(&receipt),
                         });
-                        if receipt.is_success() {
-                            if call.tool_id == "db.run" {
-                                sql_queried = true;
-                            } else if call.tool_id == "page.query_table"
-                                && serde_json::from_str::<serde_json::Value>(&receipt.result_json)
-                                    .is_ok_and(|value| value["queried"] == true)
-                            {
-                                page_queried = true;
-                            }
-                        }
                         receipt
                     }
                     Ok(Err(error)) | Err(error) => {

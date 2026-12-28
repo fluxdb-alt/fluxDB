@@ -106,6 +106,15 @@ fn table_info_header(
 ) -> Div {
     let table_name = editor.object.name.clone();
     let table_name_for_copy = table_name.clone();
+    let close_key = agent_surface::register_surface_button(
+        "close-table-info",
+        tr("app.common.close"),
+        true,
+        move |this, _window, cx| {
+            this.dispatch(AppCommand::CloseTableInfo(tab_id), cx);
+        },
+        cx,
+    );
 
     div()
         .h(px(46.))
@@ -181,8 +190,13 @@ fn table_info_header(
                 .accessibility_label(tr("app.table_info.close_panel"))
                 .tooltip(tr("app.common.close"))
                 .child(app_icon(AppIcon::Close, 16., colors.muted))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::CloseTableInfo(tab_id), cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &close_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                 })),
         )
 }
@@ -201,24 +215,21 @@ fn table_info_tabs(
         TableInfoTab::Ddl,
     ];
     let selected_index = tabs.iter().position(|tab| *tab == active_tab).unwrap_or(0);
-    let view = cx.entity().downgrade();
-    let tab_bar = tabs
-        .iter()
-        .map(|tab| Tab::from(table_info_tab_label(*tab)))
-        .fold(
-            TabBar::new(("table-info-tabs", tab_id.0))
-                .segmented()
-                .small()
-                .selected_index(selected_index)
-                .on_click(move |index, _, cx| {
-                    if let Some(tab) = tabs.get(*index).copied() {
-                        let _ = view.update(cx, |this, cx| {
-                            this.dispatch(AppCommand::SelectTableInfoTab { tab_id, tab }, cx);
-                        });
-                    }
-                }),
-            |bar, tab| bar.child(tab),
-        );
+    let labels: Vec<SharedString> = tabs.iter().map(|tab| table_info_tab_label(*tab)).collect();
+    let tab_bar = agent_surface::surface_tab_bar(
+        format!("table-info-tabs:{}", tab_id.0),
+        &labels,
+        selected_index,
+        true,
+        move |this, index, _window, cx| {
+            if let Some(tab) = tabs.get(index).copied() {
+                this.dispatch(AppCommand::SelectTableInfoTab { tab_id, tab }, cx);
+            }
+        },
+        cx,
+    )
+    .segmented()
+    .small();
 
     div()
         .h(px(38.))

@@ -321,16 +321,7 @@ impl KnowledgeUi {
             |this: &mut NavicatMain, input, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let value = input.read(cx).value().to_string();
-                    if this.controller.state().knowledge.search_query != value {
-                        this.dispatch(
-                            AppCommand::SetKnowledgeMode {
-                                mode: KnowledgeMode::Search,
-                            },
-                            cx,
-                        );
-                        this.dispatch(AppCommand::SetKnowledgeSearchQuery { query: value }, cx);
-                    }
-                    cx.notify();
+                    this.set_knowledge_search_query(value, cx);
                 } else if matches!(event, InputEvent::PressEnter { .. }) {
                     this.start_knowledge_deep_search(cx);
                 }
@@ -865,6 +856,20 @@ impl NavicatMain {
             });
         })
         .detach();
+    }
+
+    /// 人工输入与共享输入框 Agent `set_text` 共用的检索词更新入口。
+    fn set_knowledge_search_query(&mut self, value: String, cx: &mut Context<Self>) {
+        if self.controller.state().knowledge.search_query != value {
+            self.dispatch(
+                AppCommand::SetKnowledgeMode {
+                    mode: KnowledgeMode::Search,
+                },
+                cx,
+            );
+            self.dispatch(AppCommand::SetKnowledgeSearchQuery { query: value }, cx);
+        }
+        cx.notify();
     }
 
     /// 触发带决策模型评分的深度检索；无可用模型时控制器同步回退本地 BM25。

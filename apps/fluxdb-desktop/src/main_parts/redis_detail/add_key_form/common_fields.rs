@@ -8,7 +8,28 @@ fn redis_add_key_common_fields(
     ttl_input: &Entity<InputState>,
     applying: bool,
     colors: UiColors,
+    cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let type_options: Vec<String> = REDIS_ADD_KEY_TYPES
+        .iter()
+        .map(|value| (*value).to_string())
+        .collect();
+    let type_select_control = agent_surface::surface_select(
+        "redis-add-key-type",
+        tr("app.redis.add_key.form.select_type"),
+        type_select.clone(),
+        &type_options,
+        !applying,
+        |this, index, window, cx| {
+            this.apply_redis_add_key_type_index(index, window, cx);
+        },
+        cx,
+    )
+    .placeholder(tr("app.redis.add_key.form.select_type"))
+    .small()
+    .w_full()
+    .h_full()
+    .menu_width(px(220.));
     div()
         .w_full()
         .flex()
@@ -38,12 +59,7 @@ fn redis_add_key_common_fields(
                                 .w_full()
                                 .when(applying, |this| this.opacity(0.5))
                                 .child(
-                                    Select::new(type_select)
-                                        .placeholder(tr("app.redis.add_key.form.select_type"))
-                                        .small()
-                                        .w_full()
-                                        .h_full()
-                                        .menu_width(px(220.)),
+                                    type_select_control,
                                 ),
                         ),
                 )

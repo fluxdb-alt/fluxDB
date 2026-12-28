@@ -1921,12 +1921,10 @@ fn data_generation_config_bar(
                 .gap_1()
                 .child(div().w(px(128.)).child(Input::new(&form.seed_input)))
                 .child(
-                    Button::new("data-generation-reroll-seed")
-                        .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Refresh)))
-                        .tooltip(tr("app.data.data_generation.reroll_seed"))
-                        .outline()
-                        .compact()
-                        .on_click(cx.listener(|this, _, window, cx| {
+                    agent_surface::surface_button_content(
+                        "data-generation-reroll-seed",
+                        tr("app.data.data_generation.reroll_seed"),
+                        |this, window, cx| {
                             let seed = generation_default_seed();
                             if let Some(form) = this.pending_data_generation.as_mut() {
                                 form.seed_input.update(cx, |input, cx| {
@@ -1934,7 +1932,13 @@ fn data_generation_config_bar(
                                 });
                             }
                             cx.notify();
-                        })),
+                        },
+                        cx,
+                    )
+                    .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Refresh)))
+                    .tooltip(tr("app.data.data_generation.reroll_seed"))
+                    .outline()
+                    .compact(),
                 )
                 .into_any_element(),
             colors,
@@ -2264,27 +2268,33 @@ fn data_generation_columns_panel(
                 )
                 .child(div().flex_1())
                 .child(
-                    Button::new("data-generation-reinfer")
-                        .label(tr("app.data.data_generation.auto_infer"))
-                        .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Wand)))
-                        .outline()
-                        .compact()
-                        .disabled(form.running)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    agent_surface::surface_button_enabled(
+                        "data-generation-reinfer",
+                        tr("app.data.data_generation.auto_infer"),
+                        !form.running,
+                        |this, _, cx| {
                             this.reinfer_data_generation_columns(cx);
                             cx.stop_propagation();
-                        })),
+                        },
+                        cx,
+                    )
+                    .icon(gpui_component::Icon::default().path(app_icon_path(AppIcon::Wand)))
+                    .outline()
+                    .compact(),
                 )
                 .child(
-                    Button::new("data-generation-reset")
-                        .label(tr("app.data.data_generation.reset_all"))
-                        .ghost()
-                        .compact()
-                        .disabled(form.running)
-                        .on_click(cx.listener(|this, _, window, cx| {
+                    agent_surface::surface_button_enabled(
+                        "data-generation-reset",
+                        tr("app.data.data_generation.reset_all"),
+                        !form.running,
+                        |this, window, cx| {
                             this.reset_data_generation_settings(window, cx);
                             cx.stop_propagation();
-                        })),
+                        },
+                        cx,
+                    )
+                    .ghost()
+                    .compact(),
                 ),
         )
         .child(header_row)

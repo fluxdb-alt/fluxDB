@@ -8,7 +8,6 @@ pub enum AppEvent {
         parent: Option<ObjectPath>,
         objects: Vec<ObjectSummary>,
     },
-    AiTableColumnsLoaded(ObjectPath, Vec<Column>),
     /// 表页已开始一次新加载；generation 用于丢弃旧的后台结果。
     DataPageLoadStarted {
         tab_id: TabId,

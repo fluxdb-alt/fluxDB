@@ -4657,6 +4657,89 @@ fn http_body_search_overlay(
     let case_insensitive = session.case_insensitive;
     let icon_button =
         |id: (&'static str, u64), icon: IconName| Button::new(id).xsmall().ghost().icon(icon);
+    let replace_toggle_key = agent_surface::register_surface_button(
+        format!("http-body-search-toggle-replace:{}", tab_id.0),
+        tr("app.http.body_replace"),
+        true,
+        move |this, _, cx| {
+            let next = !this
+                .http_body_search_replace_mode
+                .get(&tab_id)
+                .copied()
+                .unwrap_or(false);
+            this.http_body_search_replace_mode.insert(tab_id, next);
+            cx.notify();
+        },
+        cx,
+    );
+    let case_key = agent_surface::register_surface_button(
+        format!("http-body-search-case:{}", tab_id.0),
+        tr("app.http.match_case"),
+        true,
+        move |this, _, cx| {
+            this.http_body_search_toggle_case(tab_id, cx);
+        },
+        cx,
+    );
+    let prev_key = agent_surface::register_surface_button(
+        format!("http-body-search-prev:{}", tab_id.0),
+        tr("app.editor.find.previous"),
+        has_matches,
+        move |this, _, cx| {
+            if let Some(editor) = this.http_body_inputs.get(&tab_id).cloned() {
+                editor.update(cx, |editor, cx| {
+                    editor.previous_search_match(cx);
+                });
+            }
+            cx.notify();
+        },
+        cx,
+    );
+    let next_key = agent_surface::register_surface_button(
+        format!("http-body-search-next:{}", tab_id.0),
+        tr("app.editor.find.next"),
+        has_matches,
+        move |this, _, cx| {
+            if let Some(editor) = this.http_body_inputs.get(&tab_id).cloned() {
+                editor.update(cx, |editor, cx| {
+                    editor.next_search_match(cx);
+                });
+            }
+            cx.notify();
+        },
+        cx,
+    );
+    let close_key = agent_surface::register_surface_button(
+        format!("http-body-search-close:{}", tab_id.0),
+        tr("app.editor.find.close"),
+        true,
+        move |this, window, cx| {
+            this.http_body_search_close(tab_id, window, cx);
+        },
+        cx,
+    );
+    let replace_key = agent_surface::register_surface_button_checked(
+        format!("http-body-search-replace:{}", tab_id.0),
+        tr("app.http.body_replace"),
+        has_matches,
+        move |this, window, cx| {
+            agent_surface::reject_agent_change()?;
+            this.http_body_search_replace(tab_id, false, window, cx);
+            Ok(())
+        },
+        cx,
+    );
+    let replace_all_key = agent_surface::register_surface_button_checked(
+        format!("http-body-search-replace-all:{}", tab_id.0),
+        tr("app.http.body_replace_all"),
+        has_matches,
+        move |this, window, cx| {
+            agent_surface::reject_agent_change()?;
+            this.http_body_search_replace(tab_id, true, window, cx);
+            Ok(())
+        },
+        cx,
+    );
     let find_row = h_flex()
         .w_full()
         .gap_1()
@@ -4670,14 +4753,8 @@ fn http_body_search_overlay(
                     IconName::ChevronRight
                 },
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let next = !this
-                    .http_body_search_replace_mode
-                    .get(&tab_id)
-                    .copied()
-                    .unwrap_or(false);
-                this.http_body_search_replace_mode.insert(tab_id, next);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&replace_toggle_key, &serde_json::Value::Null, window, cx);
             })),
         )
         .child(
@@ -4690,32 +4767,22 @@ fn http_body_search_overlay(
             icon_button(("http-body-search-case", tab_id.0), IconName::CaseSensitive)
                 .selected(!case_insensitive)
                 .toggled(!case_insensitive)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.http_body_search_toggle_case(tab_id, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(&case_key, &serde_json::Value::Null, window, cx);
                 })),
         )
         .child(
             icon_button(("http-body-search-prev", tab_id.0), IconName::ChevronLeft)
                 .disabled(!has_matches)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(editor) = this.http_body_inputs.get(&tab_id).cloned() {
-                        editor.update(cx, |editor, cx| {
-                            editor.previous_search_match(cx);
-                        });
-                    }
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(&prev_key, &serde_json::Value::Null, window, cx);
                 })),
         )
         .child(
             icon_button(("http-body-search-next", tab_id.0), IconName::ChevronRight)
                 .disabled(!has_matches)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(editor) = this.http_body_inputs.get(&tab_id).cloned() {
-                        editor.update(cx, |editor, cx| {
-                            editor.next_search_match(cx);
-                        });
-                    }
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(&next_key, &serde_json::Value::Null, window, cx);
                 })),
         )
         .child(
@@ -4729,7 +4796,7 @@ fn http_body_search_overlay(
         .child(
             icon_button(("http-body-search-close", tab_id.0), IconName::Close).on_click(
                 cx.listener(move |this, _, window, cx| {
-                    this.http_body_search_close(tab_id, window, cx);
+                    this.run_surface_handler(&close_key, &serde_json::Value::Null, window, cx);
                 }),
             ),
         );
@@ -4750,7 +4817,7 @@ fn http_body_search_overlay(
                 .label(tr("app.http.body_replace"))
                 .disabled(!has_matches)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.http_body_search_replace(tab_id, false, window, cx);
+                    this.run_surface_handler(&replace_key, &serde_json::Value::Null, window, cx);
                 })),
         )
         .child(
@@ -4760,7 +4827,12 @@ fn http_body_search_overlay(
                 .label(tr("app.http.body_replace_all"))
                 .disabled(!has_matches)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.http_body_search_replace(tab_id, true, window, cx);
+                    this.run_surface_handler(
+                        &replace_all_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                 })),
         );
     div()
@@ -4868,6 +4940,17 @@ fn http_request_content(
     );
 
     let sending = request.sending;
+    let cancel_key = agent_surface::register_surface_button(
+        "http-cancel",
+        tr("app.http.cancel"),
+        sending,
+        move |this, _window, cx| {
+            if sending && this.http_send_tasks.contains_key(&tab_id) {
+                this.cancel_http_request(tab_id, cx);
+            }
+        },
+        cx,
+    );
     let send_label = if sending {
         tr("app.http.cancel")
     } else {
@@ -4885,6 +4968,91 @@ fn http_request_content(
     // 输入框始终可编辑；失焦时 `{{var}}` 渲染成 chip，悬停显示变量值。
     let url_tokens = this.http_token_values(tab_id, &url_value, cx);
     let url_missing = url_tokens.values().any(|(_, missing)| *missing);
+    let url_on_set_input = url_input.clone();
+    let url_on_set_headers = headers_input.clone();
+    let url_on_set_body = body_input.clone();
+    let url_method = request.method;
+    let url_field = agent_surface::surface_input_with_marks(
+        "http-url-input",
+        tr("app.http.url"),
+        url_input.clone(),
+        !request.sending,
+        agent_surface::SemanticMarks::secret(),
+        4_000,
+        move |this, text, window, cx| {
+            let method = this
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .and_then(|tab| match &tab.kind {
+                    TabKind::HttpRequest(request) => Some(request.method),
+                    _ => None,
+                })
+                .unwrap_or(url_method);
+            let headers = url_on_set_headers.read(cx).value().to_string();
+            let body = url_on_set_body.read(cx).value().to_string();
+            let event = this.dispatch(
+                AppCommand::UpdateHttpRequest {
+                    tab_id,
+                    method,
+                    url: text.to_string(),
+                    headers,
+                    body,
+                },
+                cx,
+            );
+            this.apply_app_event(&event, cx);
+            this.http_mark_dirty(tab_id, cx);
+            this.http_reload_param_rows(tab_id, &url_on_set_input, window, cx);
+            cx.notify();
+        },
+        cx,
+    );
+    // 原始请求头文本域只在 Raw 分区挂载；语义节点在任意分区都可操作。
+    let headers_on_set_url = url_input.clone();
+    let headers_on_set_headers = headers_input.clone();
+    let headers_on_set_body = body_input.clone();
+    let headers_method = request.method;
+    let headers_field = agent_surface::surface_textarea_with_marks(
+        "http-headers-input",
+        tr("app.http.headers"),
+        headers_input.clone(),
+        !request.sending,
+        agent_surface::SemanticMarks::secret(),
+        16_000,
+        move |this, text, window, cx| {
+            let method = this
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .and_then(|tab| match &tab.kind {
+                    TabKind::HttpRequest(request) => Some(request.method),
+                    _ => None,
+                })
+                .unwrap_or(headers_method);
+            let url = headers_on_set_url.read(cx).value().to_string();
+            let body = headers_on_set_body.read(cx).value().to_string();
+            let event = this.dispatch(
+                AppCommand::UpdateHttpRequest {
+                    tab_id,
+                    method,
+                    url,
+                    headers: text.to_string(),
+                    body,
+                },
+                cx,
+            );
+            this.apply_app_event(&event, cx);
+            this.http_mark_dirty(tab_id, cx);
+            this.http_reload_header_rows(tab_id, &headers_on_set_headers, window, cx);
+            cx.notify();
+        },
+        cx,
+    );
     let url_hover_rows: Vec<(String, String, bool)> = url_tokens
         .iter()
         .map(|(name, (value, missing))| (name.clone(), value.clone(), *missing))
@@ -4935,7 +5103,7 @@ fn http_request_content(
                     })
                 })
                 .child(
-                    Input::new(&url_input)
+                    url_field
                         .h(px(28.))
                         .border_0()
                         .bg(gpui::transparent_black())
@@ -4951,7 +5119,12 @@ fn http_request_content(
                 .primary()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if sending {
-                        this.cancel_http_request(tab_id, cx);
+                        this.run_surface_handler(
+                            &cancel_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                     } else {
                         let _ = this.send_http_request(
                             tab_id,
@@ -5017,6 +5190,62 @@ fn http_request_content(
     let bulk_reload_headers = headers_input.clone();
     let raw_reload_headers = headers_input.clone();
     let reload_params = url_input.clone();
+    let section_index = match section {
+        HttpRequestSection::Params => 0,
+        HttpRequestSection::Headers | HttpRequestSection::Raw => 1,
+        HttpRequestSection::Body => 2,
+        HttpRequestSection::Auth => 3,
+        HttpRequestSection::Scripts => 4,
+        HttpRequestSection::Settings => 5,
+    };
+    let section_labels = vec![
+        SharedString::from(format!("{} {}", tr("app.http.params"), param_count)),
+        SharedString::from(format!("{} {}", tr("app.http.headers"), header_count)),
+        tr("app.http.body"),
+        tr("app.http.headers_auth"),
+        tr("app.http.scripts"),
+        tr("app.http.settings"),
+    ];
+    let section_keys = agent_surface::register_surface_tabs(
+        "http-section",
+        &section_labels,
+        section_index,
+        true,
+        move |this, index, window, cx| {
+            match index {
+                0 => {
+                    this.http_reload_param_rows(tab_id, &reload_params, window, cx);
+                    this.http_request_section
+                        .insert(tab_id, HttpRequestSection::Params);
+                }
+                1 => {
+                    this.http_reload_header_rows(tab_id, &reload_headers, window, cx);
+                    this.http_request_section
+                        .insert(tab_id, HttpRequestSection::Headers);
+                }
+                2 => {
+                    this.http_request_section
+                        .insert(tab_id, HttpRequestSection::Body);
+                }
+                3 => {
+                    this.http_request_section
+                        .insert(tab_id, HttpRequestSection::Auth);
+                }
+                4 => {
+                    this.http_request_section
+                        .insert(tab_id, HttpRequestSection::Scripts);
+                }
+                5 => {
+                    this.http_request_section
+                        .insert(tab_id, HttpRequestSection::Settings);
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+        },
+        cx,
+    );
     let params_tab = div()
         .id(("http-request-section-params", tab_id.0))
         .debug_selector(move || format!("http-request-section:params:{}", tab_id.0))
@@ -5054,11 +5283,11 @@ fn http_request_content(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, window, cx| {
-                this.http_reload_param_rows(tab_id, &reload_params, window, cx);
-                this.http_request_section
-                    .insert(tab_id, HttpRequestSection::Params);
-                cx.stop_propagation();
+            cx.listener({
+                let key = section_keys[0].clone();
+                move |this, _, window, cx| {
+                    this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                }
             }),
         );
     let headers_tab = div()
@@ -5109,11 +5338,11 @@ fn http_request_content(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, window, cx| {
-                this.http_reload_header_rows(tab_id, &reload_headers, window, cx);
-                this.http_request_section
-                    .insert(tab_id, HttpRequestSection::Headers);
-                cx.stop_propagation();
+            cx.listener({
+                let key = section_keys[1].clone();
+                move |this, _, window, cx| {
+                    this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                }
             }),
         );
     let body_tab = div()
@@ -5138,10 +5367,11 @@ fn http_request_content(
         .child(tr("app.http.body"))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_request_section
-                    .insert(tab_id, HttpRequestSection::Body);
-                cx.stop_propagation();
+            cx.listener({
+                let key = section_keys[2].clone();
+                move |this, _, window, cx| {
+                    this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                }
             }),
         );
     let auth_tab = div()
@@ -5166,10 +5396,11 @@ fn http_request_content(
         .child(tr("app.http.headers_auth"))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_request_section
-                    .insert(tab_id, HttpRequestSection::Auth);
-                cx.stop_propagation();
+            cx.listener({
+                let key = section_keys[3].clone();
+                move |this, _, window, cx| {
+                    this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                }
             }),
         );
     let scripts_tab = div()
@@ -5194,10 +5425,11 @@ fn http_request_content(
         .child(tr("app.http.scripts"))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_request_section
-                    .insert(tab_id, HttpRequestSection::Scripts);
-                cx.stop_propagation();
+            cx.listener({
+                let key = section_keys[4].clone();
+                move |this, _, window, cx| {
+                    this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                }
             }),
         );
     let settings_tab = div()
@@ -5222,10 +5454,11 @@ fn http_request_content(
         .child(tr("app.http.settings"))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_request_section
-                    .insert(tab_id, HttpRequestSection::Settings);
-                cx.stop_propagation();
+            cx.listener({
+                let key = section_keys[5].clone();
+                move |this, _, window, cx| {
+                    this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                }
             }),
         );
     let section_tabs = div()
@@ -6354,7 +6587,7 @@ fn http_request_content(
                     .overflow_y_scrollbar()
                     .p_2()
                     .font_family(crate::PLATFORM_MONOSPACE_FONT)
-                    .child(Textarea::new(&headers_input).h_full()),
+                    .child(headers_field.h_full()),
             ),
         HttpRequestSection::Body => {
             let kind = *this.http_body_kinds.entry(tab_id).or_default();
@@ -6514,6 +6747,28 @@ fn http_request_content(
                 .when(
                     kind == HttpBodyKind::Raw && language == HttpRawLanguage::Json,
                     |this| {
+                        let format_key = agent_surface::register_surface_button_checked(
+                            format!("http-body-format:{}", tab_id.0),
+                            tr("app.http.body_format"),
+                            true,
+                            move |this, window, cx| {
+                                agent_surface::reject_agent_change()?;
+                                this.http_format_body(tab_id, &format_body, true, window, cx);
+                                Ok(())
+                            },
+                            cx,
+                        );
+                        let compact_key = agent_surface::register_surface_button_checked(
+                            format!("http-body-compact:{}", tab_id.0),
+                            tr("app.http.body_compact"),
+                            true,
+                            move |this, window, cx| {
+                                agent_surface::reject_agent_change()?;
+                                this.http_format_body(tab_id, &compact_body, false, window, cx);
+                                Ok(())
+                            },
+                            cx,
+                        );
                         this.child(
                             Button::new(("http-body-format", tab_id.0))
                                 .debug_selector(move || format!("http-body-format:{}", tab_id.0))
@@ -6521,7 +6776,12 @@ fn http_request_content(
                                 .xsmall()
                                 .ghost()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.http_format_body(tab_id, &format_body, true, window, cx);
+                                    this.run_surface_handler(
+                                        &format_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         )
                         .child(
@@ -6531,7 +6791,12 @@ fn http_request_content(
                                 .xsmall()
                                 .ghost()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.http_format_body(tab_id, &compact_body, false, window, cx);
+                                    this.run_surface_handler(
+                                        &compact_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         )
                     },
@@ -7417,12 +7682,6 @@ fn http_request_content(
                 this.http_transport_text_input(tab_id, HttpTransportText::ClientCert, window, cx);
             let key_input =
                 this.http_transport_text_input(tab_id, HttpTransportText::ClientKey, window, cx);
-            let switch_row = |id: (&'static str, u64), checked: bool| {
-                Switch::new(SharedString::from(format!("{}-{}", id.0, id.1)))
-                    .small()
-                    .checked(checked)
-                    .color(colors.success)
-            };
             div()
                 .flex_1()
                 .min_h(px(0.))
@@ -7438,14 +7697,22 @@ fn http_request_content(
                             format!("http-transport-use-global:{}", tab_id.0)
                         })
                         .child(
-                            switch_row(("http-transport-use-global", tab_id.0), use_global)
-                                .on_click(cx.listener(move |this, checked, _, cx| {
+                            agent_surface::surface_switch(
+                                "http-transport-use-global",
+                                tr("app.http.settings_use_global"),
+                                use_global,
+                                true,
+                                move |this, checked, _window, cx| {
                                     this.http_set_transport(
                                         tab_id,
-                                        move |transport| transport.use_global = *checked,
+                                        move |transport| transport.use_global = checked,
                                         cx,
                                     );
-                                })),
+                                },
+                                cx,
+                            )
+                            .small()
+                            .color(colors.success),
                         )
                         .into_any_element(),
                     colors,
@@ -7462,90 +7729,207 @@ fn http_request_content(
                     )
                 })
                 .when(!use_global, |this| {
+                    let timeout_expected = (transport.timeout_ms / 1000).to_string();
+                    agent_surface::sync_surface_input_value(
+                        &timeout_input,
+                        &timeout_expected,
+                        None,
+                        window,
+                        cx,
+                    );
+                    let timeout_for_set = timeout_input.clone();
+                    let timeout_field = agent_surface::surface_input(
+                        "http-transport-timeout-input",
+                        tr("app.http.settings_timeout"),
+                        timeout_input,
+                        true,
+                        8,
+                        move |this, text, window, cx| {
+                            let seconds = match text.trim().parse::<u64>() {
+                                Ok(seconds) => seconds.min(86_400),
+                                Err(_) => {
+                                    timeout_for_set.update(cx, |input, cx| {
+                                        input.set_value(timeout_expected.clone(), window, cx)
+                                    });
+                                    return;
+                                }
+                            };
+                            timeout_for_set.update(cx, |input, cx| {
+                                input.set_value(seconds.to_string(), window, cx)
+                            });
+                            this.http_set_transport(
+                                tab_id,
+                                move |transport| transport.timeout_ms = seconds * 1000,
+                                cx,
+                            );
+                        },
+                        cx,
+                    )
+                    .small()
+                    .w(px(120.));
+                    agent_surface::sync_surface_input_value(
+                        &proxy_input,
+                        &transport.proxy_url,
+                        None,
+                        window,
+                        cx,
+                    );
+                    let proxy_field = agent_surface::surface_input_with_marks(
+                        "http-transport-proxy-input",
+                        tr("app.http.settings_proxy"),
+                        proxy_input,
+                        true,
+                        agent_surface::SemanticMarks::secret(),
+                        2048,
+                        move |this, text, _window, cx| {
+                            let value = text.trim().to_string();
+                            this.http_set_transport(
+                                tab_id,
+                                move |transport| transport.proxy_url = value,
+                                cx,
+                            );
+                        },
+                        cx,
+                    )
+                    .small()
+                    .w(px(320.));
+                    agent_surface::sync_surface_input_value(
+                        &cert_input,
+                        &transport.client_cert_path,
+                        None,
+                        window,
+                        cx,
+                    );
+                    let cert_field = agent_surface::surface_input(
+                        "http-transport-client-cert-input",
+                        tr("app.http.settings_client_cert"),
+                        cert_input,
+                        true,
+                        2048,
+                        move |this, text, _window, cx| {
+                            let value = text.trim().to_string();
+                            this.http_set_transport(
+                                tab_id,
+                                move |transport| transport.client_cert_path = value,
+                                cx,
+                            );
+                        },
+                        cx,
+                    )
+                    .small()
+                    .w(px(320.));
+                    agent_surface::sync_surface_input_value(
+                        &key_input,
+                        &transport.client_key_path,
+                        None,
+                        window,
+                        cx,
+                    );
+                    let key_field = agent_surface::surface_input(
+                        "http-transport-client-key-input",
+                        tr("app.http.settings_client_key"),
+                        key_input,
+                        true,
+                        2048,
+                        move |this, text, _window, cx| {
+                            let value = text.trim().to_string();
+                            this.http_set_transport(
+                                tab_id,
+                                move |transport| transport.client_key_path = value,
+                                cx,
+                            );
+                        },
+                        cx,
+                    )
+                    .small()
+                    .w(px(320.));
                     this.child(http_settings_row(
                         tr("app.http.settings_timeout"),
                         tr("app.http.settings_timeout_help"),
-                        Input::new(&timeout_input)
-                            .small()
-                            .w(px(120.))
-                            .into_any_element(),
+                        timeout_field.into_any_element(),
                         colors,
                     ))
                     .child(http_settings_row(
                         tr("app.http.settings_proxy"),
                         tr("app.http.settings_proxy_help"),
-                        Input::new(&proxy_input)
-                            .small()
-                            .w(px(320.))
-                            .into_any_element(),
+                        proxy_field.into_any_element(),
                         colors,
                     ))
                     .child(http_settings_row(
                         tr("app.http.settings_client_cert"),
                         tr("app.http.settings_client_cert_help"),
-                        Input::new(&cert_input)
-                            .small()
-                            .w(px(320.))
-                            .into_any_element(),
+                        cert_field.into_any_element(),
                         colors,
                     ))
                     .child(http_settings_row(
                         tr("app.http.settings_client_key"),
                         tr("app.http.settings_client_key_help"),
-                        Input::new(&key_input)
-                            .small()
-                            .w(px(320.))
-                            .into_any_element(),
+                        key_field.into_any_element(),
                         colors,
                     ))
                     .child(http_settings_row(
                         tr("app.http.settings_follow_redirects"),
                         tr("app.http.settings_follow_redirects_help"),
-                        switch_row(
-                            ("http-transport-follow-redirects", tab_id.0),
+                        agent_surface::surface_switch(
+                            "http-transport-follow-redirects",
+                            tr("app.http.settings_follow_redirects"),
                             transport.follow_redirects,
+                            true,
+                            move |this, checked, _window, cx| {
+                                this.http_set_transport(
+                                    tab_id,
+                                    move |transport| transport.follow_redirects = checked,
+                                    cx,
+                                );
+                            },
+                            cx,
                         )
-                        .on_click(cx.listener(move |this, checked, _, cx| {
-                            this.http_set_transport(
-                                tab_id,
-                                move |transport| transport.follow_redirects = *checked,
-                                cx,
-                            );
-                        }))
+                        .small()
+                        .color(colors.success)
                         .into_any_element(),
                         colors,
                     ))
                     .child(http_settings_row(
                         tr("app.http.settings_verify_tls"),
                         tr("app.http.settings_verify_tls_help"),
-                        switch_row(
-                            ("http-transport-verify-tls", tab_id.0),
+                        agent_surface::surface_switch(
+                            "http-transport-verify-tls",
+                            tr("app.http.settings_verify_tls"),
                             transport.verify_tls,
+                            true,
+                            move |this, checked, _window, cx| {
+                                this.http_set_transport(
+                                    tab_id,
+                                    move |transport| transport.verify_tls = checked,
+                                    cx,
+                                );
+                            },
+                            cx,
                         )
-                        .on_click(cx.listener(move |this, checked, _, cx| {
-                            this.http_set_transport(
-                                tab_id,
-                                move |transport| transport.verify_tls = *checked,
-                                cx,
-                            );
-                        }))
+                        .small()
+                        .color(colors.success)
                         .into_any_element(),
                         colors,
                     ))
                     .child(http_settings_row(
                         tr("app.http.settings_cookie_jar"),
                         tr("app.http.settings_cookie_jar_help"),
-                        switch_row(
-                            ("http-transport-cookie-jar", tab_id.0),
+                        agent_surface::surface_switch(
+                            "http-transport-cookie-jar",
+                            tr("app.http.settings_cookie_jar"),
                             transport.use_cookie_jar,
+                            true,
+                            move |this, checked, _window, cx| {
+                                this.http_set_transport(
+                                    tab_id,
+                                    move |transport| transport.use_cookie_jar = checked,
+                                    cx,
+                                );
+                            },
+                            cx,
                         )
-                        .on_click(cx.listener(move |this, checked, _, cx| {
-                            this.http_set_transport(
-                                tab_id,
-                                move |transport| transport.use_cookie_jar = *checked,
-                                cx,
-                            );
-                        }))
+                        .small()
+                        .color(colors.success)
                         .into_any_element(),
                         colors,
                     ))
@@ -7554,19 +7938,22 @@ fn http_request_content(
                 .child(http_settings_row(
                     tr("app.http.cookie_manage"),
                     tr("app.http.cookie_jar_help"),
-                    Button::new(("http-cookie-manage-settings", tab_id.0))
-                        .debug_selector(move || {
-                            format!("http-cookie-manage-settings:{}", tab_id.0)
-                        })
-                        .label(tr("app.http.cookie_manage_action"))
-                        .xsmall()
-                        .ghost()
-                        .on_click(cx.listener(|this, _, window, cx| {
+                    agent_surface::surface_button(
+                        "http-cookie-manage-settings",
+                        tr("app.http.cookie_manage_action"),
+                        |this, window, cx| {
                             this.http_env_manager_open_modal(window, cx);
                             this.http_env_sidebar = HttpEnvSidebarSection::Cookies;
                             cx.notify();
-                        }))
-                        .into_any_element(),
+                        },
+                        cx,
+                    )
+                    .debug_selector(move || {
+                        format!("http-cookie-manage-settings:{}", tab_id.0)
+                    })
+                    .xsmall()
+                    .ghost()
+                    .into_any_element(),
                     colors,
                 ))
         }
@@ -8448,16 +8835,30 @@ fn http_response_panel(
             bar.child(http_console_clear_button(tab_id, cx))
         })
         .when(section == HttpResponseSection::Cookies, |bar| {
+            let cookie_manage_key = agent_surface::register_surface_button(
+                format!("http-cookie-manage:{}", tab_id.0),
+                tr("app.http.cookie_manage"),
+                true,
+                move |this, window, cx| {
+                    this.http_env_manager_open_modal(window, cx);
+                    this.http_env_sidebar = HttpEnvSidebarSection::Cookies;
+                    cx.notify();
+                },
+                cx,
+            );
             bar.child(
                 Button::new(("http-cookie-manage", tab_id.0))
                     .debug_selector(move || format!("http-cookie-manage:{}", tab_id.0))
                     .label(tr("app.http.cookie_manage"))
                     .xsmall()
                     .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.http_env_manager_open_modal(window, cx);
-                        this.http_env_sidebar = HttpEnvSidebarSection::Cookies;
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &cookie_manage_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                     })),
             )
         })
@@ -8703,7 +9104,63 @@ fn http_response_panel(
                     }
                     menu
                 });
+            let response_search_toggle_key = agent_surface::register_surface_button(
+                format!("http-response-search-toggle:{}", tab_id.0),
+                tr("app.placeholder.search"),
+                true,
+                move |this, window, cx| {
+                    this.http_response_search_show(tab_id, window, cx);
+                },
+                cx,
+            );
             let search_controls = search_bar.map(|bar| {
+                let response_search_has_matches = bar.has_matches;
+                let response_search_case_key = agent_surface::register_surface_button(
+                    format!("http-response-search-case:{}", tab_id.0),
+                    tr("app.http.match_case"),
+                    true,
+                    move |this, _, cx| {
+                        this.http_response_search_toggle_case(tab_id, cx);
+                    },
+                    cx,
+                );
+                let response_search_prev_key = agent_surface::register_surface_button(
+                    format!("http-response-search-prev:{}", tab_id.0),
+                    tr("app.editor.find.previous"),
+                    response_search_has_matches,
+                    move |this, _, cx| {
+                        if let Some(editor) = this.http_response_body_inputs.get(&tab_id).cloned() {
+                            editor.update(cx, |editor, cx| {
+                                editor.previous_search_match(cx);
+                            });
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                );
+                let response_search_next_key = agent_surface::register_surface_button(
+                    format!("http-response-search-next:{}", tab_id.0),
+                    tr("app.editor.find.next"),
+                    response_search_has_matches,
+                    move |this, _, cx| {
+                        if let Some(editor) = this.http_response_body_inputs.get(&tab_id).cloned() {
+                            editor.update(cx, |editor, cx| {
+                                editor.next_search_match(cx);
+                            });
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                );
+                let response_search_close_key = agent_surface::register_surface_button(
+                    format!("http-response-search-close:{}", tab_id.0),
+                    tr("app.editor.find.close"),
+                    true,
+                    move |this, window, cx| {
+                        this.http_response_search_close(tab_id, window, cx);
+                    },
+                    cx,
+                );
                 h_flex()
                     .debug_selector(move || format!("http-response-search:{}", tab_id.0))
                     .gap_1()
@@ -8723,8 +9180,13 @@ fn http_response_panel(
                             .icon(IconName::CaseSensitive)
                             .selected(bar.case_sensitive)
                             .toggled(bar.case_sensitive)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.http_response_search_toggle_case(tab_id, cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &response_search_case_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
                             })),
                     )
                     .child(
@@ -8736,15 +9198,13 @@ fn http_response_panel(
                             .ghost()
                             .icon(IconName::ChevronLeft)
                             .disabled(!bar.has_matches)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(editor) =
-                                    this.http_response_body_inputs.get(&tab_id).cloned()
-                                {
-                                    editor.update(cx, |editor, cx| {
-                                        editor.previous_search_match(cx);
-                                    });
-                                }
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &response_search_prev_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
                             })),
                     )
                     .child(
@@ -8756,15 +9216,13 @@ fn http_response_panel(
                             .ghost()
                             .icon(IconName::ChevronRight)
                             .disabled(!bar.has_matches)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(editor) =
-                                    this.http_response_body_inputs.get(&tab_id).cloned()
-                                {
-                                    editor.update(cx, |editor, cx| {
-                                        editor.next_search_match(cx);
-                                    });
-                                }
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &response_search_next_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
                             })),
                     )
                     .child(
@@ -8784,7 +9242,12 @@ fn http_response_panel(
                             .ghost()
                             .icon(IconName::Close)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.http_response_search_close(tab_id, window, cx);
+                                this.run_surface_handler(
+                                    &response_search_close_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
                             })),
                     )
             });
@@ -8816,6 +9279,22 @@ fn http_response_panel(
                         ))
                         .child(format_trigger)
                         .when_some(preview_kind, |this, _| {
+                            let preview_toggle_key = agent_surface::register_surface_button(
+                                format!("http-response-preview-toggle:{}", tab_id.0),
+                                if preview_active {
+                                    tr("app.http.preview_source")
+                                } else {
+                                    tr("app.http.preview")
+                                },
+                                true,
+                                move |this, _, cx| {
+                                    if !this.http_response_preview.remove(&tab_id) {
+                                        this.http_response_preview.insert(tab_id);
+                                    }
+                                    cx.notify();
+                                },
+                                cx,
+                            );
                             this.child(
                                 Button::new(("http-response-preview-toggle", tab_id.0))
                                     .debug_selector(move || {
@@ -8829,11 +9308,13 @@ fn http_response_panel(
                                     .xsmall()
                                     .ghost()
                                     .selected(preview_active)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.http_response_preview.remove(&tab_id) {
-                                            this.http_response_preview.insert(tab_id);
-                                        }
-                                        cx.notify();
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.run_surface_handler(
+                                            &preview_toggle_key,
+                                            &serde_json::Value::Null,
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                         })
@@ -8848,7 +9329,12 @@ fn http_response_panel(
                                 .ghost()
                                 .icon(IconName::Search)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.http_response_search_show(tab_id, window, cx);
+                                    this.run_surface_handler(
+                                        &response_search_toggle_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         ),
                 )
@@ -10832,24 +11318,24 @@ impl NavicatMain {
                         .gap_3()
                         .child(swap_button)
                         .child(
-                            Button::new(SharedString::from(format!(
-                                "http-script-manage-{phase}-{}",
-                                tab_id.0
-                            )))
+                            agent_surface::surface_button(
+                                format!("http-script-manage-{phase}-{}", tab_id.0),
+                                tr("app.http.script_library_manage"),
+                                |this, window, cx| {
+                                    this.http_script_library_open_modal(
+                                        fluxdb_core::HttpScriptKind::Request,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                                cx,
+                            )
                             .debug_selector({
                                 let selector = format!("http-script-manage:{phase}:{}", tab_id.0);
                                 move || selector.clone()
                             })
-                            .label(tr("app.http.script_library_manage"))
                             .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.http_script_library_open_modal(
-                                fluxdb_core::HttpScriptKind::Request,
-                                window,
-                                cx,
-                            );
-                            })),
+                            .ghost(),
                         )
                 }
             });
@@ -11023,10 +11509,18 @@ impl NavicatMain {
                 }),
             )
         });
-        let library_button = Button::new(SharedString::from(format!(
-            "http-script-library-{phase}-{}",
-            tab_id.0
-        )))
+        let library_button = agent_surface::surface_button(
+            format!("http-script-library-{phase}-{}", tab_id.0),
+            tr("app.http.script_library_button"),
+            |this, window, cx| {
+                this.http_script_library_open_modal(
+                    fluxdb_core::HttpScriptKind::Request,
+                    window,
+                    cx,
+                );
+            },
+            cx,
+        )
         .debug_selector({
             let selector = if is_post {
                 format!("http-script-library-open:post:{}", tab_id.0)
@@ -11035,16 +11529,8 @@ impl NavicatMain {
             };
             move || selector.clone()
         })
-        .label(tr("app.http.script_library_button"))
         .small()
-        .ghost()
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.http_script_library_open_modal(
-                                fluxdb_core::HttpScriptKind::Request,
-                                window,
-                                cx,
-                            );
-        }));
+        .ghost();
         // 顶部工具栏：添加脚本、脚本库入口；下方是按执行顺序排列的条目。
         let toolbar = div()
             .flex()
@@ -11071,16 +11557,16 @@ impl NavicatMain {
                         .child(tr("app.http.script_empty_hint")),
                 )
                 .child(
-                    Button::new(SharedString::from(format!(
-                        "http-script-empty-custom-{phase}-{}",
-                        tab_id.0
-                    )))
-                    .label(tr("app.http.script_add_custom"))
+                    agent_surface::surface_button(
+                        format!("http-script-empty-custom-{phase}-{}", tab_id.0),
+                        tr("app.http.script_add_custom"),
+                        move |this, window, cx| {
+                            this.http_script_add_inline(tab_id, is_post, window, cx);
+                        },
+                        cx,
+                    )
                     .small()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.http_script_add_inline(tab_id, is_post, window, cx);
-                    })),
+                    .outline(),
                 )
         });
         let folder_hint = (!self
@@ -12730,13 +13216,14 @@ impl NavicatMain {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("http-param-bulk-cancel")
-                                    .debug_selector(|| "http-param-bulk-cancel".to_string())
-                                    .label(tr("app.common.cancel"))
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.http_param_bulk_cancel(cx)
-                                    })),
+                                agent_surface::surface_button(
+                                    "http-param-bulk-cancel",
+                                    tr("app.common.cancel"),
+                                    |this, _, cx| this.http_param_bulk_cancel(cx),
+                                    cx,
+                                )
+                                .debug_selector(|| "http-param-bulk-cancel".to_string())
+                                .small(),
                             )
                             .child(
                                 Button::new("http-param-bulk-confirm")
@@ -13237,17 +13724,19 @@ impl NavicatMain {
         cx: &mut Context<Self>,
     ) -> Div {
         let tab_key = tab.as_str();
-        let bulk = Button::new(SharedString::from(format!(
-            "http-folder-settings-bulk-{tab_key}"
-        )))
+        let bulk = agent_surface::surface_button_content(
+            format!("http-folder-settings-bulk-{tab_key}"),
+            tr("app.http.raw"),
+            move |this, window, cx| {
+                this.http_folder_settings_toggle_raw(tab, window, cx);
+            },
+            cx,
+        )
         .debug_selector(move || format!("http-folder-settings-bulk:{tab_key}"))
         .xsmall()
         .ghost()
         .tooltip(tr("app.http.raw"))
-        .child(app_icon(AppIcon::AlignLeft, 13., colors.muted))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.http_folder_settings_toggle_raw(tab, window, cx);
-        }));
+        .child(app_icon(AppIcon::AlignLeft, 13., colors.muted));
         let mut table = div()
             .flex()
             .flex_col()
@@ -13590,18 +14079,21 @@ impl NavicatMain {
         );
 
         let headers_panel = if draft.headers_raw {
-            let table_button = Button::new("http-folder-settings-table-headers")
-                .debug_selector(|| "http-folder-settings-table:headers".to_string())
-                .xsmall()
-                .ghost()
-                .label(tr("app.http.header_table"))
-                .on_click(cx.listener(|this, _, window, cx| {
+            let table_button = agent_surface::surface_button(
+                "http-folder-settings-table-headers",
+                tr("app.http.header_table"),
+                |this, window, cx| {
                     this.http_folder_settings_toggle_raw(
                         HttpFolderSettingsTab::Headers,
                         window,
                         cx,
                     );
-                }));
+                },
+                cx,
+            )
+            .debug_selector(|| "http-folder-settings-table:headers".to_string())
+            .xsmall()
+            .ghost();
             div()
                 .debug_selector(|| "http-folder-settings-headers".to_string())
                 .flex()
@@ -13655,18 +14147,21 @@ impl NavicatMain {
                 )
         };
         let variables_panel = if draft.variables_raw {
-            let table_button = Button::new("http-folder-settings-table-variables")
-                .debug_selector(|| "http-folder-settings-table:variables".to_string())
-                .xsmall()
-                .ghost()
-                .label(tr("app.http.header_table"))
-                .on_click(cx.listener(|this, _, window, cx| {
+            let table_button = agent_surface::surface_button(
+                "http-folder-settings-table-variables",
+                tr("app.http.header_table"),
+                |this, window, cx| {
                     this.http_folder_settings_toggle_raw(
                         HttpFolderSettingsTab::Variables,
                         window,
                         cx,
                     );
-                }));
+                },
+                cx,
+            )
+            .debug_selector(|| "http-folder-settings-table:variables".to_string())
+            .xsmall()
+            .ghost();
             div()
                 .debug_selector(|| "http-folder-settings-variables".to_string())
                 .flex()
@@ -14100,10 +14595,13 @@ impl NavicatMain {
             .justify_end()
             .gap_2()
             .child(
-                Button::new("http-folder-settings-cancel")
-                    .label(tr("app.common.cancel"))
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.http_folder_settings_cancel(cx))),
+                agent_surface::surface_button(
+                    "http-folder-settings-cancel",
+                    tr("app.common.cancel"),
+                    |this, _, cx| this.http_folder_settings_cancel(cx),
+                    cx,
+                )
+                .small(),
             )
             .child(
                 Button::new("http-folder-settings-save")
@@ -14538,10 +15036,13 @@ impl NavicatMain {
                     .child(SharedString::from(summary)),
             )
             .child(
-                Button::new("http-export-cancel")
-                    .label(tr("app.common.cancel"))
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.http_export_close(cx))),
+                agent_surface::surface_button(
+                    "http-export-cancel",
+                    tr("app.common.cancel"),
+                    |this, _, cx| this.http_export_close(cx),
+                    cx,
+                )
+                .small(),
             )
             .child(
                 Button::new("http-export-run")
@@ -14978,14 +15479,17 @@ impl NavicatMain {
                 active_tab == HttpImportParamsTab::Variables,
                 |this| {
                     this.child(
-                        Button::new("http-import-params-add")
-                            .debug_selector(|| "http-import-params-add".to_string())
-                            .label(tr("app.http.import_params_add"))
-                            .xsmall()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        agent_surface::surface_button(
+                            "http-import-params-add",
+                            tr("app.http.import_params_add"),
+                            |this, window, cx| {
                                 this.http_import_add_param_row(window, cx);
-                            })),
+                            },
+                            cx,
+                        )
+                        .debug_selector(|| "http-import-params-add".to_string())
+                        .xsmall()
+                        .ghost(),
                     )
                 },
             );
@@ -16829,6 +17333,7 @@ impl NavicatMain {
             )
             .child(
                 Button::new("http-import-cancel")
+                    .debug_selector(|| "http-import-cancel".to_string())
                     .label(tr("app.common.cancel"))
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.http_import_close(cx))),
@@ -17084,12 +17589,13 @@ impl NavicatMain {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("http-cookie-cancel")
-                                    .label(tr("app.common.cancel"))
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.http_cookie_cancel(cx)
-                                    })),
+                                agent_surface::surface_button(
+                                    "http-cookie-cancel",
+                                    tr("app.common.cancel"),
+                                    |this, _, cx| this.http_cookie_cancel(cx),
+                                    cx,
+                                )
+                                .small(),
                             )
                             .child(
                                 Button::new("http-cookie-save")
@@ -17292,12 +17798,13 @@ impl NavicatMain {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("http-case-cancel")
-                                    .label(tr("app.common.cancel"))
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.http_case_dialog_cancel(cx)
-                                    })),
+                                agent_surface::surface_button(
+                                    "http-case-cancel",
+                                    tr("app.common.cancel"),
+                                    |this, _, cx| this.http_case_dialog_cancel(cx),
+                                    cx,
+                                )
+                                .small(),
                             )
                             .child(
                                 Button::new("http-case-confirm")
@@ -18826,14 +19333,17 @@ impl NavicatMain {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("http-history-clear-cancel")
-                                    .debug_selector(|| "http-history-clear-cancel".into())
-                                    .label(tr("app.common.cancel"))
-                                    .w(px(78.))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                agent_surface::surface_button(
+                                    "http-history-clear-cancel",
+                                    tr("app.common.cancel"),
+                                    |this, _, cx| {
                                         this.cancel_clear_http_history(cx);
                                         cx.stop_propagation();
-                                    })),
+                                    },
+                                    cx,
+                                )
+                                .debug_selector(|| "http-history-clear-cancel".into())
+                                .w(px(78.)),
                             )
                             .child(
                                 Button::new("http-history-clear-confirm")
@@ -21558,7 +22068,6 @@ impl NavicatMain {
 
     fn cancel_http_request(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         if self.http_send_tasks.remove(&tab_id).is_none() {
-            self.cancel_ai_http_page_for_tab(tab_id, "http_page_cancelled");
             return;
         }
         if let Some(cancel) = self.http_stream_cancel.remove(&tab_id) {
@@ -22012,7 +22521,6 @@ impl NavicatMain {
                     );
                 }
                 Err(error) => {
-                    this.cancel_ai_http_page_for_tab(tab_id, "http_page_failed");
                     this.show_message(
                         tr("app.http.scripts_error").replace("%{message}", error.message()),
                         AppMessageKind::Error,

@@ -262,6 +262,16 @@ fn mongo_server_panel_content(
         })
         .unwrap_or(0);
     let action_busy = this.mongo_server_panel_action_busy(tab_id);
+    let busy = panel.loading || action_busy;
+    let refresh_key = agent_surface::register_surface_button(
+        "mongo-server-panel-refresh",
+        "刷新 MongoDB 服务器状态",
+        !busy,
+        move |this, _window, cx| {
+            this.start_mongo_server_panel_load(tab_id, cx);
+        },
+        cx,
+    );
 
     div()
         .id("mongo-server-panel")
@@ -339,35 +349,35 @@ fn mongo_server_panel_content(
                         "mongo-server-panel-refresh",
                         AppIcon::Refresh,
                         tr("app.mongo_server_panel.refresh").to_string(),
-                        false,
+                        busy,
                         colors,
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.start_mongo_server_panel_load(tab_id, cx);
-                            cx.stop_propagation();
+                        cx.listener({
+                            let refresh_key = refresh_key.clone();
+                            move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &refresh_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }
                         }),
                     ),
                 )
-                .child(
-                    server_toggle(
-                        ("mongo-server-panel-auto", tab_id.0),
-                        tr("app.mongo_server_panel.auto_refresh").to_string(),
-                        panel.auto_refresh,
-                        colors,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            let enabled = this
-                                .mongo_server_panel_state_for(tab_id)
-                                .is_some_and(|panel| !panel.auto_refresh);
-                            this.set_mongo_server_panel_auto_refresh(tab_id, enabled, cx);
-                            cx.stop_propagation();
-                        }),
-                    ),
-                ),
+                .child(server_switch(
+                    "mongo-server-panel-auto-refresh",
+                    tr("app.mongo_server_panel.auto_refresh"),
+                    panel.auto_refresh,
+                    colors,
+                    move |this, enabled, cx| {
+                        this.set_mongo_server_panel_auto_refresh(tab_id, enabled, cx);
+                    },
+                    cx,
+                )),
         )
         .child(mongo_server_panel_subtabs(tab_id, panel, colors, cx))
         .when_some(panel.error.clone(), |this, error| {
@@ -403,13 +413,18 @@ fn mongo_server_panel_content(
                             "mongo-server-panel-retry",
                             AppIcon::Refresh,
                             tr("app.mongo_server_panel.retry").to_string(),
-                            false,
+                            busy,
                             colors,
                         )
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.start_mongo_server_panel_load(tab_id, cx);
+                            cx.listener(move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &refresh_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
                                 cx.stop_propagation();
                             }),
                         ),
@@ -437,7 +452,9 @@ fn mongo_server_panel_content(
                 }),
         )
         .when_some(this.mongo_server_kill_confirm.clone(), |this, confirm| {
-            this.child(mongo_server_kill_modal(confirm, colors, cx))
+            this.child(agent_surface::surface_modal(cx, |cx| {
+                mongo_server_kill_modal(confirm, colors, cx)
+            }))
         })
 }
 
@@ -474,72 +491,47 @@ fn mongo_server_panel_subtabs(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let item = |tab: MongoServerTab, label: String| {
-        let active = panel.active_tab == tab;
-        let debug_subtab =
-            format!("mongo-server-panel-subtab-{}-{}", tab_id.0, mongo_server_tab_index(tab));
-        div()
-            .id(gpui::ElementId::Name(
-                format!("mongo-server-panel-subtab-{}-{}", tab_id.0, mongo_server_tab_index(tab))
-                    .into(),
-            ))
-            .debug_selector(move || debug_subtab.clone())
-            .h_full()
-            .px_3()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(ui_text_size(12.))
-            .font_weight(if active {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::NORMAL
-            })
-            .text_color(if active { colors.text } else { colors.muted })
-            .border_b_2()
-            .border_color(if active { colors.info } else { colors.border_soft })
-            .hover(move |style| style.bg(colors.hover))
-            .child(label)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.dispatch(
-                        AppCommand::SetMongoServerPanelTab { tab_id, tab },
-                        cx,
-                    );
-                    cx.stop_propagation();
-                }),
-            )
-    };
+    let tabs = [
+        MongoServerTab::Overview,
+        MongoServerTab::Operations,
+        MongoServerTab::Performance,
+    ];
+    let selected = tabs
+        .iter()
+        .position(|tab| *tab == panel.active_tab)
+        .unwrap_or(0);
+    let labels: Vec<SharedString> = tabs
+        .iter()
+        .map(|tab| match tab {
+            MongoServerTab::Overview => tr("app.mongo_server_panel.tab.overview"),
+            MongoServerTab::Operations => tr("app.mongo_server_panel.tab.operations"),
+            MongoServerTab::Performance => tr("app.mongo_server_panel.tab.performance"),
+        })
+        .collect();
+    let tab_bar = agent_surface::surface_tab_bar(
+        format!("mongo-server-panel-tabs:{}", tab_id.0),
+        &labels,
+        selected,
+        true,
+        move |this, index, _window, cx| {
+            if let Some(tab) = tabs.get(index).copied() {
+                this.dispatch(AppCommand::SetMongoServerPanelTab { tab_id, tab }, cx);
+            }
+        },
+        cx,
+    )
+    .underline()
+    .small();
+
     div()
         .h(px(36.))
         .flex_none()
         .px_4()
         .flex()
         .items_center()
-        .gap_1()
         .border_b_1()
         .border_color(colors.border)
-        .child(item(
-            MongoServerTab::Overview,
-            tr("app.mongo_server_panel.tab.overview").to_string(),
-        ))
-        .child(item(
-            MongoServerTab::Operations,
-            tr("app.mongo_server_panel.tab.operations").to_string(),
-        ))
-        .child(item(
-            MongoServerTab::Performance,
-            tr("app.mongo_server_panel.tab.performance").to_string(),
-        ))
-}
-
-fn mongo_server_tab_index(tab: MongoServerTab) -> u8 {
-    match tab {
-        MongoServerTab::Overview => 0,
-        MongoServerTab::Operations => 1,
-        MongoServerTab::Performance => 2,
-    }
+        .child(tab_bar)
 }
 
 fn mongo_server_overview_view(
@@ -741,27 +733,19 @@ fn mongo_server_operations_view(
                 colors,
             ))
             .child(div().flex_1())
-            .child(
-                server_toggle(
-                    ("mongo-server-panel-only-slow", tab_id.0),
-                    tr("app.mongo_server_panel.only_slow").to_string(),
-                    panel.only_slow,
-                    colors,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        let only_slow = this
-                            .mongo_server_panel_state_for(tab_id)
-                            .is_some_and(|panel| !panel.only_slow);
-                        this.dispatch(
-                            AppCommand::SetMongoServerPanelOnlySlow { tab_id, only_slow },
-                            cx,
-                        );
-                        cx.stop_propagation();
-                    }),
-                ),
-            ),
+            .child(server_switch(
+                "mongo-server-panel-only-slow",
+                tr("app.mongo_server_panel.only_slow"),
+                panel.only_slow,
+                colors,
+                move |this, only_slow, cx| {
+                    this.dispatch(
+                        AppCommand::SetMongoServerPanelOnlySlow { tab_id, only_slow },
+                        cx,
+                    );
+                },
+                cx,
+            )),
     );
     let operations = panel.visible_operations();
     if operations.is_empty() {

@@ -652,6 +652,22 @@ fn theme_editor_dialog(
     cx: &mut Context<NavicatMain>,
 ) -> Option<gpui::AnyElement> {
     let dialog = dialog.as_ref()?;
+    let dialog_title = if dialog.editing.is_some() {
+        tr("app.settings.appearance.theme_edit_title")
+    } else {
+        tr("app.settings.appearance.theme_editor_title")
+    };
+    let close_key = agent_surface::register_surface_dialog(
+        "theme-editor",
+        dialog_title.clone(),
+        |this, _, cx| this.close_theme_editor(cx),
+        cx,
+    );
+    let json_toggle_label = if dialog.json_view {
+        tr("app.settings.appearance.theme_form_view")
+    } else {
+        tr("app.settings.appearance.theme_json_view")
+    };
     let mask = div()
         .absolute()
         .top_0()
@@ -668,9 +684,17 @@ fn theme_editor_dialog(
         .justify_center()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.close_theme_editor(cx);
-                cx.stop_propagation();
+            cx.listener({
+                let close_key = close_key.clone();
+                move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &close_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }
             }),
         );
 
@@ -688,7 +712,18 @@ fn theme_editor_dialog(
         div()
             .w_full()
             .h(px(420.))
-            .child(Textarea::new(&dialog.json_input).h_full())
+            .child(
+                agent_surface::surface_textarea(
+                    "theme-editor-json",
+                    tr("app.settings.appearance.theme_json_view"),
+                    dialog.json_input.clone(),
+                    true,
+                    50_000,
+                    |_this, _text, _window, cx| cx.notify(),
+                    cx,
+                )
+                .h_full(),
+            )
             .into_any_element()
     } else {
         div()
@@ -758,8 +793,13 @@ fn theme_editor_dialog(
             MouseButton::Left,
             cx.listener(|_, _, _, cx| cx.stop_propagation()),
         )
-        .on_action(cx.listener(|this, _: &CancelDialog, _, cx| {
-            this.close_theme_editor(cx);
+        .on_action(cx.listener(move |this, _: &CancelDialog, window, cx| {
+            this.run_surface_handler(
+                &close_key,
+                &serde_json::Value::Null,
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }))
         .child(
@@ -774,18 +814,18 @@ fn theme_editor_dialog(
                     div()
                         .text_size(ui_text_size(14.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(if dialog.editing.is_some() {
-                            tr("app.settings.appearance.theme_edit_title")
-                        } else {
-                            tr("app.settings.appearance.theme_editor_title")
-                        }),
+                        .child(dialog_title.clone()),
                 )
                 .child(
-                    Button::new("theme-editor-close")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .on_click(cx.listener(|this, _, _, cx| this.close_theme_editor(cx))),
+                    agent_surface::surface_button_content(
+                        "theme-editor-close",
+                        tr("app.common.close"),
+                        |this, _, cx| this.close_theme_editor(cx),
+                        cx,
+                    )
+                    .small()
+                    .ghost()
+                    .icon(IconName::Close),
                 ),
         )
         .child(
@@ -807,7 +847,15 @@ fn theme_editor_dialog(
                             div()
                                 .flex_1()
                                 .debug_selector(|| "theme-editor-name".into())
-                                .child(Input::new(&dialog.name_input)),
+                                .child(agent_surface::surface_input(
+                                    "theme-editor-name",
+                                    tr("app.settings.appearance.theme_name"),
+                                    dialog.name_input.clone(),
+                                    true,
+                                    200,
+                                    |_this, _text, _window, cx| cx.notify(),
+                                    cx,
+                                )),
                         )
                         .child(
                             div()
@@ -815,30 +863,36 @@ fn theme_editor_dialog(
                                 .items_center()
                                 .gap_1()
                                 .child(
-                                    Button::new("theme-editor-light")
-                                        .small()
-                                        .label(tr("app.settings.appearance.theme_light_variant"))
-                                        .when(dialog.mode == ThemeMode::Light, |button| {
-                                            button.primary()
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    agent_surface::surface_button(
+                                        "theme-editor-light",
+                                        tr("app.settings.appearance.theme_light_variant"),
+                                        |this, window, cx| {
                                             this.set_theme_editor_mode(
                                                 ThemeMode::Light,
                                                 window,
                                                 cx,
-                                            )
-                                        })),
+                                            );
+                                        },
+                                        cx,
+                                    )
+                                    .small()
+                                    .when(dialog.mode == ThemeMode::Light, |button| {
+                                        button.primary()
+                                    }),
                                 )
                                 .child(
-                                    Button::new("theme-editor-dark")
-                                        .small()
-                                        .label(tr("app.settings.appearance.theme_dark_variant"))
-                                        .when(dialog.mode == ThemeMode::Dark, |button| {
-                                            button.primary()
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_theme_editor_mode(ThemeMode::Dark, window, cx)
-                                        })),
+                                    agent_surface::surface_button(
+                                        "theme-editor-dark",
+                                        tr("app.settings.appearance.theme_dark_variant"),
+                                        |this, window, cx| {
+                                            this.set_theme_editor_mode(ThemeMode::Dark, window, cx);
+                                        },
+                                        cx,
+                                    )
+                                    .small()
+                                    .when(dialog.mode == ThemeMode::Dark, |button| {
+                                        button.primary()
+                                    }),
                                 ),
                         ),
                 )
@@ -872,16 +926,13 @@ fn theme_editor_dialog(
                 .items_center()
                 .justify_between()
                 .child(
-                    Button::new("theme-editor-json-toggle")
-                        .small()
-                        .label(if dialog.json_view {
-                            tr("app.settings.appearance.theme_form_view")
-                        } else {
-                            tr("app.settings.appearance.theme_json_view")
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_theme_editor_json(window, cx)
-                        })),
+                    agent_surface::surface_button(
+                        "theme-editor-json-toggle",
+                        json_toggle_label,
+                        |this, window, cx| this.toggle_theme_editor_json(window, cx),
+                        cx,
+                    )
+                    .small(),
                 )
                 .child(
                     div()
@@ -889,12 +940,13 @@ fn theme_editor_dialog(
                         .items_center()
                         .gap_2()
                         .child(
-                            Button::new("theme-editor-cancel")
-                                .small()
-                                .label(tr("app.common.cancel"))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.close_theme_editor(cx)),
-                                ),
+                            agent_surface::surface_button(
+                                "theme-editor-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| this.close_theme_editor(cx),
+                                cx,
+                            )
+                            .small(),
                         )
                         .child(
                             Button::new("theme-editor-save")

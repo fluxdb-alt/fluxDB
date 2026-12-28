@@ -12,18 +12,6 @@ pub enum AppCommand {
         parent: Option<ObjectPath>,
         objects: Vec<ObjectSummary>,
     },
-    LoadAiTableColumns(ObjectPath),
-    RememberAiTableObject(ObjectPath),
-    BeginAiTableQuery {
-        tab_id: TabId,
-        limit: u64,
-    },
-    LoadAiTablePage {
-        tab_id: TabId,
-        generation: u64,
-        object: ObjectPath,
-        query: AiTableQuery,
-    },
     AiConversation(AiConversationCommand),
     PrepareBackup {
         request: BackupRequest,

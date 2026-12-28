@@ -34,8 +34,11 @@ oracledb = { path = "crates/oracledb" }
 [profile.dev]
 opt-level = 1
 
+# 依赖只保留行号调试信息：完整 DWARF 是 target/debug 体积的主要来源，关闭后
+# 构建更快、占用更小；第三方依赖帧仍保留 文件:行号 回溯。本仓库代码保持默认。
 [profile.dev.package."*"]
 opt-level = 3
+debug = "line-tables-only"
 
 [workspace.dependencies]
 sqlparser = { version = "0.62.0", features = ["visitor"] }

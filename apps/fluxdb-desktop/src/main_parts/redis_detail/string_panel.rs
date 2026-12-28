@@ -151,6 +151,17 @@ fn redis_string_value_body(
         let detail_for_cancel = detail.clone();
         let detail_for_save = detail.clone();
         let input_for_focus = input.clone();
+        let cancel_key = agent_surface::register_surface_button(
+            "redis-string-value-cancel-edit",
+            tr("app.redis.string.cancel_edit"),
+            !applying,
+            move |this, _window, cx| {
+                if !applying {
+                    this.cancel_redis_string_edit(tab_id, detail_for_cancel.clone(), cx);
+                }
+            },
+            cx,
+        );
         return body.child(
             div()
                 .h_full()
@@ -213,14 +224,13 @@ fn redis_string_value_body(
                                 .outline()
                                 .w(px(82.))
                                 .disabled(applying)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !applying {
-                                        this.cancel_redis_string_edit(
-                                            tab_id,
-                                            detail_for_cancel.clone(),
-                                            cx,
-                                        );
-                                    }
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run_surface_handler(
+                                        &cancel_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
                                     cx.stop_propagation();
                                 })),
                         )
@@ -248,6 +258,15 @@ fn redis_string_value_body(
 
     if !loaded_all {
         // 未完整加载：展示预览 + 省略号，底部提供「加载全部」（下载已在顶栏工具栏常驻）。
+        let load_all_key = agent_surface::register_surface_button(
+            "redis-string-value-load-all",
+            tr("app.redis.load_all"),
+            true,
+            move |this, _window, cx| {
+                this.request_redis_string_value_load(tab_id, key.clone(), true, cx);
+            },
+            cx,
+        );
         return body.child(
             div()
                 .h_full()
@@ -288,11 +307,11 @@ fn redis_string_value_body(
                                 .small()
                                 .outline()
                                 .w(px(88.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.request_redis_string_value_load(
-                                        tab_id,
-                                        key.clone(),
-                                        true,
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run_surface_handler(
+                                        &load_all_key,
+                                        &serde_json::Value::Null,
+                                        window,
                                         cx,
                                     );
                                     cx.stop_propagation();
@@ -432,6 +451,15 @@ fn redis_string_edit_button(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let edit_key = agent_surface::register_surface_button(
+        "redis-string-value-edit",
+        tr("app.redis.edit"),
+        enabled,
+        move |this, window, cx| {
+            this.begin_redis_string_edit(tab_id, detail.clone(), window, cx);
+        },
+        cx,
+    );
     div()
         .h(px(24.))
         .px_1()
@@ -448,7 +476,12 @@ fn redis_string_edit_button(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
                 if enabled {
-                    this.begin_redis_string_edit(tab_id, detail.clone(), window, cx);
+                    this.run_surface_handler(
+                        &edit_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                 }
                 cx.stop_propagation();
             }),

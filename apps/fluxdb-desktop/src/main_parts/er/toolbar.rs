@@ -22,6 +22,192 @@ fn er_toolbar(
         .unwrap_or(ErLoadStatus::NotLoaded);
     let interacted = this.er_user_interacted.contains(&tab_id);
     let applied = this.er_layout_applied.contains(&tab_id);
+    let refresh_tab = tab_id;
+    let refresh_er = er.clone();
+    let refresh_key = agent_surface::register_surface_button(
+        "er-refresh",
+        tr("app.er.refresh_metadata"),
+        !this.er_refreshing.contains(&tab_id),
+        move |this, _window, cx| {
+            if this.er_refreshing.contains(&refresh_tab) {
+                return;
+            }
+            this.er_refreshing.insert(refresh_tab);
+            // 作废 app 层字段 + 关系缓存，使刷新真正重读数据库（外部删列/改列/外键变化
+            // 不残留旧结构与旧连线）。保留 er_graphs 当前可用图、坐标/视口/固定。
+            if let Some(config) = this
+                .controller
+                .connection_configs()
+                .into_iter()
+                .find(|c| c.id == refresh_er.connection_id)
+            {
+                let refs: Vec<fluxdb_core::ErTableRef> = this
+                    .er_full_tables
+                    .get(&refresh_tab)
+                    .map(|t| t.iter().map(|n| n.reference.clone()).collect())
+                    .unwrap_or_default();
+                if !refs.is_empty() {
+                    this.controller.er_columns_invalidate(&config, &refs);
+                }
+                this.controller.er_relations_invalidate(
+                    &config,
+                    &refresh_er.database,
+                    refresh_er.schema.as_deref(),
+                );
+            }
+            // 清表目录与关系缓存使重读。
+            this.er_advance_generation(refresh_tab);
+            this.er_load_tasks.remove(&refresh_tab);
+            this.er_full_tables.remove(&refresh_tab);
+            this.er_all_edges.remove(&refresh_tab);
+            this.er_relation_tasks.remove(&refresh_tab);
+            // 记录刷新开始为“加载中”，展示「刷新中…」。
+            let er = refresh_er.clone();
+            ensure_er_graph_loaded(refresh_tab, &er, this, cx);
+            cx.notify();
+        },
+        cx,
+    );
+    let zoom_out_key = agent_surface::register_surface_button(
+        "er-zoom-out",
+        tr("app.er.zoom_out"),
+        true,
+        move |this, _window, cx| {
+            this.zoom_er_around_center(tab_id, 1.0 / 1.25);
+            this.mark_er_interacted(tab_id);
+            cx.notify();
+        },
+        cx,
+    );
+    let zoom_in_key = agent_surface::register_surface_button(
+        "er-zoom-in",
+        tr("app.er.zoom_in"),
+        true,
+        move |this, _window, cx| {
+            this.zoom_er_around_center(tab_id, 1.25);
+            this.mark_er_interacted(tab_id);
+            cx.notify();
+        },
+        cx,
+    );
+    let fit_key = agent_surface::register_surface_button(
+        "er-fit",
+        tr("app.er.fit_scope"),
+        true,
+        move |this, _window, cx| {
+            this.er_fit_scope(tab_id);
+            cx.notify();
+        },
+        cx,
+    );
+    let arrange_key = agent_surface::register_surface_button(
+        "er-arrange",
+        tr("app.er.arrange_by_relations"),
+        true,
+        move |this, _window, cx| {
+            this.er_remember_layout(tab_id);
+            this.apply_er_layout(tab_id);
+            this.er_restore_initial_view(tab_id);
+            this.er_save_view_state(tab_id);
+            cx.notify();
+        },
+        cx,
+    );
+    let reset_pins_key = agent_surface::register_surface_button(
+        "er-reset-pins",
+        tr("app.er.reset_pins"),
+        true,
+        move |this, _window, cx| {
+            this.er_remember_layout(tab_id);
+            this.er_canvas.borrow_mut().er_pinned.remove(&tab_id);
+            this.apply_er_layout(tab_id);
+            this.er_restore_initial_view(tab_id);
+            this.er_save_view_state(tab_id);
+            cx.notify();
+        },
+        cx,
+    );
+    let rel_panel_key = agent_surface::register_surface_button(
+        "er-relationships",
+        tr("app.er.relationships_tooltip"),
+        true,
+        move |this, window, cx| {
+            if this.er_relationship_panel_open.contains(&tab_id) {
+                this.er_relationship_panel_open.remove(&tab_id);
+            } else {
+                this.er_relationship_panel_open.insert(tab_id);
+                this.er_relationship_panel_focus
+                    .entry(tab_id)
+                    .or_insert_with(|| cx.focus_handle())
+                    .focus(window, cx);
+            }
+            cx.notify();
+        },
+        cx,
+    );
+    let export_key = agent_surface::register_surface_button(
+        "er-export",
+        tr("app.er.export_tooltip"),
+        true,
+        move |this, window, cx| {
+            if this.er_export_open.contains(&tab_id) {
+                this.er_export_open.remove(&tab_id);
+                this.er_export_focus.remove(&tab_id);
+                this.er_export_sel.remove(&tab_id);
+            } else {
+                let focus = this
+                    .er_export_focus
+                    .entry(tab_id)
+                    .or_insert_with(|| cx.focus_handle())
+                    .clone();
+                this.er_export_open.insert(tab_id);
+                this.er_export_sel.entry(tab_id).or_insert(0);
+                focus.focus(window, cx);
+            }
+            cx.notify();
+        },
+        cx,
+    );
+    let back_key = agent_surface::register_surface_button(
+        "er-back",
+        tr("app.er.back_to_start"),
+        true,
+        move |this, _window, cx| {
+            this.er_restore_initial_view(tab_id);
+            this.mark_er_interacted(tab_id);
+            cx.notify();
+        },
+        cx,
+    );
+    let retry_conn = er.connection_id;
+    let retry_db = er.database.clone();
+    let retry_schema = er.schema.clone();
+    let rel_retry_key = agent_surface::register_surface_button(
+        "er-rel-retry",
+        tr("app.er.retry_relations"),
+        true,
+        move |this, _window, cx| {
+            if let Some(config) = this
+                .controller
+                .connection_configs()
+                .into_iter()
+                .find(|c| c.id == retry_conn)
+            {
+                this.controller.er_relations_invalidate_failed(
+                    &config,
+                    &retry_db,
+                    retry_schema.as_deref(),
+                );
+                if let Some(graph) = this.er_graphs.get_mut(&tab_id) {
+                    graph.relation_status = ErLoadStatus::NotLoaded;
+                }
+                this.er_advance_generation(tab_id);
+                this.er_relation_tasks.remove(&tab_id);
+            }
+            cx.notify();
+        },
+        cx,
+    );
 
     let accent = er_accent_color(cx);
     let mut base = div()
@@ -154,36 +340,19 @@ fn er_toolbar(
         );
         if relation_status == ErLoadStatus::Failed {
             // 关系加载失败：提供显式重试入口（作废 Failed 缓存后由 sync_er_relations 重新读取）。
-            let retry_conn = er.connection_id;
-            let retry_db = er.database.clone();
-            let retry_schema = er.schema.clone();
-            let retry_tab = tab_id;
             base = base.child(
                 Button::new(("er-rel-retry", tab_id.0))
                     .ghost()
                     .xsmall()
                     .h(px(24.))
                     .label(tr("app.er.retry_relations"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(config) = this
-                            .controller
-                            .connection_configs()
-                            .into_iter()
-                            .find(|c| c.id == retry_conn)
-                        {
-                            this.controller.er_relations_invalidate_failed(
-                                &config,
-                                &retry_db,
-                                retry_schema.as_deref(),
-                            );
-                            // 清 graph 的 Failed，使 sync_er_relations 重新发起读取。
-                            if let Some(graph) = this.er_graphs.get_mut(&retry_tab) {
-                                graph.relation_status = ErLoadStatus::NotLoaded;
-                            }
-                            this.er_advance_generation(retry_tab);
-                            this.er_relation_tasks.remove(&retry_tab);
-                        }
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &rel_retry_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                     })),
             );
         }
@@ -208,7 +377,6 @@ fn er_toolbar(
         .border_color(colors.border_soft)
         .bg(colors.panel_alt);
 
-    let rel_panel_tab = tab_id;
     tools = tools.child(
         Button::new(("er-relationships", tab_id.0))
             .ghost()
@@ -217,20 +385,17 @@ fn er_toolbar(
             .tooltip(tr("app.er.relationships_tooltip"))
             .child(app_icon(AppIcon::PanelRight, 15., colors.muted))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if this.er_relationship_panel_open.contains(&rel_panel_tab) {
-                    this.er_relationship_panel_open.remove(&rel_panel_tab);
-                } else {
-                    this.er_relationship_panel_open.insert(rel_panel_tab);
-                    this.er_relationship_panel_focus.entry(rel_panel_tab)
-                        .or_insert_with(|| cx.focus_handle()).focus(window, cx);
-                }
-                cx.notify();
+                this.run_surface_handler(
+                    &rel_panel_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
             })),
     );
 
     // 缩放控件（视图变换缩放，§六.23-24）：- / % / + / 适配当前范围。
     let zoom = this.er_canvas.borrow().er_viewports.get(&tab_id).map(|v| v.safe_scale()).unwrap_or(1.0);
-    let zoom_out_tab = tab_id;
     tools = tools.child(
         Button::new(("er-zoom-out", tab_id.0))
             .ghost()
@@ -238,9 +403,8 @@ fn er_toolbar(
             .h(px(28.))
             .tooltip(tr("app.er.zoom_out"))
             .child(app_icon(AppIcon::Minus, 15., colors.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.zoom_er_around_center(zoom_out_tab, 1.0 / 1.25);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&zoom_out_key, &serde_json::Value::Null, window, cx);
             })),
     );
     tools = tools.child(
@@ -253,7 +417,6 @@ fn er_toolbar(
             .text_color(colors.muted)
             .child(format!("{:.0}%", zoom * 100.0)),
     );
-    let zoom_in_tab = tab_id;
     tools = tools.child(
         Button::new(("er-zoom-in", tab_id.0))
             .ghost()
@@ -261,12 +424,10 @@ fn er_toolbar(
             .h(px(28.))
             .tooltip(tr("app.er.zoom_in"))
             .child(app_icon(AppIcon::Plus, 15., colors.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.zoom_er_around_center(zoom_in_tab, 1.25);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&zoom_in_key, &serde_json::Value::Null, window, cx);
             })),
     );
-    let fit_tab = tab_id;
     tools = tools.child(
         Button::new(("er-fit", tab_id.0))
             .ghost()
@@ -274,14 +435,12 @@ fn er_toolbar(
             .h(px(28.))
             .tooltip(tr("app.er.fit_scope"))
             .child(app_icon(AppIcon::Maximize, 15., colors.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.er_fit_scope(fit_tab);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&fit_key, &serde_json::Value::Null, window, cx);
             })),
     );
 
     // 导出（§十）：打开对话框，选格式生成文本导出到本地文件；另含导入 JSON。
-    let export_tab = tab_id;
     tools = tools.child(
         Button::new(("er-export", tab_id.0))
             .ghost()
@@ -291,31 +450,21 @@ fn er_toolbar(
             // 导出到文件（打开保存对话框），保留 Save 图标语义。
             .child(app_icon(AppIcon::Save, 15., colors.muted))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if this.er_export_open.contains(&export_tab) {
-                    this.er_export_open.remove(&export_tab);
-                    this.er_export_focus.remove(&export_tab);
-                    this.er_export_sel.remove(&export_tab);
-                } else {
-                    // 打开对话框并聚焦，使键盘导航（上下/Enter/Esc）路由到对话框。
-                    let focus = this
-                        .er_export_focus
-                        .entry(export_tab)
-                        .or_insert_with(|| cx.focus_handle())
-                        .clone();
-                    this.er_export_open.insert(export_tab);
-                    this.er_export_sel.entry(export_tab).or_insert(0);
-                    focus.focus(window, cx);
-                }
-                cx.notify();
+                this.run_surface_handler(
+                    &export_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
             })),
     );
 
     if er.center_table.is_some() {
-        base = base.child(er_depth_selector(tab_id, er, current_depth, colors, cx));
+        let busy = this.er_refreshing.contains(&tab_id) || this.er_load_tasks.contains_key(&tab_id);
+        base = base.child(er_depth_selector(tab_id, er, current_depth, busy, colors, cx));
     }
 
     // 回到起点：回到布局初始视口，不清人工坐标/数据缓存（§6.3）。
-    let back_tab = tab_id;
     tools = tools.child(
         Button::new(("er-back", tab_id.0))
             .ghost()
@@ -323,14 +472,16 @@ fn er_toolbar(
             .h(px(28.))
             .tooltip(tr("app.er.back_to_start"))
             .child(app_icon(AppIcon::Home, 15., colors.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.er_restore_initial_view(back_tab);
-                this.mark_er_interacted(back_tab);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(
+                    &back_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
             })),
     );
     // 按关系排列：保留手动固定节点；不重读数据库、不清缓存（§6.3）。
-    let arrange_tab = tab_id;
     tools = tools.child(
         Button::new(("er-arrange", tab_id.0))
             .ghost()
@@ -338,16 +489,11 @@ fn er_toolbar(
             .h(px(28.))
             .tooltip(tr("app.er.arrange_by_relations"))
             .child(app_icon(AppIcon::Wand, 15., colors.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.er_remember_layout(arrange_tab);
-                this.apply_er_layout(arrange_tab);
-                this.er_restore_initial_view(arrange_tab);
-                this.er_save_view_state(arrange_tab);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&arrange_key, &serde_json::Value::Null, window, cx);
             })),
     );
     // 重置手动位置并排列：显式清除固定（§6.3）。
-    let reset_tab = tab_id;
     tools = tools.child(
         Button::new(("er-reset-pins", tab_id.0))
             .ghost()
@@ -355,31 +501,35 @@ fn er_toolbar(
             .h(px(28.))
             .tooltip(tr("app.er.reset_pins"))
             .child(app_icon(AppIcon::Undo, 15., colors.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.er_remember_layout(reset_tab);
-                this.er_canvas.borrow_mut().er_pinned.remove(&reset_tab);
-                this.apply_er_layout(reset_tab);
-                this.er_restore_initial_view(reset_tab);
-                this.er_save_view_state(reset_tab);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&reset_pins_key, &serde_json::Value::Null, window, cx);
             })),
     );
 
     if this.er_previous_layout.contains_key(&tab_id) {
         let undo_tab = tab_id;
+        let undo_key = agent_surface::register_surface_button(
+            "er-undo-layout",
+            tr("app.er.undo_layout"),
+            true,
+            move |this, _window, cx| {
+                if !this.er_restore_previous_layout(undo_tab) {
+                    this.show_message(
+                        tr("app.er.layout_restore_failed"),
+                        AppMessageKind::Error,
+                        cx,
+                    );
+                }
+                cx.notify();
+            },
+            cx,
+        );
         tools = tools.child(
             Button::new(("er-undo-layout", tab_id.0)).ghost().xsmall().h(px(28.))
                 .tooltip(tr("app.er.undo_layout"))
                 .child(app_icon(AppIcon::Undo, 15., colors.muted))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.er_restore_previous_layout(undo_tab) {
-                        this.show_message(
-                            tr("app.er.layout_restore_failed"),
-                            AppMessageKind::Error,
-                            cx,
-                        );
-                    }
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(&undo_key, &serde_json::Value::Null, window, cx);
                 })),
         );
     }
@@ -409,8 +559,6 @@ fn er_toolbar(
         );
     }
     // 手动刷新：重读元数据（表目录+关系），保留当前可用图、视口与人工布局（§3.3）。
-    let refresh_er = er.clone();
-    let refresh_tab = tab_id;
     tools = tools.child(
         Button::new(("er-refresh", tab_id.0))
             .ghost()
@@ -419,43 +567,8 @@ fn er_toolbar(
             .tooltip(tr("app.er.refresh_metadata"))
             .disabled(this.er_refreshing.contains(&tab_id))
             .child(app_icon(AppIcon::Refresh, 15., colors.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.er_refreshing.contains(&refresh_tab) {
-                    return;
-                }
-                this.er_refreshing.insert(refresh_tab);
-                // 作废 app 层字段 + 关系缓存，使刷新真正重读数据库（外部删列/改列/外键变化
-                // 不残留旧结构与旧连线）。保留 er_graphs 当前可用图、坐标/视口/固定。
-                if let Some(config) = this
-                    .controller
-                    .connection_configs()
-                    .into_iter()
-                    .find(|c| c.id == refresh_er.connection_id)
-                {
-                    let refs: Vec<fluxdb_core::ErTableRef> = this
-                        .er_full_tables
-                        .get(&refresh_tab)
-                        .map(|t| t.iter().map(|n| n.reference.clone()).collect())
-                        .unwrap_or_default();
-                    if !refs.is_empty() {
-                        this.controller.er_columns_invalidate(&config, &refs);
-                    }
-                    this.controller.er_relations_invalidate(
-                        &config,
-                        &refresh_er.database,
-                        refresh_er.schema.as_deref(),
-                    );
-                }
-                // 清表目录与关系缓存使重读。
-                this.er_advance_generation(refresh_tab);
-                this.er_load_tasks.remove(&refresh_tab);
-                this.er_full_tables.remove(&refresh_tab);
-                this.er_all_edges.remove(&refresh_tab);
-                this.er_relation_tasks.remove(&refresh_tab);
-                // 记录刷新开始为“加载中”，展示「刷新中…」。
-                let er = refresh_er.clone();
-                ensure_er_graph_loaded(refresh_tab, &er, this, cx);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&refresh_key, &serde_json::Value::Null, window, cx);
             })),
     );
 
@@ -1267,7 +1380,22 @@ fn er_group_bar(
                 ));
             }
     }
-    let manage_tab = tab_id;
+    let manage_key = agent_surface::register_surface_button(
+        "er-group-manage",
+        tr("app.er.group_manage"),
+        true,
+        move |this, window, cx| {
+            this.er_group_dialog_open.insert(tab_id);
+            let focus = this
+                .er_group_dialog_focus
+                .entry(tab_id)
+                .or_insert_with(|| cx.focus_handle())
+                .clone();
+            focus.focus(window, cx);
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .flex()
         .flex_1()
@@ -1297,14 +1425,12 @@ fn er_group_bar(
                 .child(app_icon(AppIcon::Settings, 13., colors.muted))
                 .label(tr("app.er.group_manage"))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.er_group_dialog_open.insert(manage_tab);
-                    let focus = this
-                        .er_group_dialog_focus
-                        .entry(manage_tab)
-                        .or_insert_with(|| cx.focus_handle())
-                        .clone();
-                    focus.focus(window, cx);
-                    cx.notify();
+                    this.run_surface_handler(
+                        &manage_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                 })),
         )
 }
@@ -2244,10 +2370,38 @@ fn er_depth_selector(
     tab_id: TabId,
     er: &ErDiagramState,
     current: u8,
+    busy: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let er = er.clone();
+    let labels: Vec<SharedString> = (1..=3)
+        .map(|depth| SharedString::from(tr("app.er.hops").replace("%{count}", &depth.to_string())))
+        .collect();
+    let selected = usize::from(current.saturating_sub(1));
+    let depth_er = er.clone();
+    let keys = agent_surface::register_surface_tabs(
+        "er-depth",
+        &labels,
+        selected,
+        !busy,
+        move |this, index, _window, cx| {
+            let depth = (index + 1) as u8;
+            if this.er_depths.get(&tab_id).copied().unwrap_or(1) != depth {
+                this.er_depths.insert(tab_id, depth);
+                // 同步重算邻域：保留人工坐标/滚动/固定，不撕图、不产生空画布窗口。
+                // 边集未就绪时才回退触发后台读取。
+                if !recompute_local_er_graph(tab_id, &depth_er, this, cx) {
+                    this.er_advance_generation(tab_id);
+                    this.er_graphs.remove(&tab_id);
+                    this.er_scenes.remove(&tab_id);
+                    this.er_relation_tasks.remove(&tab_id);
+                    this.er_errors.remove(&tab_id);
+                }
+                cx.notify();
+            }
+        },
+        cx,
+    );
     div()
         .flex()
         .items_center()
@@ -2258,47 +2412,34 @@ fn er_depth_selector(
                 .text_color(colors.muted)
                 .child(tr("app.er.depth_label")),
         )
-        .children((1..=3).map(|depth| {
-            let active = depth == current;
-            let depth_tab = tab_id;
-            let depth_er = er.clone();
-            div()
-                .h(px(24.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(colors.radius)
-                .border_1()
-                .border_color(if active { colors.text } else { colors.border })
-                .bg(if active { colors.panel_alt } else { colors.panel_bg })
-                .text_size(ui_text_size(12.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(if active { colors.text } else { colors.muted })
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.hover))
-                .child(
-                    tr("app.er.hops").replace("%{count}", &depth.to_string()),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        if this.er_depths.get(&depth_tab).copied().unwrap_or(1) != depth {
-                            this.er_depths.insert(depth_tab, depth);
-                            // 同步重算邻域：保留人工坐标/滚动/固定，不撕图、不产生空画布窗口。
-                            // 边集未就绪时才回退触发后台读取。
-                            if !recompute_local_er_graph(depth_tab, &depth_er, this, cx) {
-                                this.er_advance_generation(depth_tab);
-                                this.er_graphs.remove(&depth_tab);
-                                this.er_scenes.remove(&depth_tab);
-                                this.er_relation_tasks.remove(&depth_tab);
-                                this.er_errors.remove(&depth_tab);
-                            }
-                            cx.notify();
-                        }
-                    }),
-                )
-        }))
+        .children((1..=3).zip(labels.into_iter().zip(keys)).map(
+            |(depth, (label, key))| {
+                let active = depth == current;
+                div()
+                    .h(px(24.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(colors.radius)
+                    .border_1()
+                    .border_color(if active { colors.text } else { colors.border })
+                    .bg(if active { colors.panel_alt } else { colors.panel_bg })
+                    .text_size(ui_text_size(12.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if active { colors.text } else { colors.muted })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.hover))
+                    .child(label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+            },
+        ))
 }
 
 /// 加载中状态。

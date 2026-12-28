@@ -28,6 +28,13 @@ fn knowledge_modal_title_row(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let close_key = agent_surface::register_surface_button(
+        close_selector,
+        tr("app.common.close"),
+        true,
+        move |this, _window, cx| close(this, cx),
+        cx,
+    );
     div()
         .px_5()
         .pt_4()
@@ -55,8 +62,8 @@ fn knowledge_modal_title_row(
                 .child(app_icon(AppIcon::Close, 15., colors.muted))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        close(this, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(&close_key, &serde_json::Value::Null, window, cx);
                         cx.stop_propagation();
                     }),
                 ),
@@ -96,14 +103,14 @@ fn knowledge_modal_footer(
         .justify_end()
         .gap_2()
         .child(
-            Button::new(cancel_selector)
-                .debug_selector(move || cancel_selector.to_string())
-                .label(tr("app.common.cancel"))
-                .w(px(78.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cancel(this, cx);
-                    cx.stop_propagation();
-                })),
+            agent_surface::surface_button(
+                cancel_selector,
+                tr("app.common.cancel"),
+                move |this, _window, cx| cancel(this, cx),
+                cx,
+            )
+            .debug_selector(move || cancel_selector.to_string())
+            .w(px(78.)),
         )
         .child(confirm_button)
 }
@@ -374,6 +381,15 @@ fn knowledge_new_document_modal(
         }
     }
     let can_confirm = !is_notebook || selected_connection.is_some();
+    let title_field = agent_surface::surface_input(
+        "knowledge-new-document-title-input",
+        tr("app.knowledge.new_document.name"),
+        draft.title_input.clone(),
+        true,
+        512,
+        |_this, _text, _window, cx| cx.notify(),
+        cx,
+    );
     div()
         .absolute()
         .top_0()
@@ -520,7 +536,7 @@ fn knowledge_new_document_modal(
                                         .flex()
                                         .items_center()
                                         .child(
-                                            Input::new(&draft.title_input)
+                                            title_field
                                                 .appearance(false)
                                                 .focus_bordered(false)
                                                 .w_full()

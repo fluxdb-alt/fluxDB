@@ -94,13 +94,16 @@ fn query_save_connection_modal(
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("query-save-connection-cancel")
-                            .label(tr("app.common.cancel"))
-                            .w(px(78.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        agent_surface::surface_button(
+                            "query-save-connection-cancel",
+                            tr("app.common.cancel"),
+                            |this, _, cx| {
                                 this.cancel_query_save_modal(cx);
                                 cx.stop_propagation();
-                            })),
+                            },
+                            cx,
+                        )
+                        .w(px(78.)),
                     )
                     .child(
                         Button::new("query-save-connection-confirm")
@@ -318,14 +321,17 @@ fn save_query_rename_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("save-query-rename-cancel")
-                                .debug_selector(|| "save-query-rename-cancel".into())
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "save-query-rename-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_rename_saved_query(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .debug_selector(|| "save-query-rename-cancel".into())
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("save-query-rename-confirm")
@@ -426,14 +432,17 @@ fn delete_saved_query_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("delete-saved-query-cancel")
-                                .debug_selector(|| "delete-saved-query-cancel".into())
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "delete-saved-query-cancel",
+                                tr("app.common.cancel"),
+                                |this, _, cx| {
                                     this.cancel_delete_saved_query(cx);
                                     cx.stop_propagation();
-                                })),
+                                },
+                                cx,
+                            )
+                            .debug_selector(|| "delete-saved-query-cancel".into())
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("delete-saved-query-confirm")

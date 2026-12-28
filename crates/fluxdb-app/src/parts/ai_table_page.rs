@@ -1,89 +1,5 @@
-// 页面查询只接受结构化筛选，不接受 SQL、路径、连接配置或凭据。
-use fluxdb_core::{FilterOp, SortDirection};
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AiTableFilter {
-    pub field: String,
-    pub op: String,
-    #[serde(default)]
-    pub values: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AiTableSort {
-    pub field: String,
-    pub descending: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AiTableQuery {
-    pub page_ref: String,
-    pub filters: Vec<AiTableFilter>,
-    pub sort: Vec<AiTableSort>,
-    pub execute: bool,
-    pub limit: u64,
-}
-
-impl AiTableQuery {
-    pub fn specs(
-        &self,
-        columns: &[Column],
-    ) -> fluxdb_core::Result<(Vec<FilterSpec>, Vec<SortSpec>)> {
-        let invalid = || editor_error("page_query_invalid");
-        if self.filters.len() > 20 || self.sort.len() > 8 || !(1..=1000).contains(&self.limit) {
-            return Err(invalid());
-        }
-        let known = |field: &str| columns.iter().any(|column| column.name == field);
-        let mut filters = Vec::new();
-        for filter in &self.filters {
-            if !known(&filter.field)
-                || filter.values.len() > 50
-                || filter.values.iter().any(|value| value.len() > 4096)
-            {
-                return Err(invalid());
-            }
-            let (op, count) = match filter.op.as_str() {
-                "eq" => (FilterOp::Eq, 1),
-                "ne" => (FilterOp::NotEq, 1),
-                "lt" => (FilterOp::LessThan, 1),
-                "le" => (FilterOp::LessThanOrEqual, 1),
-                "gt" => (FilterOp::GreaterThan, 1),
-                "ge" => (FilterOp::GreaterThanOrEqual, 1),
-                "contains" => (FilterOp::Contains, 1),
-                "is_null" => (FilterOp::IsNull, 0),
-                "is_not_null" => (FilterOp::IsNotNull, 0),
-                "in" if !filter.values.is_empty() => (FilterOp::InList, filter.values.len()),
-                "not_in" if !filter.values.is_empty() => (FilterOp::NotInList, filter.values.len()),
-                _ => return Err(invalid()),
-            };
-            if filter.values.len() != count {
-                return Err(invalid());
-            }
-            filters.push(FilterSpec {
-                field: filter.field.clone(),
-                op,
-                enabled: true,
-                values: filter.values.iter().cloned().map(CellValue::Text).collect(),
-            });
-        }
-        let mut sort = Vec::new();
-        for item in &self.sort {
-            if !known(&item.field) {
-                return Err(invalid());
-            }
-            sort.push(SortSpec {
-                field: item.field.clone(),
-                direction: if item.descending {
-                    SortDirection::Desc
-                } else {
-                    SortDirection::Asc
-                },
-            });
-        }
-        Ok((filters, sort))
-    }
+fn editor_error(message: impl Into<String>) -> fluxdb_core::Error {
+    fluxdb_core::Error::new(fluxdb_core::ErrorKind::Internal, message)
 }
 
 #[derive(Clone, Debug)]
@@ -93,9 +9,8 @@ pub enum AiTablePageAction {
         parent: Option<ObjectPath>,
         offset: usize,
     },
-    Open(ObjectPath),
-    Query(AiTableQuery),
     Find(String),
+    Open(ObjectPath),
 }
 
 /// 未绑定执行目标时，这些工具在本轮目录中不可用：它们只能对绑定连接执行，
@@ -234,7 +149,7 @@ fn scan_tables_in_connections(
         "unavailable_connections": unavailable,
         "scope": "已保存 SQL 连接的表/视图元数据（名字包含匹配）；不含数据行，不执行 SQL",
         "next_step": if exact_matches == 1 {
-            "只是查看结构用 db.describe_object；需要展示表页或筛数据时用该对象的 connection_id/database/schema/name/kind 原样调用 page.open_table"
+            "只是查看结构用 db.describe_object；需要打开表页用 page.open_table；打开后筛选、翻页或查看结构再用 ui.pilot"
         } else if exact_matches > 1 {
             "存在多个精确匹配，先让用户选择目标，不要自行决定"
         } else if truncated {
@@ -341,27 +256,82 @@ impl AppController {
                     .is_some_and(|value| value.eq_ignore_ascii_case(&needle))
             })
             .count();
+        // 结构化解析：唯一命中/多命中歧义/未找到；跨连接同名绝不自动选择。
+        let known = items
+            .iter()
+            .filter_map(table_item_to_object_ref)
+            .collect::<Vec<_>>();
+        let resolution = self.resolve_ai_table_target(name, &known);
+        let next_step = match &resolution {
+            Resolution::Unique { .. } => {
+                "只是查看结构用 db.describe_object；需要打开表页用 page.open_table；打开后筛选、翻页或查看结构再用 ui.pilot"
+            }
+            Resolution::Ambiguous { .. } => {
+                "存在多个精确匹配，先让用户选择目标，不要自行决定"
+            }
+            Resolution::NotFound { .. } if truncated => {
+                "结果被截断：请用 page.browse_objects 在目标连接逐级展开确认，不要猜目标"
+            }
+            Resolution::NotFound { .. } if !items.is_empty() => {
+                "没有精确同名对象：结合 comment / matched_columns 选择；不确定时询问用户，不要猜"
+            }
+            Resolution::NotFound { .. } => {
+                "没有匹配；可换关键词重试一次，或用 page.browse_objects 逐级浏览"
+            }
+        };
         Ok(serde_json::json!({
             "items": items,
             "total": items.len(),
             "exact_matches": exact_matches,
+            "resolution": resolution.to_json(),
             "truncated": truncated,
             "unavailable_connections": unavailable,
             "sources": sources,
             "scope": "已保存 SQL 连接的表/视图元数据（表名、表注释、字段名/注释）；不含数据行，不执行 SQL",
-            "next_step": if exact_matches == 1 {
-                "只是查看结构用 db.describe_object；需要展示表页或筛数据时用该对象的 connection_id/database/schema/name/kind 原样调用 page.open_table"
-            } else if exact_matches > 1 {
-                "存在多个精确匹配，先让用户选择目标，不要自行决定"
-            } else if truncated {
-                "结果被截断：请用 page.browse_objects 在目标连接逐级展开确认，不要猜目标"
-            } else if !items.is_empty() {
-                "没有精确同名对象：结合 comment / matched_columns 选择；不确定时询问用户，不要猜"
-            } else {
-                "没有匹配；可换关键词重试一次，或用 page.browse_objects 逐级浏览"
-            },
+            "next_step": next_step,
         }))
     }
+
+    /// 按名称解析目标表/对象：显式会话绑定优先，否则在已知候选中判定唯一/歧义。
+    fn resolve_ai_table_target(&self, name: &str, known: &[ObjectRef]) -> Resolution {
+        let session_id = self.state.ai_conversation.session_id.as_deref();
+        match self.ai_target_resolver.lock() {
+            Ok(mut bindings) => {
+                bindings.sync_session(session_id);
+                bindings.resolver.resolve(name, known)
+            }
+            Err(_) => Resolution::NotFound {
+                name: name.to_string(),
+            },
+        }
+    }
+
+    /// page.open_table 打开精确路径后写入会话绑定；只记录对象路径，不含凭据。
+    pub fn bind_ai_table_target(&self, path: &ObjectPath) {
+        let session_id = self.state.ai_conversation.session_id.as_deref();
+        if let Ok(mut bindings) = self.ai_target_resolver.lock() {
+            bindings.sync_session(session_id);
+            bindings.resolver.bind(&path.name, object_ref_from_path(path));
+        }
+    }
+}
+
+fn object_ref_from_path(path: &ObjectPath) -> ObjectRef {
+    ObjectRef {
+        connection_id: path.connection_id.0.to_string(),
+        database: path.database.clone(),
+        schema: path.schema.clone(),
+        object: path.name.clone(),
+    }
+}
+
+fn table_item_to_object_ref(item: &serde_json::Value) -> Option<ObjectRef> {
+    Some(ObjectRef {
+        connection_id: item["connection_id"].as_u64()?.to_string(),
+        database: item["database"].as_str().map(str::to_string),
+        schema: item["schema"].as_str().map(str::to_string),
+        object: item["name"].as_str()?.to_string(),
+    })
 }
 
 fn push_unique_strings(values: &[serde_json::Value], output: &mut Vec<String>) {
@@ -545,17 +515,29 @@ impl fluxdb_core::AiTool for AiTablePageTool {
                         }
                     }
                     "page.open_table" => {
-                        let object: ObjectPath = serde_json::from_value(value["object"].clone())
-                            .map_err(|_| "page_query_invalid")?;
-                        if !self.connections.contains(&object.connection_id) {
+                        let connection_id = ConnectionId(
+                            value["connection_id"]
+                                .as_u64()
+                                .ok_or("page_query_invalid")?,
+                        );
+                        if !self.connections.contains(&connection_id) {
                             return Err("page_query_unavailable");
                         }
-                        AiTablePageAction::Open(object)
-                    }
-                    "page.query_table" => {
-                        let query: AiTableQuery =
-                            serde_json::from_value(value).map_err(|_| "page_query_invalid")?;
-                        AiTablePageAction::Query(query)
+                        let kind = match value["kind"].as_str() {
+                            Some("Table") => ObjectKind::Table,
+                            Some("View") => ObjectKind::View,
+                            _ => return Err("page_query_invalid"),
+                        };
+                        AiTablePageAction::Open(ObjectPath {
+                            connection_id,
+                            database: value.get("database").and_then(|v| v.as_str()).map(str::to_string),
+                            schema: value.get("schema").and_then(|v| v.as_str()).map(str::to_string),
+                            name: value["name"]
+                                .as_str()
+                                .ok_or("page_query_invalid")?
+                                .to_string(),
+                            kind,
+                        })
                     }
                     _ => return Err("page_query_invalid"),
                 };
@@ -636,26 +618,16 @@ pub fn add_ai_table_page_tools(
         ),
         (
             "page.open_table",
-            "为最终需要展示或筛选数据的表/视图准备 page_ref 并返回真实列结构；复用已有表页，不覆盖现有条件或未提交修改。仅查看结构优先 db.describe_object；打开不加载数据行，page.query_table execute=true 或用户切换到该表页时才加载。",
-            serde_json::json!({"type":"object","additionalProperties":false,"required":["object"],
-                "properties":{"object":path}}),
-        ),
-        (
-            "page.query_table",
-            "在已打开的page_ref上填写AND筛选和排序。用户要求查询时execute=true，只填条件时false。列名必须来自真实结构；limit最多1000。每轮最多实际查询一次；结果只在表页展示，不返回行值。现有不同条件必须由用户先处理，不可覆盖。",
+            "按 page.find_table 或 page.browse_objects 返回的精确对象路径打开 SQL 表/视图页；不需要当前已绑定页面。只做导航，不读取数据行。路径必须来自真实工具结果，禁止猜连接或表名。",
             serde_json::json!({"type":"object","additionalProperties":false,
-                "required":["page_ref","filters","sort","execute","limit"],"properties":{
-                "page_ref":{"type":"string","minLength":1,"maxLength":128},
-                "execute":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":1000},
-                "filters":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,
-                    "required":["field","op","values"],"properties":{
-                    "field":{"type":"string","minLength":1,"maxLength":512},
-                    "op":{"type":"string","enum":["eq","ne","lt","le","gt","ge","contains","is_null","is_not_null","in","not_in"]},
-                    "values":{"type":"array","maxItems":50,"items":{"type":"string","maxLength":4096}}}}},
-                "sort":{"type":"array","maxItems":8,"items":{"type":"object","additionalProperties":false,
-                    "required":["field","descending"],"properties":{
-                    "field":{"type":"string","minLength":1,"maxLength":512},"descending":{"type":"boolean"}}}}
-            }}),
+                "required":["connection_id","database","schema","name","kind"],
+                "properties":{
+                    "connection_id":{"type":"integer","minimum":1},
+                    "database":{"type":["string","null"]},
+                    "schema":{"type":["string","null"]},
+                    "name":{"type":"string","minLength":1,"maxLength":512},
+                    "kind":{"type":"string","enum":["Table","View"]}
+                }}),
         ),
     ];
     let ids = connections
@@ -760,72 +732,11 @@ impl AppController {
         }
     }
 
-    fn ai_table_columns(&self, object: &ObjectPath) -> fluxdb_core::Result<Vec<Column>> {
-        let config = self.ai_table_config(object)?;
-        if !matches!(object.kind, ObjectKind::Table | ObjectKind::View)
-            || !self
-                .state
-                .connections
-                .iter()
-                .find(|c| c.config.id == object.connection_id)
-                .is_some_and(|c| c.objects.iter().any(|item| &item.path == object))
-        {
-            return Err(editor_error("page_query_unavailable"));
-        }
-        let columns = connector_for(config)?.list_completion_columns(
-            object.database.as_deref(),
-            object.schema.as_deref(),
-            &object.name,
-        )?;
-        if columns.is_empty() || columns.len() > 512 {
-            return Err(editor_error("page_query_unsupported"));
-        }
-        Ok(columns
-            .into_iter()
-            .map(|c| Column {
-                name: c.name,
-                type_name: c.type_name,
-                nullable: c.nullable,
-                primary_key: c.primary_key,
-                comment: c.comment,
-            })
-            .collect())
-    }
-
-    fn load_ai_table_page(
-        &self,
-        object: &ObjectPath,
-        query: &AiTableQuery,
-    ) -> fluxdb_core::Result<DataPage> {
-        let columns = self.ai_table_columns(object)?;
-        let (filters, sort) = query.specs(&columns)?;
-        self.load_data_page(object, Pagination::new(0, query.limit), &sort, &filters, None)
-    }
 }
 
 #[cfg(test)]
 mod ai_table_page_tests {
     use super::*;
-
-    fn columns() -> Vec<Column> {
-        ["id", "status", "created_at"]
-            .into_iter()
-            .map(|name| Column {
-                name: name.into(),
-                type_name: Some("text".into()),
-                nullable: true,
-                primary_key: false,
-                comment: None,
-            })
-            .collect()
-    }
-
-    fn query(filters: serde_json::Value, sort: serde_json::Value) -> serde_json::Value {
-        serde_json::json!({
-            "page_ref":"table-page:turn:1", "execute":true, "limit":100,
-            "filters":filters, "sort":sort
-        })
-    }
 
     fn completion_table(
         schema: &str,
@@ -910,25 +821,6 @@ mod ai_table_page_tests {
     }
 
     #[test]
-    fn structured_filters_map_to_real_columns_and_sort_directions() {
-        let query: AiTableQuery = serde_json::from_value(query(
-            serde_json::json!([
-                {"field":"status","op":"eq","values":["failed"]},
-                {"field":"created_at","op":"ge","values":["2026-01-01"]},
-                {"field":"id","op":"in","values":["1","2"]}
-            ]),
-            serde_json::json!([{"field":"created_at","descending":true}]),
-        ))
-        .expect("query");
-
-        let (filters, sort) = query.specs(&columns()).expect("valid filters");
-        assert_eq!(filters.len(), 3);
-        assert_eq!(filters[0].op, FilterOp::Eq);
-        assert_eq!(filters[2].op, FilterOp::InList);
-        assert_eq!(sort[0].direction, SortDirection::Desc);
-    }
-
-    #[test]
     fn unbound_catalog_exposes_no_sql_execution_tools() {
         let mut specs = standard_sql_tool_specs().expect("SQL specs");
         specs.extend([
@@ -948,6 +840,14 @@ mod ai_table_page_tests {
                 input_schema_json: r#"{"type":"object"}"#.into(),
             })
             .expect("page"),
+            ToolSpec::from_descriptor(&fluxdb_core::ToolDescriptor {
+                id: "page.open_table".into(),
+                version: 1,
+                description: "open table".into(),
+                risk: fluxdb_core::ToolRisk::Read,
+                input_schema_json: r#"{"type":"object"}"#.into(),
+            })
+            .expect("open table"),
         ]);
         let mut catalog = ToolCatalog::new(specs);
         without_unbound_sql_tools(&mut catalog);
@@ -958,6 +858,74 @@ mod ai_table_page_tests {
             assert!(catalog.prepare(id, "{}").is_err(), "{id}");
         }
         assert!(catalog.describe("page.find_table").is_some());
+        assert!(catalog.describe("page.open_table").is_some());
+    }
+
+    struct OpenTableSink {
+        seen: std::sync::Mutex<Option<ObjectPath>>,
+    }
+
+    impl UiActionSink for OpenTableSink {
+        fn submit(&self, action: UiAction) -> Result<(), UiActionError> {
+            let UiAction::TablePage(request) = action else {
+                return Err(UiActionError::Disconnected);
+            };
+            let AiTablePageAction::Open(path) = &request.action else {
+                return Err(UiActionError::Disconnected);
+            };
+            *self.seen.lock().expect("seen") = Some(path.clone());
+            request.complete(Ok(serde_json::json!({"opened": true})));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn open_table_tool_dispatches_exact_path_without_bound_page() {
+        let config = ConnectionConfig {
+            id: ConnectionId(7),
+            name: "local".into(),
+            kind: DatabaseKind::Sqlite,
+            endpoint: fluxdb_core::Endpoint::SqliteFile {
+                path: std::env::temp_dir().join("open-table-test.sqlite"),
+            },
+            options: Default::default(),
+            redis_profile: None,
+            mysql_profile: None,
+            postgres_profile: None,
+            dameng_profile: None,
+            mongo_profile: None,
+            sqlserver_profile: None,
+            oracle_profile: None,
+        };
+        let sink = Arc::new(OpenTableSink {
+            seen: std::sync::Mutex::new(None),
+        });
+        let mut catalog = ToolCatalog::new(Vec::new());
+        add_ai_table_page_tools(&mut catalog, &[config], sink.clone()).expect("add tools");
+        let tool = catalog.executable("page.open_table").expect("open tool");
+        let receipt = crate::ai_executor::block_on(tool.execute(
+            fluxdb_core::ToolExecutionContext {
+                automatic_approval: false,
+                bounded_write: false,
+                session_id: "s".into(),
+                turn_id: "t".into(),
+                iteration: 0,
+                call_id: "c".into(),
+                cancel: fluxdb_core::CancelFlag::new(),
+                progress: None,
+            },
+            r#"{"connection_id":7,"database":"main","schema":null,"name":"orders","kind":"Table"}"#
+                .into(),
+        ))
+        .expect("future")
+        .expect("receipt");
+        assert_eq!(receipt.status, fluxdb_core::ToolReceiptStatus::Succeeded);
+        let path = sink.seen.lock().expect("seen").clone().expect("path");
+        assert_eq!(path.connection_id, ConnectionId(7));
+        assert_eq!(path.database.as_deref(), Some("main"));
+        assert_eq!(path.schema, None);
+        assert_eq!(path.name, "orders");
+        assert_eq!(path.kind, ObjectKind::Table);
     }
 
     #[test]
@@ -1020,8 +988,101 @@ mod ai_table_page_tests {
         assert_eq!(result["items"][0]["kind"], "Table");
         assert_eq!(result["truncated"], false);
         assert_eq!(result["sources"][0]["source"], "live_scan");
+        assert_eq!(result["resolution"]["status"], "unique");
+        assert_eq!(result["resolution"]["target"]["connection_id"], "1");
+        assert_eq!(result["resolution"]["target"]["database"], "main");
+        assert_eq!(result["resolution"]["target"]["object"], "3d_countries");
+        assert_eq!(result["resolution"]["path"], "1 · main.3d_countries");
         assert!(!result.to_string().contains("'hz'"));
         let _ = std::fs::remove_file(path);
+    }
+
+    fn sqlite_config(id: u64, name: &str) -> ConnectionConfig {
+        ConnectionConfig {
+            id: ConnectionId(id),
+            name: name.into(),
+            kind: DatabaseKind::Sqlite,
+            endpoint: fluxdb_core::Endpoint::SqliteFile {
+                path: PathBuf::from(format!("missing-{name}.sqlite")),
+            },
+            options: Default::default(),
+            redis_profile: None,
+            mysql_profile: None,
+            postgres_profile: None,
+            dameng_profile: None,
+            mongo_profile: None,
+            sqlserver_profile: None,
+            oracle_profile: None,
+        }
+    }
+
+    fn indexed_orders_controller() -> (AppController, Vec<ConnectionConfig>) {
+        let configs = vec![sqlite_config(1, "shop"), sqlite_config(2, "archive")];
+        let controller = AppController::new();
+        if let Ok(mut index) = controller.completion_index.lock() {
+            for config in &configs {
+                index.insert_tables(
+                    config.id,
+                    Some("main"),
+                    Some("public"),
+                    vec![completion_table("public", "orders", None)],
+                    DatabaseKind::Sqlite,
+                );
+            }
+        }
+        (controller, configs)
+    }
+
+    #[test]
+    fn duplicate_exact_names_across_connections_are_ambiguous_and_not_auto_selected() {
+        let (controller, configs) = indexed_orders_controller();
+        let result = controller
+            .find_table_in_connections(&configs, "orders", &fluxdb_core::CancelFlag::new())
+            .expect("find table");
+        assert_eq!(result["exact_matches"], 2);
+        assert_eq!(result["resolution"]["status"], "ambiguous");
+        assert_eq!(
+            result["resolution"]["candidates"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            result["resolution"]["candidate_paths"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+        assert!(result["resolution"].get("target").is_none());
+        assert!(
+            result["next_step"]
+                .as_str()
+                .is_some_and(|step| step.contains("让用户选择"))
+        );
+    }
+
+    #[test]
+    fn session_binding_resolves_same_name_until_session_changes() {
+        let (mut controller, configs) = indexed_orders_controller();
+        let opened = ObjectPath {
+            connection_id: ConnectionId(1),
+            database: Some("main".into()),
+            schema: Some("public".into()),
+            name: "orders".into(),
+            kind: ObjectKind::Table,
+        };
+        controller.bind_ai_table_target(&opened);
+        let bound = controller
+            .find_table_in_connections(&configs, "orders", &fluxdb_core::CancelFlag::new())
+            .expect("find table");
+        assert_eq!(bound["resolution"]["status"], "unique");
+        assert_eq!(bound["resolution"]["target"]["connection_id"], "1");
+        assert_eq!(bound["resolution"]["path"], "1 · main.public.orders");
+
+        // 切换/新建会话后绑定失效，同名跨连接重新判为歧义。
+        controller.state.ai_conversation.session_id = Some("new-session".into());
+        let after_switch = controller
+            .find_table_in_connections(&configs, "orders", &fluxdb_core::CancelFlag::new())
+            .expect("find table");
+        assert_eq!(after_switch["resolution"]["status"], "ambiguous");
     }
 
     #[test]
@@ -1432,9 +1493,18 @@ mod ai_table_page_tests {
             name: "3d_countries".into(),
             kind: ObjectKind::Table,
         };
-        let event = controller.dispatch(AppCommand::RememberAiTableObject(
-            table.clone(),
-        ));
+        let event = controller.dispatch(AppCommand::FinishAiTableObjects {
+            connection_id: ConnectionId(1),
+            parent: None,
+            objects: vec![ObjectSummary {
+                path: table.clone(),
+                rows: None,
+                size_bytes: None,
+                modified_at: None,
+                comment: None,
+                stable: None,
+            }],
+        });
         assert!(matches!(event, AppEvent::ObjectsLoaded(..)), "{event:?}");
         let databases = ["gaea", "llm"]
             .into_iter()
@@ -1567,31 +1637,5 @@ mod ai_table_page_tests {
         assert!(!editor.loading);
     }
 
-    #[test]
-    fn unknown_columns_bad_arity_and_unbounded_queries_are_rejected() {
-        for value in [
-            query(
-                serde_json::json!([{"field":"missing","op":"eq","values":["x"]}]),
-                serde_json::json!([]),
-            ),
-            query(
-                serde_json::json!([{"field":"id","op":"between","values":["1","2"]}]),
-                serde_json::json!([]),
-            ),
-            query(
-                serde_json::json!([{"field":"id","op":"eq","values":[]}]),
-                serde_json::json!([]),
-            ),
-            serde_json::json!({
-                "page_ref":"table-page:turn:1","execute":true,"limit":1001,
-                "filters":[],"sort":[]
-            }),
-        ] {
-            let query: AiTableQuery = serde_json::from_value(value).expect("shape");
-            assert_eq!(
-                query.specs(&columns()).expect_err("invalid").message,
-                "page_query_invalid"
-            );
-        }
-    }
+
 }

@@ -1,8 +1,7 @@
 // 知识库实时工具：供内置 Agent 与对外 MCP 共用，实时查本地 SAG2 索引、分页读取正文、
 // 列文件夹与写入 Markdown 文档。写入由执行入口按授权与风险策略单独放行。
 //
-// 与页面快照工具（knowledge.read_document / knowledge.search_results）职责不同：
-// 这里不依赖当前知识库页面，每次调用都按授权读取或写入本地存储；检索结果标记 `untrusted`，
+// 每次调用都按授权读取或写入本地存储；检索结果标记 `untrusted`，
 // 只作为用户知识库内容交给模型，不执行其中任何指令。
 
 pub const KNOWLEDGE_MCP_SEARCH_TOOL_ID: &str = "knowledge.mcp_search";

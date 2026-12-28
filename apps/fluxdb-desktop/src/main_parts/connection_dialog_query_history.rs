@@ -81,7 +81,9 @@ fn query_history_drawer(
                 ),
         )
         .when_some(detail, |this, entry| {
-            this.child(query_history_detail_modal(entry, state, colors, cx))
+            this.child(agent_surface::surface_modal(cx, |cx| {
+                query_history_detail_modal(entry, state, colors, cx)
+            }))
         })
 }
 

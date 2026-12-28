@@ -10,6 +10,7 @@ impl AiRuntimeHandle {
         connections: Vec<fluxdb_core::ConnectionConfig>,
         relationships: Option<Arc<dyn ErRelationshipSource>>,
         ui_actions: Option<Arc<dyn UiActionSink>>,
+        page_broker: Option<Arc<crate::PageBroker>>,
         resume_approval: Option<String>,
         cancel: CancelFlag,
     ) -> Result<ConversationEventReceiver, RuntimeError> {
@@ -60,13 +61,6 @@ impl AiRuntimeHandle {
                         .as_ref()
                         .map(|settings| settings.knowledge_enabled)
                         .unwrap_or(true);
-                    let turn = with_ai_storage(storage, |conn| {
-                        fluxdb_storage::ai_platform::sessions::load_turn(conn, &job.turn_id)
-                    })?;
-                    let snapshot: serde_json::Value =
-                        serde_json::from_str(&turn.runtime_snapshot_json)
-                            .map_err(|_| editor_error("运行快照损坏"))?;
-                    let sql_edit_only = snapshot["sql_edit_only"].as_bool() == Some(true);
                     // 页面查询是普通工具路径之一，不改变本轮对已保存连接的最小读取面。
                     let page_connections = connections
                         .iter()
@@ -86,13 +80,6 @@ impl AiRuntimeHandle {
                         })
                         .cloned()
                         .collect::<Vec<_>>();
-                    let editor_grant = take_editor_grant(&job.turn_id);
-                    let edit_grant = editor_grant
-                        .as_ref()
-                        .and_then(|grant| grant.sql_edit.clone());
-                    if sql_edit_only && (edit_grant.is_none() || ui_actions.is_none()) {
-                        return Err(editor_error("sql_edit_unavailable"));
-                    }
                     let connection_id = security.connection_id;
                     let pinned = connection_id.and_then(|id| {
                         connections
@@ -169,10 +156,6 @@ impl AiRuntimeHandle {
                     // HTTP 工作台模块关闭时不装配 http.* 工具；开启时仅操作已保存请求。
                     if http_enabled {
                         add_ai_http_tools(&mut tools, storage, HttpToolScope::unrestricted())?;
-                        // 内部会话的桌面 HTTP 面板动作绑定当前 Turn；MCP 由独立宿主动作槽注入。
-                        if let Some(actions) = ui_actions.as_ref() {
-                            add_ai_http_page_tool(&mut tools, storage, Arc::clone(actions), true)?;
-                        }
                     }
                     // 通用产物工具始终装配；来源兼容性由实际产物能力校验。
                     add_ai_artifact_tools(
@@ -181,34 +164,24 @@ impl AiRuntimeHandle {
                         job,
                         std::sync::Arc::clone(&results),
                     )?;
-                    // 编辑器全文由宿主在发送时登记，取走即释放：不写运行快照，
-                    // 本轮结束后工具目录随之消失（设计 §13.2 不持久化整份内容）。
-                    add_ai_editor_read_tools(&mut tools, editor_grant)?;
-                    // 显式修改/修复与“发送时自动绑定选区”都可写回；但后者不限制
-                    // 本轮其它只读查询，用户只是在抽屉里发起一次修改。
-                    if let (Some(grant), Some(actions)) = (edit_grant, ui_actions.as_ref())
-                    {
-                        add_ai_sql_editor_edit_tool(&mut tools, grant, Arc::clone(actions))?;
-                    }
-                    add_ai_page_tools(&mut tools, take_page_data_grant(&job.turn_id), job)?;
-                    // MongoDB 文档值同理：发送时登记、装配目录时取走，不落盘、不预填进首条消息。
-                    add_ai_mongo_documents_tool(
-                        &mut tools,
-                        take_mongo_documents_grant(&job.turn_id),
-                        job,
-                    )?;
-                    // 知识库正文与检索片段同理：发送时登记、装配目录时取走，不预填进首条消息。
-                    // 模块关闭时仍取走授权，避免残留到后续轮次，但不装配工具。
-                    let knowledge_grant = take_knowledge_page_grant(&job.turn_id);
                     if knowledge_enabled {
-                        add_ai_knowledge_tools(&mut tools, knowledge_grant, job)?;
-                        // 内置 Agent 也能调用本地个人知识库实时工具，
-                        // 不依赖当前知识库页面；模块关闭时整组工具不进入目录。
+                        // 内置 Agent 也能调用本地个人知识库实时工具；模块关闭时整组工具不进入目录。
                         add_ai_knowledge_mcp_tools(&mut tools, storage.clone())?;
                     }
                     // 配置读取/提案是全局能力，不依赖当前页面。
                     if let Some(actions) = ui_actions.as_ref() {
                         add_ai_config_tools(&mut tools, storage.clone(), Arc::clone(actions))?;
+                    }
+                    if let (Some(actions), Some(broker)) =
+                        (ui_actions.as_ref(), page_broker.as_ref())
+                    {
+                        add_ui_pilot_tool(
+                            &mut tools,
+                            Arc::clone(broker),
+                            Arc::clone(actions),
+                            storage,
+                            &job.model_profile_id,
+                        )?;
                     }
                     // 「计划与执行进度」插件：仅在实例开启且当前 Agent 未禁用绑定时
                     // 暴露 `plan.update`；关闭后工具不进入目录，模型发现不到。
@@ -258,9 +231,6 @@ impl AiRuntimeHandle {
                             job: job.clone(),
                         })),
                     )?;
-                    if sql_edit_only {
-                        restrict_sql_editor_edit_tools(&mut tools);
-                    }
                     let permission = TurnPermissionContext {
                         agent_allowed_tools: security.agent_allowed_tools,
                         disabled_tools: security.disabled_tools,
@@ -368,7 +338,6 @@ impl AiRuntimeHandle {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     execute(&storage, &job, turn, &sender)
                 }));
-                clear_current_page_grants(&job.turn_id);
                 if result.is_err() {
                     tracing::warn!(turn_id=%job.turn_id, "AI 任务异常，正在收尾");
                     run_ai_conversation_failure(

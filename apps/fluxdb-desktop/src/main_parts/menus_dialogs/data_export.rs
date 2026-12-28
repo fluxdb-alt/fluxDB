@@ -1080,20 +1080,22 @@ fn table_data_export_modal(
     data_export_modal_shell(panel, TableDataExportModalClose::Form, colors, cx).when(
         custom_conditions_open,
         |this| {
-        this.child(table_data_export_custom_conditions_modal(
-            form,
-            custom_filter_rules,
-            custom_sort_rules,
-            data_filter_popover,
-            data_filter_value_input,
-            data_filter_search_input,
-            data_filter_batch_input,
-            data_filter_value_search,
-            data_filter_value_search_loading,
-            value_draft,
-            colors,
-            cx,
-        ))
+        this.child(agent_surface::surface_modal(cx, |cx| {
+            table_data_export_custom_conditions_modal(
+                form,
+                custom_filter_rules,
+                custom_sort_rules,
+                data_filter_popover,
+                data_filter_value_input,
+                data_filter_search_input,
+                data_filter_batch_input,
+                data_filter_value_search,
+                data_filter_value_search_loading,
+                value_draft,
+                colors,
+                cx,
+            )
+        }))
     })
 }
 
@@ -1843,19 +1845,23 @@ fn data_export_custom_summary(
                             })),
                     )
                 })
-                .child(
-                    Button::new("data-export-edit-custom")
-                        .xsmall()
-                        .label(if has_rules {
-                            tr("app.data_export.edit_conditions")
-                        } else {
-                            tr("app.data_export.set_conditions")
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
+                .child({
+                    let label = if has_rules {
+                        tr("app.data_export.edit_conditions")
+                    } else {
+                        tr("app.data_export.set_conditions")
+                    };
+                    agent_surface::surface_button(
+                        "data-export-edit-custom",
+                        label,
+                        |this, _, cx| {
                             this.open_table_data_export_custom_conditions(cx);
                             cx.stop_propagation();
-                        })),
-                ),
+                        },
+                        cx,
+                    )
+                    .xsmall()
+                }),
         )
 }
 
@@ -2004,12 +2010,15 @@ fn data_export_custom_modal_footer(colors: UiColors, cx: &mut Context<NavicatMai
         .justify_end()
         .gap_2()
         .child(
-            Button::new("data-export-custom-cancel")
-                .label(tr("app.common.cancel"))
-                .on_click(cx.listener(|this, _, _, cx| {
+            agent_surface::surface_button(
+                "data-export-custom-cancel",
+                tr("app.common.cancel"),
+                |this, _, cx| {
                     this.cancel_table_data_export_custom_conditions(cx);
                     cx.stop_propagation();
-                })),
+                },
+                cx,
+            ),
         )
         .child(
             Button::new("data-export-custom-apply")
@@ -2274,9 +2283,10 @@ fn data_export_modal_footer(
             })
         })
         .child(
-            Button::new("data-export-close")
-                .label(tr("app.common.close"))
-                .on_click(cx.listener(move |this, _, _, cx| {
+            agent_surface::surface_button(
+                "data-export-close",
+                tr("app.common.close"),
+                move |this, _, cx| {
                     match target {
                         DataExportFooterTarget::Table => {
                             this.cancel_table_data_export_modal(cx);
@@ -2287,7 +2297,9 @@ fn data_export_modal_footer(
                         }
                     }
                     cx.stop_propagation();
-                })),
+                },
+                cx,
+            ),
         )
         .when(task.is_none(), |this| {
             this.child(

@@ -32,11 +32,7 @@ impl AppController {
 
         match command {
             command @ (AppCommand::BrowseAiTableObjects { .. }
-            | AppCommand::FinishAiTableObjects { .. }
-            | AppCommand::LoadAiTableColumns(_)
-            | AppCommand::RememberAiTableObject(_)
-            | AppCommand::BeginAiTableQuery { .. }
-            | AppCommand::LoadAiTablePage { .. }) => self.dispatch_ai_table_page(command),
+            | AppCommand::FinishAiTableObjects { .. }) => self.dispatch_ai_table_page(command),
             command @ (AppCommand::OpenKnowledge
             | AppCommand::RefreshKnowledgeDocuments
             | AppCommand::CreateKnowledgeDocument { .. }

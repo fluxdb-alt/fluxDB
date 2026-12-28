@@ -106,7 +106,8 @@ mod quit_confirm_tests {
             });
         });
 
-        cx.update(|_, cx| crate::request_app_quit(cx));
+        cx.update(|_, cx| cx.defer(crate::request_app_quit));
+        cx.run_until_parked();
 
         cx.update(|_, cx| {
             assert!(

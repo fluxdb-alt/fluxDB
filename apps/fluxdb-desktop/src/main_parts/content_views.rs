@@ -1823,14 +1823,15 @@ fn data_editor_content(
         if let Some(error) = &editor.error {
             // 加载失败：常驻 Alert + 重试。重试复用工具栏「刷新」的既有入口，
             // 按当前筛选/排序在后台重新拉取，不会阻塞 UI；也不再是盖住整个表格区的居中文本。
-            let retry = Button::new(("retry-data-page", tab_id.0))
-                .label(tr("app.common.retry"))
-                .small()
-                .outline()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.request_data_editor_manual_refresh(tab_id, cx);
-                }))
-                .into_any_element();
+            let retry = agent_surface::surface_button(
+                format!("retry-data-page:{}", tab_id.0),
+                tr("app.common.retry"),
+                move |this, _, cx| this.request_data_editor_manual_refresh(tab_id, cx),
+                cx,
+            )
+            .small()
+            .outline()
+            .into_any_element();
             return content.child(
                 div()
                     .flex_1()
@@ -1971,12 +1972,15 @@ fn data_editor_content(
     let history_open = this.redis_key_search_history_open
         && tab_id == this.active_redis_data_tab_id().unwrap_or(tab_id);
     let content = content.when(is_redis_editor, |builder| {
+        let add_key_enabled =
+            !this.redis_add_key_applying && this.redis_add_key_drawer.is_none();
         let search_bar = redis_key_search_bar(
             tab_id,
             this.redis_type_select.clone(),
             this.redis_search_input.clone(),
             redis_search_active,
             redis_refreshing,
+            add_key_enabled,
             colors,
             cx,
         );
@@ -2934,7 +2938,51 @@ fn redis_pubsub_content(
     let subscribe_entity = model.subscribe_input_entity.clone();
     let publish_channel_entity = model.publish_channel_input_entity.clone();
     let publish_message_entity = model.publish_message_input_entity.clone();
+    let connected = model.connected;
+    let subscribe_input = model.subscribe_input.clone();
     let has_messages = total > 0;
+    let clear_key = agent_surface::register_surface_button_checked(
+        "pubsub-clear-messages",
+        tr("app.history.clear"),
+        has_messages,
+        move |this, _window, cx| {
+            agent_surface::reject_agent_change()?;
+            if has_messages {
+                this.pubsub_clear_messages(tab_id);
+                cx.notify();
+            }
+            Ok(())
+        },
+        cx,
+    );
+    let subscribe_input_field = subscribe_entity
+        .map(|entity| {
+            agent_surface::surface_input(
+                "pubsub-subscribe-input",
+                tr("app.pubsub.subscribe_channel"),
+                entity,
+                true,
+                512,
+                move |this, text, _window, cx| {
+                    if let Some(model) = this.pubsub_sessions.get_mut(&tab_id) {
+                        model.subscribe_input = text.to_string();
+                        cx.notify();
+                    }
+                },
+                cx,
+            )
+            .into_any_element()
+        })
+        .unwrap_or_else(|| div().into_any_element());
+    let subscribe_key = agent_surface::register_surface_button(
+        "pubsub-subscribe",
+        tr("app.content.subscribe"),
+        connected && !subscribe_input.trim().is_empty(),
+        move |this, window, cx| {
+            this.pubsub_subscribe_clicked(tab_id, window, cx);
+        },
+        cx,
+    );
 
     // ---------- 顶部工具栏：连接上下文 + 状态 + 订阅入口 + 清空 ----------
     // 订阅入口与状态并排置于顶部（RedisInsight 的 header 结构），保持紧凑。
@@ -2961,13 +3009,7 @@ fn redis_pubsub_content(
         )
         .child(div().flex_1())
         // 订阅输入 + 订阅按钮。
-        .child(
-            div().w(px(180.)).child(
-                subscribe_entity
-                    .map(|entity| Input::new(&entity).into_any_element())
-                    .unwrap_or_else(|| div().into_any_element()),
-            ),
-        )
+        .child(div().w(px(180.)).child(subscribe_input_field))
         .child(
             query_toolbar_icon_button(
                 tr("app.content.subscribe"),
@@ -2980,7 +3022,12 @@ fn redis_pubsub_content(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.pubsub_subscribe_clicked(tab_id, window, cx);
+                    this.run_surface_handler(
+                        &subscribe_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),
@@ -2997,9 +3044,13 @@ fn redis_pubsub_content(
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.pubsub_clear_messages(tab_id);
-                    cx.notify();
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &clear_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),
@@ -3028,7 +3079,24 @@ fn redis_pubsub_content(
         );
     for (index, ch) in subscribed.iter().enumerate() {
         let ch = ch.clone();
-        let channel_for_close = ch.clone();
+        let channel_for_select = ch.clone();
+        let item_key = agent_surface::register_surface_list_item(
+            format!("pubsub-subscribed:{index}"),
+            ch.clone(),
+            false,
+            true,
+            move |this, _window, cx| {
+                let subscribed = this
+                    .pubsub_sessions
+                    .get(&tab_id)
+                    .is_some_and(|model| model.subscribed.iter().any(|item| item == &channel_for_select));
+                if subscribed {
+                    this.pubsub_unsubscribe(tab_id, &channel_for_select);
+                    cx.notify();
+                }
+            },
+            cx,
+        );
         subscribed_row = subscribed_row.child(
             div()
                 .id(SharedString::from(format!(
@@ -3050,9 +3118,13 @@ fn redis_pubsub_content(
                 })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.pubsub_unsubscribe(tab_id, &channel_for_close);
-                        cx.notify();
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &item_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 )
@@ -3309,48 +3381,63 @@ fn pubsub_pagination_bar(
     };
 
     // 复用查询工具栏图标按钮风格构建分页小按钮。
-    let pager_button = |label: SharedString,
+    let pager_button = |id: &'static str,
+                        label: SharedString,
                         icon: AppIcon,
                         enabled: bool,
-                        action: fn(usize, usize) -> usize|
+                        target: usize|
      -> Stateful<Div> {
-        let target = action(page, page_count);
+        let key = agent_surface::register_surface_button(
+            id,
+            label.clone(),
+            enabled,
+            move |this, _window, cx| {
+                if enabled {
+                    if let Some(m) = this.pubsub_sessions.get_mut(&tab_id) {
+                        m.message_page = target;
+                    }
+                    cx.notify();
+                }
+            },
+            cx,
+        );
         query_toolbar_icon_button(label, icon, enabled, false, rgb(0x1687ff), colors).on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                if let Some(m) = this.pubsub_sessions.get_mut(&tab_id) {
-                    m.message_page = target;
-                }
-                cx.notify();
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )
     };
 
     let first = pager_button(
+        "pubsub-page-first",
         tr("app.pagination.first"),
         AppIcon::ChevronsLeft,
         can_prev,
-        |_, _| 0,
+        0,
     );
     // prev: 若已在边界则不动，否则减一。
     let prev = pager_button(
+        "pubsub-page-prev",
         tr("app.pagination.previous"),
         AppIcon::ChevronLeft,
         can_prev,
-        |page, _| page.saturating_sub(1),
+        page.saturating_sub(1),
     );
     let next = pager_button(
+        "pubsub-page-next",
         tr("app.pagination.next"),
         AppIcon::ChevronRight,
         can_next,
-        |page, _| page + 1,
+        page + 1,
     );
     let last = pager_button(
+        "pubsub-page-last",
         tr("app.pagination.last"),
         AppIcon::ChevronsRight,
         can_next,
-        |_, page_count| page_count.saturating_sub(1),
+        page_count.saturating_sub(1),
     );
 
     div()
@@ -3442,6 +3529,19 @@ fn redis_workbench_toolbar(
     let has_results = !workbench.executions.is_empty();
     // 运行前可能触发危险命令二次确认，需要把待执行文本提前取出供闭包判断。
     let pending_text = workbench.text.clone();
+    let clear_key = agent_surface::register_surface_button_checked(
+        "redis-workbench-clear-results",
+        tr("app.content.clear_results"),
+        has_results && !running,
+        move |this, _window, cx| {
+            agent_surface::reject_agent_change()?;
+            if !running && has_results {
+                this.dispatch(AppCommand::ClearRedisWorkbenchResults(tab_id), cx);
+            }
+            Ok(())
+        },
+        cx,
+    );
     div()
         .h(px(40.))
         .border_b_1()
@@ -3491,8 +3591,13 @@ fn redis_workbench_toolbar(
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::ClearRedisWorkbenchResults(tab_id), cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &clear_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),
@@ -4091,6 +4196,25 @@ fn redis_workbench_record_actions(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let delete_key = agent_surface::register_surface_button_checked(
+        format!("redis-record-delete:{execution_id}"),
+        format!("{} {execution_id}", tr("app.common.delete")),
+        !running,
+        move |this, _window, cx| {
+            agent_surface::reject_agent_change()?;
+            if !running {
+                this.dispatch(
+                    AppCommand::DeleteRedisWorkbenchRecord {
+                        tab_id,
+                        execution_id,
+                    },
+                    cx,
+                );
+            }
+            Ok(())
+        },
+        cx,
+    );
     div()
         .flex_1()
         .flex()
@@ -4167,15 +4291,11 @@ fn redis_workbench_record_actions(
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        if running {
-                            return;
-                        }
-                        this.dispatch(
-                            AppCommand::DeleteRedisWorkbenchRecord {
-                                tab_id,
-                                execution_id,
-                            },
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &delete_key,
+                            &serde_json::Value::Null,
+                            window,
                             cx,
                         );
                         cx.stop_propagation();
@@ -5420,7 +5540,7 @@ fn query_result_view(
     let (page, page_index) = match entry {
         QueryResultEntry::Page { page, page_index } => (page, page_index),
         QueryResultEntry::Failure { summary } => {
-            return query_result_error_state(key, result_index, summary, this, colors, cx);
+            return query_result_error_state(key, result_index, summary, colors, cx);
         }
     };
     let result_editor = pane.result_editors.get(&page_index);
@@ -5905,16 +6025,10 @@ fn query_result_error_state(
     key: QueryPaneKey,
     result_index: usize,
     summary: &QueryExecutionSummary,
-    this: &NavicatMain,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let tab_id = key.tab_id;
     let copy_text = query_result_error_copy_text(summary);
-    let summary_for_ai = summary.clone();
-    let ai_busy = this.ai_chat.loading
-        || this.ai_chat.running.is_some()
-        || this.ai_chat.pending_sql_edit.is_some();
     let (variant, icon_name, accent) = app_message_style(AppMessageKind::Error, cx);
     let alert = Alert::new(
         gpui::ElementId::Name(
@@ -6003,35 +6117,7 @@ fn query_result_error_state(
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
                 this.show_message(tr("app.query.error_copied"), AppMessageKind::Success, cx);
             })),
-        )
-        .child(
-            query_error_action_button(
-                gpui::ElementId::Name(
-                    format!(
-                        "ai-fix-query-result-error-{}-{}-{}",
-                        key.tab_id.0, key.pane_id.0, result_index
-                    )
-                    .into(),
-                ),
-                tr("app.query.fix_with_ai"),
-                AppIcon::Bot,
-                colors,
-            )
-            .disabled(ai_busy)
-            .debug_selector(|| "query-ai-fix".into())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.begin_ai_sql_editor_edit(
-                    tab_id,
-                    Some(QueryFailureRepair {
-                        result_index,
-                        summary: summary_for_ai.clone(),
-                    }),
-                    window,
-                    cx,
-                );
-            })),
         );
-
     div().flex_1().min_h(px(0.)).child(
         div().overflow_y_scrollbar().child(
             div().w_full().flex().justify_center().p_6().child(
@@ -6932,6 +7018,26 @@ fn redis_key_mode_segmented(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> impl IntoElement {
+    let selected = usize::from(mode == RedisKeyListMode::Folder);
+    let click_ids = agent_surface::register_surface_tabs(
+        format!("redis-key-mode:{}", tab_id.0),
+        &[tr("app.content.key_mode_flat"), tr("app.content.key_mode_folder")],
+        selected,
+        true,
+        move |this, index, _window, cx| {
+            let next = if index == 1 {
+                RedisKeyListMode::Folder
+            } else {
+                RedisKeyListMode::Flat
+            };
+            if this.redis_key_list_mode(tab_id) != next {
+                this.set_redis_key_list_mode(tab_id, next, cx);
+            }
+        },
+        cx,
+    );
+    let flat_click_id = click_ids.first().cloned().unwrap_or_default();
+    let folder_click_id = click_ids.get(1).cloned().unwrap_or_default();
     div()
         .id(("redis-key-mode-switch", tab_id.0))
         .h(px(32.))
@@ -6955,8 +7061,8 @@ fn redis_key_mode_segmented(
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_redis_key_list_mode(tab_id, RedisKeyListMode::Flat, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(&flat_click_id, &serde_json::Value::Null, window, cx);
                     cx.stop_propagation();
                 }),
             ),
@@ -6972,8 +7078,8 @@ fn redis_key_mode_segmented(
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_redis_key_list_mode(tab_id, RedisKeyListMode::Folder, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(&folder_click_id, &serde_json::Value::Null, window, cx);
                     cx.stop_propagation();
                 }),
             ),
@@ -7020,12 +7126,35 @@ fn redis_key_search_bar(
     input: Entity<InputState>,
     active: bool,
     refreshing: bool,
+    add_key_enabled: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     // 搜索栏（`relative`，高 40px）作为顶层历史下拉重建前缀的参照：历史下拉不再作为本节点的子节点
     // 渲染，而是移到 `redis_split_view` 之后（见 render 根）以保证绘制在表格之上。
     // 展示模式双态切换、结果数 / 已扫描 / Scan more 已迁移到左侧列表顶部状态栏（`redis_key_list_status_bar`）。
+    let refresh_key = agent_surface::register_surface_button(
+        "redis-browser-refresh",
+        tr("app.common.refresh"),
+        !refreshing,
+        move |this, _window, cx| {
+            if !refreshing {
+                this.request_data_editor_refresh(tab_id, cx);
+            }
+        },
+        cx,
+    );
+    let open_add_key_key = agent_surface::register_surface_button(
+        "redis-add-key-open",
+        tr("app.content.new_key"),
+        add_key_enabled,
+        move |this, window, cx| {
+            if !this.redis_add_key_applying && this.redis_add_key_drawer.is_none() {
+                this.open_redis_add_key_drawer(tab_id, window, cx);
+            }
+        },
+        cx,
+    );
     div()
         .relative()
         .h(px(40.))
@@ -7036,8 +7165,19 @@ fn redis_key_search_bar(
         .flex()
         .items_center()
         .gap_2()
-        .child(redis_search_type_select_box(type_select))
-        .child(redis_search_input_frame(tab_id, input, colors, cx))
+        .child(redis_search_type_select_box(
+            tab_id,
+            type_select,
+            !refreshing,
+            cx,
+        ))
+        .child(redis_search_input_frame(
+            tab_id,
+            input,
+            !refreshing,
+            colors,
+            cx,
+        ))
         .when(active, |this| {
             this.child(
                 div()
@@ -7052,8 +7192,13 @@ fn redis_key_search_bar(
             redis_refresh_key_list_button(refreshing, colors).when(!refreshing, |this| {
                 this.on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.request_data_editor_refresh(tab_id, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &refresh_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 )
@@ -7062,32 +7207,75 @@ fn redis_key_search_bar(
         .child(redis_add_key_button(colors).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
-                this.open_redis_add_key_drawer(tab_id, window, cx);
+                this.run_surface_handler(
+                    &open_add_key_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
             }),
         ))
 }
 
 fn redis_search_type_select_box(
+    tab_id: TabId,
     select: Entity<SelectState<SearchableVec<RedisTypeFilterOption>>>,
+    enabled: bool,
+    cx: &mut Context<NavicatMain>,
 ) -> Div {
-    div().h(px(34.)).w(px(142.)).flex_none().child(
-        Select::new(&select)
-            .small()
-            .title_prefix(tr("app.content.type_prefix"))
-            .w_full()
-            .h_full()
-            .menu_width(px(132.)),
+    let values = redis_type_filter_options()
+        .into_iter()
+        .map(|option| option.value)
+        .collect::<Vec<_>>();
+    let select = agent_surface::surface_select(
+        "redis-browser-type-filter",
+        tr("app.redis.column.type"),
+        select,
+        &values,
+        enabled,
+        move |this, index, window, cx| {
+            this.apply_redis_type_filter_index(tab_id, index, window, cx);
+        },
+        cx,
     )
+    .small()
+    .title_prefix(tr("app.content.type_prefix"))
+    .w_full()
+    .h_full()
+    .menu_width(px(132.));
+    div().h(px(34.)).w(px(142.)).flex_none().child(select)
 }
 
 fn redis_search_input_frame(
     tab_id: TabId,
     input: Entity<InputState>,
+    enabled: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let has_text = !input.read(cx).value().is_empty();
+    let clear_key = agent_surface::register_surface_button(
+        "redis-browser-clear-search",
+        tr("app.history.clear"),
+        has_text && enabled,
+        move |this, window, cx| {
+            this.clear_redis_search(tab_id, window, cx);
+        },
+        cx,
+    );
+    let search_input = agent_surface::surface_input(
+        "redis-browser-search",
+        tr("app.placeholder.search"),
+        input.clone(),
+        enabled,
+        512,
+        move |this, text, _window, cx| {
+            this.redis_search_drafts.insert(tab_id, text.to_string());
+            this.apply_redis_search(tab_id, cx);
+        },
+        cx,
+    );
     // 输入框宽度规则（`Fraction(0.5)`/`min_w(360)`）被顶层历史下拉锚点复用，
     // 故本处不受影响、可正常保持 `relative`；历史下拉实际渲染逻辑见 `redis_key_search_history_overlay`。
     // 不能加 `overflow_hidden`，否则绝对定位的下拉会被裁剪在输入框高度内无法展开；
@@ -7104,7 +7292,7 @@ fn redis_search_input_frame(
         .flex()
         .items_center()
         .child(
-            Input::new(&input)
+            search_input
                 .appearance(false)
                 .focus_bordered(false)
                 .flex_1()
@@ -7120,7 +7308,12 @@ fn redis_search_input_frame(
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
-                            this.clear_redis_search(tab_id, window, cx);
+                            this.run_surface_handler(
+                                &clear_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
                             cx.stop_propagation();
                         }),
                     ),

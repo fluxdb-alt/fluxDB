@@ -892,18 +892,22 @@ impl gpui::EntityInputHandler for Editor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 选中文本时输入成对符号：包裹选区而非替换，保持原选区并作为一次独立 Undo。
+        // 输入成对符号：有选区时包裹选区并保持原选区，无选区时插入成对符号并停在中间。
         // 仅处理键盘直接输入（无显式 IME 区间且未处于组合态），避免干扰 IME 提交。
         if range_utf16.is_none()
             && self.ime_marked_range.is_none()
             && self.profile.auto_close_pairs
             && !self.profile.read_only
-            && !self.selection.is_empty()
             && text.chars().count() == 1
             && let Some(open) = text.chars().next()
             && let Some(close) = Self::auto_close_pair(open)
         {
-            self.wrap_selection(open, close, cx);
+            if self.selection.is_empty() {
+                // 真实键盘输入走 replace_text_in_range，不会经过 insert_text 的自动闭合分支。
+                self.insert_text(text, cx);
+            } else {
+                self.wrap_selection(open, close, cx);
+            }
             return;
         }
         // 输入法未给显式区间时必须优先替换组合文本，否则每次更新都会追加一份拼音。

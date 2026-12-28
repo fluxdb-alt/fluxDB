@@ -1153,11 +1153,15 @@ fn sync_field_map_dialog(
                         )
                         .child(div().flex_1())
                         .child(
-                            Button::new("sync-field-map-close")
-                                .label("✕")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "sync-field-map-close",
+                                tr("app.common.close"),
+                                |this, _, cx| {
                                     this.close_sync_field_map(cx);
-                                })),
+                                },
+                                cx,
+                            )
+                            .label("✕"),
                         ),
                 )
                 .child(
@@ -1202,12 +1206,15 @@ fn sync_field_map_dialog(
                         )
                         .child(div().flex_1())
                         .child(
-                            Button::new("sync-field-map-cancel")
-                                .debug_selector(|| "sync-field-map-cancel".into())
-                                .label(tr("app.sync.cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "sync-field-map-cancel",
+                                tr("app.sync.cancel"),
+                                |this, _, cx| {
                                     this.close_sync_field_map(cx);
-                                })),
+                                },
+                                cx,
+                            )
+                            .debug_selector(|| "sync-field-map-cancel".into()),
                         )
                         .child(
                             Button::new("sync-field-map-save")
@@ -1394,11 +1401,15 @@ fn sync_type_map_dialog(
                         )
                         .child(div().flex_1())
                         .child(
-                            Button::new("sync-type-map-close")
-                                .label("✕")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "sync-type-map-close",
+                                tr("app.common.close"),
+                                |this, _, cx| {
                                     this.close_sync_type_map(cx);
-                                })),
+                                },
+                                cx,
+                            )
+                            .label("✕"),
                         ),
                 )
                 .child(
@@ -1437,12 +1448,15 @@ fn sync_type_map_dialog(
                         )
                         .child(div().flex_1())
                         .child(
-                            Button::new("sync-type-map-cancel")
-                                .debug_selector(|| "sync-type-map-cancel".into())
-                                .label(tr("app.sync.cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            agent_surface::surface_button(
+                                "sync-type-map-cancel",
+                                tr("app.sync.cancel"),
+                                |this, _, cx| {
                                     this.close_sync_type_map(cx);
-                                })),
+                                },
+                                cx,
+                            )
+                            .debug_selector(|| "sync-type-map-cancel".into()),
                         )
                         .child(
                             Button::new("sync-type-map-save")

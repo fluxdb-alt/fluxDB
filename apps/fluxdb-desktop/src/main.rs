@@ -135,6 +135,9 @@ pub(crate) const PLATFORM_MONOSPACE_FONT: &str = "Consolas";
 #[cfg(target_os = "linux")]
 pub(crate) const PLATFORM_MONOSPACE_FONT: &str = "monospace";
 
+#[path = "main_parts/agent_surface/mod.rs"]
+mod agent_surface;
+
 // First-pass source split: these files are included at crate-root scope to keep behavior unchanged.
 include!("main_parts/i18n.rs");
 include!("main_parts/backend_errors.rs");
@@ -247,6 +250,7 @@ include!("main_parts/ai/references.rs");
 include!("main_parts/ai/message.rs");
 include!("main_parts/ai/approval.rs");
 include!("main_parts/ai/config_proposal.rs");
+include!("main_parts/ai/page_approval.rs");
 include!("main_parts/ai/relationship_review.rs");
 include!("main_parts/ai/relationship_review_dialog.rs");
 include!("main_parts/ai/timeline.rs");
@@ -254,10 +258,8 @@ include!("main_parts/ai/report.rs");
 include!("main_parts/ai/diagnostics.rs");
 include!("main_parts/ai/report_charts.rs");
 include!("main_parts/ai/actions.rs");
-include!("main_parts/ai/sql_editor_edit.rs");
+include!("main_parts/ai/ui_pilot.rs");
 include!("main_parts/ai/table_page.rs");
-include!("main_parts/ai/http_page.rs");
-include!("main_parts/ai/current_page.rs");
 include!("main_parts/ai/display.rs");
 include!("main_parts/ai/stream_actions.rs");
 include!("main_parts/ai/composer.rs");

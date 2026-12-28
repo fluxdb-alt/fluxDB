@@ -1,5 +1,26 @@
-impl Render for NavicatMain {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl NavicatMain {
+    fn render_root(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let surface_approval_expired = self
+            .pending_surface_approval
+            .as_ref()
+            .is_some_and(|pending| {
+                self.controller
+                    .ui_page_broker()
+                    .is_action_expired(&pending.action.action_id)
+            });
+        if surface_approval_expired
+            && let Some(pending) = self.pending_surface_approval.take()
+        {
+            self.controller
+                .ui_page_broker()
+                .complete(fluxdb_app::PageReceipt {
+                    action_id: pending.action.action_id,
+                    outcome: fluxdb_app::ReceiptOutcome::Cancelled,
+                    detail: tr("app.ai.chat.ui_pilot.approval.expired_detail").to_string(),
+                    revision_after: None,
+                    page_after: None,
+                });
+        }
         if self.tab_switcher.is_some() && self.tab_switcher_scroll_pending {
             let children = self.tab_switcher_scroll.children_count();
             if children == 0 {
@@ -316,7 +337,7 @@ impl Render for NavicatMain {
             .app_message
             .as_ref()
             .map(|message| app_message_overlay(message, window, cx, colors));
-        let update_dialog = self.update_ui.open.then(|| self.update_dialog(colors, cx));
+        let update_dialog_open = self.update_ui.open;
         let (sidebar_rows, sidebar_item_sizes) =
             if show_connection_browser && !sidebar_is_http && !active_tab_is_knowledge && database_enabled {
                 self.sidebar_tree_rows(
@@ -337,23 +358,7 @@ impl Render for NavicatMain {
             };
 
         // visible=false 表示同步在后台继续跑、向导界面收起，不渲染遮罩。
-        let sync_overlay = self
-            .sync_wizard
-            .clone()
-            .filter(|state| state.visible)
-            .map(|state| {
-                let connections = self.controller.connection_configs();
-                sync_wizard_modal(
-                    &state,
-                    &self.sync_pair_rows,
-                    self.sync_field_map.as_ref(),
-                    self.sync_type_map.as_ref(),
-                    &self.sync_inputs,
-                    &connections,
-                    colors,
-                    cx,
-                )
-            });
+        let sync_overlay = self.sync_wizard.clone().filter(|state| state.visible);
         div()
             .debug_selector(|| "fluxdb-main".into())
             .size_full()
@@ -749,290 +754,395 @@ impl Render for NavicatMain {
                 this.child(saved_query_context_menu(menu, colors, cx))
             })
             .when_some(self.pending_delete_connection, |this, connection_id| {
-                this.child(delete_connection_modal(
-                    connection_id,
-                    &state,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    delete_connection_modal(
+                        connection_id,
+                        &state,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_save_query_rename.clone(), |this, pending| {
-                this.child(save_query_rename_modal(
-                    pending,
-                    self.saved_query_rename_input.clone(),
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    save_query_rename_modal(
+                        pending,
+                        self.saved_query_rename_input.clone(),
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_delete_saved_query, |this, pending| {
-                this.child(delete_saved_query_modal(
-                    pending,
-                    &self.saved_queries,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    delete_saved_query_modal(
+                        pending,
+                        &self.saved_queries,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_delete_database.clone(), |this, pending| {
-                this.child(delete_database_modal(
-                    pending,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    delete_database_modal(pending, self.focus_handle.clone(), colors, cx)
+                }))
             })
             .when_some(self.knowledge_ui.pending_delete.clone(), |this, id| {
-                this.child(knowledge_delete_modal(
-                    &state,
-                    &id,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    knowledge_delete_modal(&state, &id, self.focus_handle.clone(), colors, cx)
+                }))
             })
             .when_some(self.knowledge_ui.save_folder_prompt.clone(), |this, prompt| {
-                this.child(knowledge_save_folder_modal(
-                    &state,
-                    &prompt,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    knowledge_save_folder_modal(
+                        &state,
+                        &prompt,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.knowledge_ui.new_document_modal.clone(), |this, draft| {
-                this.child(knowledge_new_document_modal(
-                    &state,
-                    draft,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    knowledge_new_document_modal(
+                        &state,
+                        draft,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.knowledge_ui.move_folder_modal.clone(), |this, draft| {
-                this.child(knowledge_move_folder_modal(
-                    &state,
-                    draft,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    knowledge_move_folder_modal(
+                        &state,
+                        draft,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.knowledge_ui.pending_folder_delete.clone(), |this, id| {
-                this.child(knowledge_delete_folder_modal(
-                    &state,
-                    &id,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    knowledge_delete_folder_modal(
+                        &state,
+                        &id,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_disconnect_connection, |this, pending| {
-                this.child(disconnect_connection_modal(
-                    pending,
-                    &state,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    disconnect_connection_modal(
+                        pending,
+                        &state,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_close_workspace.clone(), |this, pending| {
-                this.child(close_workspace_modal(pending, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    close_workspace_modal(pending, colors, cx)
+                }))
             })
             .when(self.http_env_manager_open, |this| {
-                this.child(self.http_env_manager_modal(colors, window, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_env_manager_modal(colors, window, cx)
+                }))
             })
             .when(self.http_history_clear_confirm, |this| {
-                this.child(self.http_history_clear_modal(colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_history_clear_modal(colors, cx)
+                }))
             })
             .when(self.http_param_bulk_modal.is_some(), |this| {
-                this.child(self.http_param_bulk_modal(colors, window, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_param_bulk_modal(colors, window, cx)
+                }))
             })
             .when(self.http_folder_settings_modal.is_some(), |this| {
-                this.child(self.http_folder_settings_modal(colors, window, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_folder_settings_modal(colors, window, cx)
+                }))
             })
             .when(self.http_export_modal.is_some(), |this| {
-                this.child(self.http_export_modal(colors, window, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_export_modal(colors, window, cx)
+                }))
             })
             .when(self.http_import_modal.is_some(), |this| {
-                this.child(self.http_import_modal(colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_import_modal(colors, cx)
+                }))
             })
             // 导入弹框里的「管理脚本库」需要盖在导入弹框之上。
             .when(self.http_script_library_open, |this| {
-                this.child(self.http_script_library_modal(colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_script_library_modal(colors, cx)
+                }))
             })
             .when(self.http_cookie_modal.is_some(), |this| {
-                this.child(self.http_cookie_modal(colors, window, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_cookie_modal(colors, window, cx)
+                }))
             })
             .when(self.http_case_dialog.is_some(), |this| {
-                this.child(self.http_case_dialog(colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    self.http_case_dialog(colors, cx)
+                }))
             })
             .when_some(self.pending_delete_data_row.clone(), |this, menu| {
-                this.child(delete_data_row_modal(menu, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    delete_data_row_modal(menu, colors, cx)
+                }))
             })
-            .when_some(
-                ai_model_dialog(
-                    self.ai_model_dialog.clone(),
-                    self.ai_model_dialog_filter_input.clone(),
-                    self.ai_model_dialog_filter.clone(),
-                    colors,
-                    cx,
-                ),
-                |this, dialog| this.child(dialog),
-            )
-            .when_some(
-                ai_plugin_config_dialog(self.ai_plugin_config_dialog.clone(), colors, cx),
-                |this, dialog| this.child(dialog),
-            )
-            .when_some(
-                theme_editor_dialog(self.theme_editor.clone(), colors, cx),
-                |this, dialog| this.child(dialog),
-            )
+            .when_some(self.ai_model_dialog.clone(), |this, dialog| {
+                match agent_surface::surface_modal(cx, |cx| {
+                    ai_model_dialog(
+                        Some(dialog),
+                        self.ai_model_dialog_filter_input.clone(),
+                        self.ai_model_dialog_filter.clone(),
+                        colors,
+                        cx,
+                    )
+                }) {
+                    Some(element) => this.child(element),
+                    None => this,
+                }
+            })
+            .when_some(self.ai_plugin_config_dialog.clone(), |this, dialog| {
+                match agent_surface::surface_modal(cx, |cx| {
+                    ai_plugin_config_dialog(Some(dialog), colors, cx)
+                }) {
+                    Some(element) => this.child(element),
+                    None => this,
+                }
+            })
+            .when_some(self.theme_editor.clone(), |this, editor| {
+                match agent_surface::surface_modal(cx, |cx| {
+                    theme_editor_dialog(Some(editor), colors, cx)
+                }) {
+                    Some(element) => this.child(element),
+                    None => this,
+                }
+            })
             .when_some(self.data_row_viewer.clone(), |this, viewer| {
-                this.child(data_row_viewer_modal(
-                    viewer,
-                    &state,
-                    self.row_detail_search_input.clone(),
-                    &self.row_detail_search,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    data_row_viewer_modal(
+                        viewer,
+                        &state,
+                        self.row_detail_search_input.clone(),
+                        &self.row_detail_search,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_dirty_data_action.clone(), |this, action| {
-                this.child(dirty_data_action_modal(action, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    dirty_data_action_modal(action, colors, cx)
+                }))
             })
             .when_some(state.pending_dirty_tab_close, |this, tab_id| {
-                this.child(dirty_tab_close_modal(tab_id, &state, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    dirty_tab_close_modal(tab_id, &state, colors, cx)
+                }))
             })
             .when(self.pending_close_query_pane.is_some(), |this| {
-                this.child(close_query_pane_modal(colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    close_query_pane_modal(colors, cx)
+                }))
             })
             .when(
                 self.pending_mongo_document_switch.is_some()
                     || self.pending_mongo_document_open.is_some(),
                 |this| {
-                    this.child(mongo_document_discard_modal(
-                        self.focus_handle.clone(),
-                        colors,
-                        cx,
-                    ))
+                    this.child(agent_surface::surface_modal(cx, |cx| {
+                        mongo_document_discard_modal(self.focus_handle.clone(), colors, cx)
+                    }))
                 },
             )
             .when_some(
                 self.pending_mongo_document_delete.clone(),
-                |this, pending| this.child(mongo_document_delete_modal(&pending, colors, cx)),
+                |this, pending| {
+                    this.child(agent_surface::surface_modal(cx, |cx| {
+                        mongo_document_delete_modal(&pending, colors, cx)
+                    }))
+                },
             )
             .when_some(self.pending_mongo_import.clone(), |this, form| {
-                this.child(mongo_import_modal(form, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    mongo_import_modal(form, colors, cx)
+                }))
             })
             .when_some(pending_apply_preview, |this, preview| {
-                this.child(apply_data_changes_modal(
-                    preview,
-                    pending_apply_submitting,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    apply_data_changes_modal(
+                        preview,
+                        pending_apply_submitting,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_query_parameters.clone(), |this, pending| {
-                this.child(query_parameter_prompt_modal(
-                    pending,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    query_parameter_prompt_modal(
+                        pending,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_dangerous_query.clone(), |this, pending| {
-                this.child(dangerous_command_modal(
-                    DangerousCommandKind::Sql,
-                    pending.text,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
-            })
-            .when_some(
-                self.pending_dangerous_redis_command.clone(),
-                |this, pending| {
-                    this.child(dangerous_command_modal(
-                        DangerousCommandKind::Redis,
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    dangerous_command_modal(
+                        DangerousCommandKind::Sql,
                         pending.text,
                         self.focus_handle.clone(),
                         colors,
                         cx,
-                    ))
+                    )
+                }))
+            })
+            .when_some(
+                self.pending_dangerous_redis_command.clone(),
+                |this, pending| {
+                    this.child(agent_surface::surface_modal(cx, |cx| {
+                        dangerous_command_modal(
+                            DangerousCommandKind::Redis,
+                            pending.text,
+                            self.focus_handle.clone(),
+                            colors,
+                            cx,
+                        )
+                    }))
                 },
             )
+            .when_some(self.pending_surface_approval.clone(), |this, pending| {
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    page_approval_modal(
+                        pending,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
+            })
             .when_some(self.pending_config_proposal.clone(), |this, proposal| {
-                this.child(config_proposal_modal(
-                    proposal,
-                    &settings_for_config_proposal,
-                    self.config_proposal_busy,
-                    self.config_delete_confirmed,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    config_proposal_modal(
+                        proposal,
+                        &settings_for_config_proposal,
+                        self.config_proposal_busy,
+                        self.config_delete_confirmed,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             // 「执行 SQL 文件」弹框已迁移到 gpui-component Dialog（window.open_dialog），
             // 由 `Root` 插件层统一渲染，不再在此条件挂载自绘弹层
             .when_some(self.pending_backup_modal.clone(), |this, form| {
-                this.child(database_backup_modal(
-                    form,
-                    self.backup_file_name_input.clone(),
-                    self.backup_target_dir_input.clone(),
-                    self.backup_note_input.clone(),
-                    self.backup_object_search_input.clone(),
-                    &self.backup_objects_scroll,
-                    &self.backup_tasks,
-                    self.backup_pg_client_missing,
-                    self.backup_mysql_client_missing,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    database_backup_modal(
+                        form,
+                        self.backup_file_name_input.clone(),
+                        self.backup_target_dir_input.clone(),
+                        self.backup_note_input.clone(),
+                        self.backup_object_search_input.clone(),
+                        &self.backup_objects_scroll,
+                        &self.backup_tasks,
+                        self.backup_pg_client_missing,
+                        self.backup_mysql_client_missing,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             // 恢复数据库弹框：与备份弹框同款自绘模态。
             .when_some(self.restore_modal.clone(), |this, modal| {
-                this.child(database_restore_modal(&modal, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    database_restore_modal(&modal, colors, cx)
+                }))
             })
             // 结构同步 / 数据同步向导。
-            .when_some(sync_overlay, |this, modal| this.child(modal))
+            .when_some(sync_overlay, |this, state| {
+                let connections = self.controller.connection_configs();
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    sync_wizard_modal(
+                        &state,
+                        &self.sync_pair_rows,
+                        self.sync_field_map.as_ref(),
+                        self.sync_type_map.as_ref(),
+                        &self.sync_inputs,
+                        &connections,
+                        colors,
+                        cx,
+                    )
+                }))
+            })
             // 数据同步执行记录回看；叠在向导之上，关闭后回到向导。
             .when_some(self.sync_run_view.clone(), |this, view| {
-                this.child(sync_run_record_modal(&view, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    sync_run_record_modal(&view, colors, cx)
+                }))
             })
             // 备份 tab：「备份表」查看弹框。
             .when_some(self.backup_tables_modal.clone(), |this, modal| {
-                this.child(backup_tables_modal(modal, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    backup_tables_modal(modal, colors, cx)
+                }))
             })
             // 备份 tab：「恢复记录」查看弹框。
             .when_some(self.restore_records_modal.clone(), |this, modal| {
-                this.child(restore_records_modal(modal, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    restore_records_modal(modal, colors, cx)
+                }))
             })
             // 备份 tab：备注编辑弹框（仅当弹框打开时挂载）。
             .when_some(self.backup_note_modal_path.clone(), |this, _| {
-                this.child(backup_note_modal(
-                    self.backup_note_edit_input.clone(),
-                    self.backup_note_modal_path
-                        .as_ref()
-                        .and_then(|path| {
-                            path.file_name()
-                                .map(|name| name.to_string_lossy().to_string())
-                        })
-                        .unwrap_or_default(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    backup_note_modal(
+                        self.backup_note_edit_input.clone(),
+                        self.backup_note_modal_path
+                            .as_ref()
+                            .and_then(|path| {
+                                path.file_name()
+                                    .map(|name| name.to_string_lossy().to_string())
+                            })
+                            .unwrap_or_default(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             // 备份 tab：删除确认弹框。
             .when_some(self.pending_delete_backup.clone(), |this, path| {
-                this.child(backup_delete_confirm_modal(path, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    backup_delete_confirm_modal(path, colors, cx)
+                }))
             })
             // Windows：点击自绘关闭按钮后的退出确认弹框。
             .when(self.pending_exit_confirm, |this| {
-                this.child(exit_confirm_modal(colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| exit_confirm_modal(colors, cx)))
             })
-            .when_some(update_dialog, |this, dialog| this.child(dialog))
+            .when(update_dialog_open, |this| {
+                this.child(agent_surface::surface_modal(cx, |cx| self.update_dialog(colors, cx)))
+            })
             .when_some(self.backup_log_task, |this, task_id| {
                 if let Some(task) = self
                     .backup_tasks
@@ -1040,12 +1150,9 @@ impl Render for NavicatMain {
                     .find(|task| task.id == task_id)
                     .cloned()
                 {
-                    this.child(database_backup_log_modal(
-                        task,
-                        &self.backup_tasks,
-                        colors,
-                        cx,
-                    ))
+                    this.child(agent_surface::surface_modal(cx, |cx| {
+                        database_backup_log_modal(task, &self.backup_tasks, colors, cx)
+                    }))
                 } else {
                     this
                 }
@@ -1077,34 +1184,38 @@ impl Render for NavicatMain {
                     .get(&export_filter_tab_id)
                     .cloned()
                     .unwrap_or_else(|| form.custom_sort_rules.clone());
-                this.child(table_data_export_modal(
-                    form,
-                    database_select,
-                    table_select,
-                    self.data_export_preview.clone(),
-                    self.data_export_custom_conditions_open,
-                    custom_filter_rules,
-                    custom_sort_rules,
-                    self.data_filter_popover,
-                    self.data_filter_value_input.clone(),
-                    self.data_filter_search_input.clone(),
-                    self.data_filter_batch_input.clone(),
-                    self.data_filter_value_search.clone(),
-                    self.data_filter_value_search_loading_until.is_some(),
-                    self.data_filter_value_draft.as_ref(),
-                    window,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    table_data_export_modal(
+                        form,
+                        database_select,
+                        table_select,
+                        self.data_export_preview.clone(),
+                        self.data_export_custom_conditions_open,
+                        custom_filter_rules,
+                        custom_sort_rules,
+                        self.data_filter_popover,
+                        self.data_filter_value_input.clone(),
+                        self.data_filter_search_input.clone(),
+                        self.data_filter_batch_input.clone(),
+                        self.data_filter_value_search.clone(),
+                        self.data_filter_value_search_loading_until.is_some(),
+                        self.data_filter_value_draft.as_ref(),
+                        window,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_query_result_export.clone(), |this, form| {
-                this.child(query_result_export_modal(
-                    form,
-                    self.query_result_export_editor.clone(),
-                    self.data_export_preview.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    query_result_export_modal(
+                        form,
+                        self.query_result_export_editor.clone(),
+                        self.data_export_preview.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_data_import.clone(), |this, form| {
                 let kind = self
@@ -1115,53 +1226,65 @@ impl Render for NavicatMain {
                     .find(|connection| connection.config.id == form.object.connection_id)
                     .map(|connection| connection.config.kind)
                     .unwrap_or(DatabaseKind::Postgres);
-                this.child(table_data_import_modal(form, kind, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    table_data_import_modal(form, kind, colors, cx)
+                }))
             })
             .when_some(self.pending_data_generation.clone(), |this, form| {
-                this.child(table_data_generation_modal(
-                    form,
-                    self.data_generation_picker.clone(),
-                    colors,
-                    window,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    table_data_generation_modal(
+                        form,
+                        self.data_generation_picker.clone(),
+                        colors,
+                        window,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_rename_table.clone(), |this, form| {
-                this.child(table_name_form_modal(
-                    TableNameForm::Rename(form.clone()),
-                    self.rename_table_sql_for_form(&form),
-                    self.rename_table_input.clone(),
-                    self._rename_table_task.is_some(),
-                    self.focus_handle.clone(),
-                    window,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    table_name_form_modal(
+                        TableNameForm::Rename(form.clone()),
+                        self.rename_table_sql_for_form(&form),
+                        self.rename_table_input.clone(),
+                        self._rename_table_task.is_some(),
+                        self.focus_handle.clone(),
+                        window,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_copy_table.clone(), |this, form| {
-                this.child(table_name_form_modal(
-                    TableNameForm::Copy(form.clone()),
-                    self.copy_table_sql_for_form(&form),
-                    self.copy_table_input.clone(),
-                    self._copy_table_task.is_some(),
-                    self.focus_handle.clone(),
-                    window,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    table_name_form_modal(
+                        TableNameForm::Copy(form.clone()),
+                        self.copy_table_sql_for_form(&form),
+                        self.copy_table_input.clone(),
+                        self._copy_table_task.is_some(),
+                        self.focus_handle.clone(),
+                        window,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_routine_ddl.clone(), |this, form| {
-                this.child(routine_ddl_modal(form, window, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    routine_ddl_modal(form, window, colors, cx)
+                }))
             })
             .when_some(self.pending_column_choices.clone(), |this, form| {
-                this.child(column_choices_modal(
-                    form,
-                    self.column_choice_value_input.clone(),
-                    self.column_choice_label_input.clone(),
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    column_choices_modal(
+                        form,
+                        self.column_choice_value_input.clone(),
+                        self.column_choice_label_input.clone(),
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_danger_table_action.clone(), |this, form| {
                 // 危险表（删/清空）弹框的选项能力必须在 render 内直接读取连接类型后判定。
@@ -1173,17 +1296,19 @@ impl Render for NavicatMain {
                     .find(|connection| connection.config.id == form.object_path.connection_id)
                     .map(|connection| danger_table_capabilities(connection.config.kind))
                     .unwrap_or_default();
-                this.child(danger_table_modal(
-                    form.clone(),
-                    self.danger_table_sql_for_form(&form),
-                    self.danger_table_foreign_key_check_select.clone(),
-                    self._danger_table_task.is_some(),
-                    capabilities,
-                    self.focus_handle.clone(),
-                    window,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    danger_table_modal(
+                        form.clone(),
+                        self.danger_table_sql_for_form(&form),
+                        self.danger_table_foreign_key_check_select.clone(),
+                        self._danger_table_task.is_some(),
+                        capabilities,
+                        self.focus_handle.clone(),
+                        window,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.data_export_log_task, |this, task_id| {
                 if let Some(task) = self
@@ -1192,38 +1317,44 @@ impl Render for NavicatMain {
                     .find(|task| task.id == task_id)
                     .cloned()
                 {
-                    this.child(table_data_export_log_modal(task, colors, cx))
+                    this.child(agent_surface::surface_modal(cx, |cx| {
+                        table_data_export_log_modal(task, colors, cx)
+                    }))
                 } else {
                     this
                 }
             })
             .when_some(self.display_database_connection, |this, connection_id| {
-                this.child(display_database_modal(
-                    connection_id,
-                    &state,
-                    &self.display_database_selection,
-                    &self.display_database_search,
-                    self.display_database_search_input.clone(),
-                    self.display_database_show_system,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    display_database_modal(
+                        connection_id,
+                        &state,
+                        &self.display_database_selection,
+                        &self.display_database_search,
+                        self.display_database_search_input.clone(),
+                        self.display_database_show_system,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_create_database.clone(), |this, form| {
                 let running = self.create_database_running.contains(&form.connection_id);
-                this.child(create_database_modal(
-                    form,
-                    self.create_database_name_input.clone(),
-                    self.create_database_charset_select.clone(),
-                    self.create_database_collation_select.clone(),
-                    self.create_database_owner_input.clone(),
-                    self.create_database_template_input.clone(),
-                    self.create_database_first_collection_input.clone(),
-                    running,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    create_database_modal(
+                        form,
+                        self.create_database_name_input.clone(),
+                        self.create_database_charset_select.clone(),
+                        self.create_database_collation_select.clone(),
+                        self.create_database_owner_input.clone(),
+                        self.create_database_template_input.clone(),
+                        self.create_database_first_collection_input.clone(),
+                        running,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(
                 self.pending_create_schema.clone(),
@@ -1232,105 +1363,112 @@ impl Render for NavicatMain {
                         .database
                         .clone()
                         .unwrap_or_else(|| database_path.name.clone());
-                    this.child(create_schema_modal(
-                        database_name,
-                        self.create_schema_name_input.clone(),
-                        self.create_schema_running,
-                        self.focus_handle.clone(),
-                        colors,
-                        cx,
-                    ))
+                    this.child(agent_surface::surface_modal(cx, |cx| {
+                        create_schema_modal(
+                            database_name,
+                            self.create_schema_name_input.clone(),
+                            self.create_schema_running,
+                            self.focus_handle.clone(),
+                            colors,
+                            cx,
+                        )
+                    }))
                 },
             )
             .when_some(self.mongo_info_dialog.as_ref(), |this, dialog| {
                 let name = connection_name(&state, dialog.connection_id);
-                this.child(mongo_info_dialog_view(dialog, name, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    mongo_info_dialog_view(dialog, name, colors, cx)
+                }))
             })
             .when_some(self.pending_create_collection.clone(), |this, form| {
-                this.child(mongo_create_collection_modal(
-                    form,
-                    self.create_collection_input.clone(),
-                    self.create_collection_running,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    mongo_create_collection_modal(
+                        form,
+                        self.create_collection_input.clone(),
+                        self.create_collection_running,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_rename_collection.clone(), |this, form| {
-                this.child(mongo_rename_collection_modal(
-                    form,
-                    self.rename_collection_input.clone(),
-                    self._rename_mongo_collection_task.is_some(),
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    mongo_rename_collection_modal(
+                        form,
+                        self.rename_collection_input.clone(),
+                        self._rename_mongo_collection_task.is_some(),
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_drop_collection.clone(), |this, form| {
-                this.child(mongo_drop_collection_modal(
-                    form,
-                    self._drop_mongo_collection_task.is_some(),
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    mongo_drop_collection_modal(
+                        form,
+                        self._drop_mongo_collection_task.is_some(),
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_mongo_export.clone(), |this, form| {
-                this.child(mongo_export_modal(
-                    form,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    mongo_export_modal(form, self.focus_handle.clone(), colors, cx)
+                }))
             })
             .when_some(self.pending_query_save, |this, tab_id| {
-                this.child(query_save_choice_modal(
-                    tab_id,
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    query_save_choice_modal(tab_id, self.focus_handle.clone(), colors, cx)
+                }))
             })
             .when_some(self.pending_connection_query_save, |this, tab_id| {
-                this.child(query_save_connection_modal(
-                    tab_id,
-                    self.query_save_name_input.clone(),
-                    self.focus_handle.clone(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    query_save_connection_modal(
+                        tab_id,
+                        self.query_save_name_input.clone(),
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(self.pending_new_query_connection, |this, connection_id| {
-                this.child(new_query_scope_modal(
-                    connection_id,
-                    &state,
-                    &self.connecting_connections,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    new_query_scope_modal(
+                        connection_id,
+                        &state,
+                        &self.connecting_connections,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when_some(query_history_detail, |this, entry| {
-                this.child(query_history_detail_modal(
-                    entry,
-                    self.controller.state(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    query_history_detail_modal(entry, self.controller.state(), colors, cx)
+                }))
             })
             .when_some(self.new_connection_kind, |this, kind| {
-                this.child(new_connection_modal(
-                    kind,
-                    self.new_connection_tab,
-                    &self.new_connection_form,
-                    &self.new_connection_inputs,
-                    &state.settings,
-                    self.editing_connection_id.is_some(),
-                    self._test_connection_task.is_some(),
-                    self.saving_connection,
-                    colors,
-                    window,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    new_connection_modal(
+                        kind,
+                        self.new_connection_tab,
+                        &self.new_connection_form,
+                        &self.new_connection_inputs,
+                        &state.settings,
+                        self.editing_connection_id.is_some(),
+                        self._test_connection_task.is_some(),
+                        self.saving_connection,
+                        colors,
+                        window,
+                        cx,
+                    )
+                }))
             })
             .when(self.query_history_open, |this| {
                 this.child(query_history_drawer(&state, self, colors, cx))
@@ -1339,23 +1477,31 @@ impl Render for NavicatMain {
                 this.child(redis_workbench_history_drawer(self, colors, cx))
             })
             .when(self.query_history_quick_open, |this| {
-                this.child(query_history_quick_search_modal(&state, self, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    query_history_quick_search_modal(&state, self, colors, cx)
+                }))
             })
             // 表快捷组编辑弹窗；快速打开表弹层打开时叠加在它上方（添加表流程）。
             .when_some(self.table_shortcut_dialog.clone(), |this, dialog| {
-                this.child(table_shortcut_dialog_modal(&dialog, &state, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    table_shortcut_dialog_modal(&dialog, &state, colors, cx)
+                }))
             })
             .when(self.quick_open_table_open, |this| {
-                this.child(quick_open_table_modal(self, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    quick_open_table_modal(self, colors, cx)
+                }))
             })
             .when_some(self.table_shortcut_picker.clone(), |this, picker| {
-                this.child(table_shortcut_picker_modal(
-                    &picker,
-                    &state.settings,
-                    &state,
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    table_shortcut_picker_modal(
+                        &picker,
+                        &state.settings,
+                        &state,
+                        colors,
+                        cx,
+                    )
+                }))
             })
             // gpui-component 的 Dialog 层不再由应用自绘：`gpui_component::init` 会把
             // `WindowState` 注册为 `Root` 插件，sheet / dialog / notification 层由 `Root`
@@ -1363,22 +1509,116 @@ impl Render for NavicatMain {
             // Redis hash 大字段完整值已改为 Hash Data 表格区域内嵌面板，不再走弹框。
             // 任务中心覆盖在全部弹框之上：从状态栏打开后可直接查看/停止后台任务。
             .when(self.task_center.open, |this| {
-                this.child(task_center_overlay(
-                    &self.task_center,
-                    &task_center_rows,
-                    task_center_selected.as_ref(),
-                    colors,
-                    cx,
-                ))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    task_center_overlay(
+                        &self.task_center,
+                        &task_center_rows,
+                        task_center_selected.as_ref(),
+                        colors,
+                        cx,
+                    )
+                }))
             })
             .when(self.command_palette.open, |this| {
-                this.child(command_palette_modal(self, colors, cx))
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    command_palette_modal(self, colors, cx)
+                }))
             })
             // 性能诊断 HUD：设置开启时在窗口右上角悬浮显示 FPS / 帧耗时 / CPU / GPU / 内存。
             // 挂在根容器（`relative`）最上层，fps_monitor 首次调用会懒建每窗口单例并复用。
             .when(state.settings.performance_diagnostics, |this| {
                 this.child(fps_monitor(window, cx))
             })
+    }
+}
+
+impl Render for NavicatMain {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let capture = agent_surface::begin_component_capture(cx);
+        let child = self.render_root(window, cx).into_any_element();
+        // gpui-component Root 的 Dialog/Sheet 层在 NavicatMain 渲染之后才构建：
+        // 打开时开启持续到捕获结束的模态层，使主视图降级为 offPage、弹层节点成为顶层候选。
+        // 边界：弹层内的共享组件会被正确隔离；能力层投影节点由注册表/路由层另行约束。
+        if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+            agent_surface::begin_modal_overlay(cx);
+        }
+        SurfaceCaptureRoot {
+            child,
+            view: cx.entity(),
+            capture,
+        }
+    }
+}
+
+/// 共享捕获帧覆盖完整根绘制：动态列表、Popover、弹框与 `open_dialog` 在根布局阶段才构建，
+/// 必须等根子树绘制结束后再提交节点与处理器。
+struct SurfaceCaptureRoot {
+    child: AnyElement,
+    view: Entity<NavicatMain>,
+    capture: agent_surface::SurfaceCapture,
+}
+
+impl IntoElement for SurfaceCaptureRoot {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl gpui::Element for SurfaceCaptureRoot {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+        let (surface_nodes, surface_handlers) =
+            agent_surface::finish_component_capture(cx, &self.capture);
+        let surface_modal_active = agent_surface::capture_modal_active(&self.capture);
+        self.view.update(cx, |this, _| {
+            this.ai_chat.surface_nodes = surface_nodes;
+            this.ai_chat.surface_handlers = surface_handlers;
+            this.ai_chat.surface_modal_active = surface_modal_active;
+        });
     }
 }
 

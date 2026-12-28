@@ -100,23 +100,21 @@ fn sqlserver_security_content(
         )
         .child(sqlserver_status_bar(state, colors));
     if let Some(pending) = &admin.pending_sql {
-        root = root.child(user_admin_sql_preview_modal(
-            tab_id,
-            pending,
-            state.applying,
-            state.apply_error.as_ref(),
-            colors,
-            cx,
-        ));
+        root = root.child(agent_surface::surface_modal(cx, |cx| {
+            user_admin_sql_preview_modal(
+                tab_id,
+                pending,
+                state.applying,
+                state.apply_error.as_ref(),
+                colors,
+                cx,
+            )
+        }));
     }
     if let Some(principal) = state.pending_delete.clone() {
-        root = root.child(sqlserver_delete_modal(
-            tab_id,
-            principal,
-            this.focus_handle.clone(),
-            colors,
-            cx,
-        ));
+        root = root.child(agent_surface::surface_modal(cx, |cx| {
+            sqlserver_delete_modal(tab_id, principal, this.focus_handle.clone(), colors, cx)
+        }));
     }
     root
 }
@@ -141,6 +139,16 @@ fn sqlserver_security_toolbar(
             | SqlServerSecurityFormKind::GrantPermission
     );
     let verify = state.save_status == SqlServerSecuritySaveStatus::NeedsVerify;
+    let refresh_enabled = !(busy || (state.has_changes() && !verify));
+    let refresh_key = agent_surface::register_surface_button(
+        "user-admin-refresh",
+        tr("app.common.refresh"),
+        refresh_enabled,
+        move |this, _window, cx| {
+            this.start_sqlserver_security_load(tab_id, cx);
+        },
+        cx,
+    );
     h_flex()
         .flex_none()
         .items_center()
@@ -226,8 +234,13 @@ fn sqlserver_security_toolbar(
             .debug_selector(|| "sqlserver-security-refresh".into())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.start_sqlserver_security_load(tab_id, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &refresh_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),

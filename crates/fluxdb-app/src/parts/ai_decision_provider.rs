@@ -14,7 +14,9 @@
 //
 // Jev 决策请求只包含任务/结构摘要，绝不携带凭据、SQL 参数或私有推理。
 
-use fluxdb_core::{DecisionRequest, DecisionResponse, Usage};
+use fluxdb_core::{
+    DecisionAnswer, DecisionQuestion, DecisionRequest, DecisionResponse, Usage,
+};
 
 /// SAG2 检索相关性评分候选（对应 SAG-Wiki `Candidate` 的公开字段）。
 #[derive(Clone, Debug, PartialEq)]
@@ -35,9 +37,9 @@ const SCORE_BATCH_MAX_CHARS: usize = 24_000;
 
 /// System One 请求顶层字段：`state` 公开状态 + `questions` 判别问题集。
 ///
-/// Jev 只用单个 `decision` Choice 问题；答案键与候选 ID 一一对应，路由层据此取
-/// `chosen`。不发送候选之外的问题，避免模型返回无法映射的答案。
-pub const SYSTEMONE_QUESTION_ID: &str = "decision";
+/// 单问题调用的问题 ID 固定为 `decision`，答案键与候选 ID 一一对应；多问题时
+/// 每个问题使用请求给出的 ID。不发送候选之外的问题，避免模型返回无法映射的答案。
+pub const SYSTEMONE_QUESTION_ID: &str = fluxdb_core::DEFAULT_DECISION_QUESTION_ID;
 
 /// 构造 SAG2 相关性评分批次（不含凭据；`state` 为公开查询与已有证据）。
 fn build_scoring_batches(
@@ -226,40 +228,108 @@ impl DecisionProtocolError {
     }
 }
 
+/// 校验决策请求本身：问题/候选非空且 ID 不重复，避免请求体与响应映射歧义。
+fn validate_decision_request(request: &DecisionRequest) -> Result<(), DecisionProtocolError> {
+    if request.questions.is_empty() {
+        return Err(DecisionProtocolError::Malformed("决策请求没有候选".into()));
+    }
+    let mut question_ids = std::collections::BTreeSet::new();
+    for question in &request.questions {
+        if question.id.trim().is_empty() {
+            return Err(DecisionProtocolError::Malformed("决策问题缺少 ID".into()));
+        }
+        if !question_ids.insert(question.id.as_str()) {
+            return Err(DecisionProtocolError::Malformed("决策问题 ID 重复".into()));
+        }
+        if question.candidates.is_empty() {
+            return Err(DecisionProtocolError::Malformed("决策请求没有候选".into()));
+        }
+        let mut candidate_ids = std::collections::BTreeSet::new();
+        for candidate in &question.candidates {
+            if candidate.id.trim().is_empty() {
+                return Err(DecisionProtocolError::Malformed("决策候选缺少 ID".into()));
+            }
+            if !candidate_ids.insert(candidate.id.as_str()) {
+                return Err(DecisionProtocolError::Malformed("决策候选 ID 重复".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 把 System One 的 `answers` 投影成决策响应。
 ///
+/// 每个请求问题都必须有且仅有一个对应答案：缺失、未知问题 ID、非对象结构都拒绝。
 /// 只接受 `type=choice` 或 `type=score`：
-/// - Choice：`choice` 必须是字符串，`probabilities` 的每个值必须在 0–1；
+/// - Choice：`choice` 必须是候选内字符串，`probabilities` 的每个值必须在 0–1；
 ///   `confidence` 若存在必须在 0–1，缺失为 `None`。
 /// - Score：`score` 必须是有限数，`confidence` 同上。
 /// - 其它类型（含 `noul`/bool）在本 Provider 用途下视为协议不匹配，明确拒绝，
 ///   不猜语义；非法概率（负数、>1、NaN/Inf）或数值一律拒绝。
 pub fn parse_systemone_answers(
     answers: &serde_json::Value,
-    candidates: &[String],
+    questions: &[DecisionQuestion],
     usage: Option<Usage>,
 ) -> Result<DecisionResponse, DecisionProtocolError> {
-    let answer = answers
-        .get(SYSTEMONE_QUESTION_ID)
-        .ok_or_else(|| DecisionProtocolError::Malformed("缺少 decision 答案".into()))?;
-    let kind = answer
-        .get("type")
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| DecisionProtocolError::Malformed("答案缺少 type".into()))?;
-    match kind {
-        "choice" => parse_choice_answer(answer, candidates, usage),
-        "score" => parse_score_answer(answer, candidates, usage),
-        other => Err(DecisionProtocolError::Malformed(format!(
-            "不支持的答案类型 {other}"
-        ))),
+    if questions.is_empty() {
+        return Err(DecisionProtocolError::Malformed("决策请求没有候选".into()));
     }
+    let answers = answers
+        .as_object()
+        .ok_or_else(|| DecisionProtocolError::Malformed("answers 不是对象".into()))?;
+    if let Some(unknown) = answers
+        .keys()
+        .find(|key| !questions.iter().any(|question| question.id.as_str() == key.as_str()))
+    {
+        return Err(DecisionProtocolError::Malformed(format!(
+            "未知问题 {unknown}"
+        )));
+    }
+    let mut parsed = Vec::with_capacity(questions.len());
+    for question in questions {
+        let answer = answers
+            .get(&question.id)
+            .ok_or_else(|| DecisionProtocolError::Malformed(format!("缺少 {} 答案", question.id)))?;
+        let candidates: Vec<String> = question
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id.clone())
+            .collect();
+        let kind = answer
+            .get("type")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| DecisionProtocolError::Malformed("答案缺少 type".into()))?;
+        let (chosen, scores, confidence) = match kind {
+            "choice" => parse_choice_answer(answer, &candidates)?,
+            "score" => parse_score_answer(answer, &candidates)?,
+            other => {
+                return Err(DecisionProtocolError::Malformed(format!(
+                    "不支持的答案类型 {other}"
+                )));
+            }
+        };
+        parsed.push(DecisionAnswer {
+            question_id: question.id.clone(),
+            chosen,
+            scores,
+            confidence,
+        });
+    }
+    let first = parsed[0].clone();
+    Ok(DecisionResponse {
+        chosen: first.chosen,
+        scores: first.scores,
+        reason: None,
+        confidence: first.confidence,
+        usage,
+        answers: parsed,
+    })
 }
 
 fn parse_choice_answer(
     answer: &serde_json::Value,
     candidates: &[String],
-    usage: Option<Usage>,
-) -> Result<DecisionResponse, DecisionProtocolError> {
+) -> Result<(Option<String>, Vec<(String, f64)>, Option<f64>), DecisionProtocolError> {
     let choice = answer
         .get("choice")
         .and_then(|value| value.as_str())
@@ -285,20 +355,13 @@ fn parse_choice_answer(
         }
         scores.push((id.clone(), value));
     }
-    Ok(DecisionResponse {
-        chosen: Some(choice),
-        scores,
-        reason: None,
-        confidence,
-        usage,
-    })
+    Ok((Some(choice), scores, confidence))
 }
 
 fn parse_score_answer(
     answer: &serde_json::Value,
     candidates: &[String],
-    usage: Option<Usage>,
-) -> Result<DecisionResponse, DecisionProtocolError> {
+) -> Result<(Option<String>, Vec<(String, f64)>, Option<f64>), DecisionProtocolError> {
     let score = answer
         .get("score")
         .and_then(finite_number)
@@ -309,13 +372,7 @@ fn parse_score_answer(
         .iter()
         .map(|candidate| (candidate.clone(), score))
         .collect();
-    Ok(DecisionResponse {
-        chosen: None,
-        scores,
-        reason: None,
-        confidence,
-        usage,
-    })
+    Ok((None, scores, confidence))
 }
 
 /// `confidence` 可选但存在时必须合法（有限且 0–1）；缺失返回 `None`，不伪造 0。
@@ -343,30 +400,45 @@ fn finite_number(value: &serde_json::Value) -> Option<f64> {
 
 /// 构造 System One 请求体（**不含任何凭据**）。
 ///
-/// `state` 只放公开任务摘要；`questions.decision` 用 Choice 形式，`criteria` 的键就是
-/// 候选 ID，值为候选的公开说明，保证模型只能从中挑选。
+/// `state` 只放公开任务摘要；每个问题用 Choice 形式，`criteria` 的键就是候选 ID，
+/// 值为候选的公开说明（缺省用占位说明），保证模型只能从中挑选。
 pub fn build_systemone_body(model: &str, request: &DecisionRequest) -> serde_json::Value {
-    let criteria: serde_json::Map<String, serde_json::Value> = request
-        .candidates
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| {
-            (
-                candidate.clone(),
-                serde_json::Value::String(format!("候选 {}", index + 1)),
-            )
-        })
-        .collect();
+    let mut questions = serde_json::Map::new();
+    for question in &request.questions {
+        let criteria: serde_json::Map<String, serde_json::Value> = question
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| {
+                let description = candidate
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("候选 {}", index + 1));
+                (candidate.id.clone(), serde_json::Value::String(description))
+            })
+            .collect();
+        let instructions = question
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("从候选中选择一个最合适的 ID");
+        questions.insert(
+            question.id.clone(),
+            serde_json::json!({
+                "type": "choice",
+                "instructions": instructions,
+                "criteria": criteria,
+            }),
+        );
+    }
     serde_json::json!({
         "model": model,
         "state": { "text": request.prompt },
-        "questions": {
-            SYSTEMONE_QUESTION_ID: {
-                "type": "choice",
-                "instructions": "从候选中选择一个最合适的 ID",
-                "criteria": criteria,
-            }
-        }
+        "questions": questions,
     })
 }
 
@@ -543,17 +615,14 @@ impl fluxdb_core::DecisionProvider for SystemOneDecisionProvider {
         cancel: CancelFlag,
     ) -> fluxdb_core::AiFuture<'_, DecisionResponse> {
         Box::pin(async move {
-            if request.candidates.is_empty() {
-                return Err(DecisionProtocolError::Malformed("决策请求没有候选".into())
-                    .to_core_error());
-            }
+            validate_decision_request(&request).map_err(DecisionProtocolError::to_core_error)?;
             let body = build_systemone_body(&self.model, &request);
             let response = self.send_systemone(&body, &cancel, self.timeout)?;
             let usage = parse_systemone_usage(response.get("usage"));
             let answers = response.get("answers").ok_or_else(|| {
                 DecisionProtocolError::Malformed("响应缺少 answers".into()).to_core_error()
             })?;
-            parse_systemone_answers(answers, &request.candidates, usage)
+            parse_systemone_answers(answers, &request.questions, usage)
                 .map_err(DecisionProtocolError::to_core_error)
         })
     }
@@ -827,5 +896,152 @@ mod decision_provider_tests {
         assert!(parse_systemone_scores(&wrong_type, &[7]).is_err());
         let out_of_range = serde_json::json!({"candidate_7": {"type": "noul", "noul": 1.5}});
         assert!(parse_systemone_scores(&out_of_range, &[7]).is_err());
+    }
+
+    fn multi_question_request() -> DecisionRequest {
+        DecisionRequest {
+            model: "jev-test".into(),
+            prompt: "页面状态".into(),
+            questions: vec![
+                DecisionQuestion {
+                    id: "operation".into(),
+                    candidates: vec![
+                        fluxdb_core::DecisionCandidate::id("open"),
+                        fluxdb_core::DecisionCandidate {
+                            id: "done".into(),
+                            description: Some("完成".into()),
+                        },
+                    ],
+                    prompt: Some("选择操作".into()),
+                },
+                DecisionQuestion {
+                    id: "open_target".into(),
+                    candidates: vec![fluxdb_core::DecisionCandidate {
+                        id: "open#1".into(),
+                        description: Some("打开 orders；对象 mysql · shop.orders".into()),
+                    }],
+                    prompt: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn single_question_body_and_parse_keep_existing_response_shape() {
+        let request = DecisionRequest::single(
+            "jev-test",
+            vec!["a".into(), "b".into()],
+            "选一个",
+        );
+        assert!(validate_decision_request(&request).is_ok());
+        let body = build_systemone_body("jev-test", &request);
+        assert_eq!(body["state"]["text"], "选一个");
+        let question = &body["questions"]["decision"];
+        assert_eq!(question["type"], "choice");
+        assert_eq!(question["instructions"], "从候选中选择一个最合适的 ID");
+        assert_eq!(question["criteria"]["a"], "候选 1");
+        assert_eq!(question["criteria"]["b"], "候选 2");
+
+        let answers = serde_json::json!({
+            "decision": {
+                "type": "choice",
+                "choice": "b",
+                "probabilities": {"a": 0.3, "b": 0.7},
+                "confidence": 0.04
+            }
+        });
+        let response =
+            parse_systemone_answers(&answers, &request.questions, None).expect("parse");
+        assert_eq!(response.chosen.as_deref(), Some("b"));
+        assert_eq!(response.scores, vec![("a".into(), 0.3), ("b".into(), 0.7)]);
+        assert_eq!(response.confidence, Some(0.04));
+        assert_eq!(response.answers.len(), 1);
+        assert_eq!(response.answers[0].question_id, "decision");
+        assert_eq!(response.answers[0].chosen.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn builds_and_parses_multiple_questions_with_candidate_descriptions() {
+        let request = multi_question_request();
+        assert!(validate_decision_request(&request).is_ok());
+        let body = build_systemone_body("jev-test", &request);
+        assert_eq!(body["questions"]["operation"]["instructions"], "选择操作");
+        assert_eq!(body["questions"]["operation"]["criteria"]["open"], "候选 1");
+        assert_eq!(body["questions"]["operation"]["criteria"]["done"], "完成");
+        assert_eq!(
+            body["questions"]["open_target"]["instructions"],
+            "从候选中选择一个最合适的 ID"
+        );
+        assert_eq!(
+            body["questions"]["open_target"]["criteria"]["open#1"],
+            "打开 orders；对象 mysql · shop.orders"
+        );
+
+        let answers = serde_json::json!({
+            "operation": {
+                "type": "choice",
+                "choice": "open",
+                "probabilities": {"open": 0.8, "done": 0.2}
+            },
+            "open_target": {
+                "type": "choice",
+                "choice": "open#1",
+                "probabilities": {"open#1": 1.0},
+                "confidence": 0.5
+            }
+        });
+        let response =
+            parse_systemone_answers(&answers, &request.questions, None).expect("parse");
+        assert_eq!(response.chosen.as_deref(), Some("open"));
+        assert_eq!(response.answers.len(), 2);
+        assert_eq!(response.answers[1].question_id, "open_target");
+        assert_eq!(response.answers[1].chosen.as_deref(), Some("open#1"));
+        assert_eq!(response.answers[1].confidence, Some(0.5));
+    }
+
+    #[test]
+    fn rejects_missing_unknown_out_of_candidate_and_invalid_probability_answers() {
+        let request = multi_question_request();
+        let questions = &request.questions;
+
+        let missing = serde_json::json!({
+            "operation": {"type": "choice", "choice": "open", "probabilities": {"open": 1.0}}
+        });
+        assert!(parse_systemone_answers(&missing, questions, None).is_err());
+
+        let unknown = serde_json::json!({
+            "operation": {"type": "choice", "choice": "open", "probabilities": {"open": 1.0}},
+            "open_target": {"type": "choice", "choice": "open#1", "probabilities": {"open#1": 1.0}},
+            "extra": {"type": "choice", "choice": "x", "probabilities": {"x": 1.0}}
+        });
+        assert!(parse_systemone_answers(&unknown, questions, None).is_err());
+
+        let outside = serde_json::json!({
+            "operation": {"type": "choice", "choice": "drop", "probabilities": {"drop": 1.0}},
+            "open_target": {"type": "choice", "choice": "open#1", "probabilities": {"open#1": 1.0}}
+        });
+        assert!(parse_systemone_answers(&outside, questions, None).is_err());
+
+        let bad_probability = serde_json::json!({
+            "operation": {"type": "choice", "choice": "open", "probabilities": {"open": 1.5, "done": 0.0}},
+            "open_target": {"type": "choice", "choice": "open#1", "probabilities": {"open#1": 1.0}}
+        });
+        assert!(parse_systemone_answers(&bad_probability, questions, None).is_err());
+
+        let non_object = serde_json::json!([]);
+        assert!(parse_systemone_answers(&non_object, questions, None).is_err());
+
+        let duplicate_question = DecisionRequest {
+            model: "jev-test".into(),
+            prompt: "重复".into(),
+            questions: vec![request.questions[0].clone(), request.questions[0].clone()],
+        };
+        assert!(validate_decision_request(&duplicate_question).is_err());
+        let empty_questions = DecisionRequest {
+            model: "jev-test".into(),
+            prompt: "空".into(),
+            questions: Vec::new(),
+        };
+        assert!(validate_decision_request(&empty_questions).is_err());
     }
 }

@@ -390,7 +390,7 @@ impl TerminalComponent {
     }
 
     /// 读取当前输入行文本（剥去 redis-cli 的 `host:port> ` 提示前缀），用于危险命令识别。
-    fn current_input_line(&self) -> String {
+    pub(crate) fn current_input_line(&self) -> String {
         let cursor = self.grid.cursor();
         let view = self.grid.row_view(cursor.y as usize);
         let end = (cursor.x as usize).min(view.chars.len());
@@ -400,6 +400,49 @@ impl TerminalComponent {
         text.strip_prefix(prompt)
             .map(|input| input.strip_prefix(' ').unwrap_or(input).to_string())
             .unwrap_or_else(|| text.trim_start().to_string())
+    }
+
+    /// 提交一整条命令行到终端后端（供页面动作调用；调用方负责危险命令审批）。
+    ///
+    /// 与逐字键入不同：这里先确认输入行为空、会话就绪且有后端，再一次性写入
+    /// `line + \r`，避免依赖异步回显拼出命令行。
+    pub(crate) fn submit_command_line(
+        &mut self,
+        line: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if self.pending_dangerous.is_some() {
+            return Err("终端正在等待危险命令确认");
+        }
+        if self.ime_composing {
+            return Err("终端正在输入法组合中");
+        }
+        if !matches!(self.state, TerminalSessionState::Ready) {
+            return Err("终端尚未就绪");
+        }
+        if self.transport.is_none() {
+            return Err("终端会话不可用");
+        }
+        if !self.current_input_line().trim().is_empty() {
+            return Err("当前终端输入行不为空");
+        }
+        if line.is_empty() || line.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0')) {
+            return Err("命令不能为空或包含换行");
+        }
+        self.close_completion();
+        let dangerous = self.completion.is_dangerous(line);
+        if dangerous {
+            self.record_transcript(
+                TerminalTranscriptKind::Notice,
+                tr("app.terminal.transcript.danger_confirmed").to_string(),
+            );
+        }
+        self.record_transcript(TerminalTranscriptKind::Command, line.to_string());
+        let mut bytes = Vec::with_capacity(line.len() + 1);
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\r');
+        self.send_bytes(&bytes, cx);
+        Ok(())
     }
 
     /// 当前后端是否按字符编辑输入行（进程内 REPL 是，redis-cli 按字节）。

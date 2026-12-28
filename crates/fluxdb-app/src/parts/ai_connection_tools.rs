@@ -41,7 +41,7 @@ impl AiConnectionsListTool {
             descriptor: fluxdb_core::ToolDescriptor {
                 id: "connections.list".into(),
                 version: 1,
-                description: "列出已保存的 SQL 连接 ID、名称、数据库类型、只读标记，并明确 can_run_sql（只有当前绑定连接为 true）与 can_browse_page。不返回地址、路径或凭据。can_run_sql=false 时不要用 db.* 猜连接 ID；按表名或业务描述查表改用 page.find_table，需要逐级浏览时用 page.browse_objects。".into(),
+                description: "列出已保存的 SQL 连接 ID、名称、数据库类型、只读标记，并明确 can_run_sql（只有当前绑定连接为 true）与 can_browse_page。不返回地址、路径或凭据。can_run_sql=false 时不要用 db.* 猜连接 ID；按表名或业务描述查表改用 page.find_table，需要逐级浏览时用 page.browse_objects，打开已定位表用 page.open_table。".into(),
                 risk: fluxdb_core::ToolRisk::Read,
                 input_schema_json: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             },
@@ -55,9 +55,9 @@ impl AiConnectionsListTool {
                 },
                 "bound_connection_id": current_connection.map(|id| id.0),
                 "guidance": if current_connection.is_some() {
-                    "db.* only accepts the bound connection. Use page.find_table/page.browse_objects for any other saved connection."
+                    "db.* only accepts the bound connection. Use page.find_table/page.browse_objects for any other saved connection, then page.open_table to open it."
                 } else {
-                    "No SQL execution target is bound. Do not try conn:<id>; use page.find_table or page.browse_objects to discover and open a table."
+                    "No SQL execution target is bound. Do not try conn:<id>; use page.find_table or page.browse_objects to discover a table, then page.open_table to open it."
                 },
             }),
         }

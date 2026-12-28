@@ -154,6 +154,24 @@ fn user_admin_detail_tab_strip<F>(
 where
     F: Fn(&mut NavicatMain, UserAdminDetailTab, &mut Context<NavicatMain>) + Clone + 'static,
 {
+    let selected = tabs
+        .iter()
+        .position(|(detail_tab, _, _)| *detail_tab == active_tab)
+        .unwrap_or(0);
+    let labels: Vec<SharedString> = tabs.iter().map(|(_, _, label)| label.clone()).collect();
+    let select_tabs: Vec<UserAdminDetailTab> = tabs.iter().map(|(tab, _, _)| *tab).collect();
+    let click_ids = agent_surface::register_surface_tabs(
+        selector_prefix,
+        &labels,
+        selected,
+        true,
+        move |this, index, _window, cx| {
+            if let Some(detail_tab) = select_tabs.get(index).copied() {
+                on_select(this, detail_tab, cx);
+            }
+        },
+        cx,
+    );
     let mut strip = div()
         .h(px(36.))
         .min_w(px(0.))
@@ -162,10 +180,10 @@ where
         .bg(colors.panel_alt)
         .flex()
         .items_end();
-    for (detail_tab, key, label) in tabs {
+    for (index, (detail_tab, key, label)) in tabs.into_iter().enumerate() {
         let active = active_tab == detail_tab;
         let selector = format!("{selector_prefix}-{key}");
-        let on_select = on_select.clone();
+        let click_id = click_ids.get(index).cloned().unwrap_or_default();
         strip = strip.child(
             div()
                 .id(SharedString::from(selector.clone()))
@@ -192,8 +210,13 @@ where
                 .text_color(if active { colors.text } else { colors.muted })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        on_select(this, detail_tab, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &click_id,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 )
@@ -527,7 +550,31 @@ fn user_admin_button(
         .child(label)
 }
 
-fn user_admin_input_box(input: Entity<InputState>, colors: UiColors) -> Div {
+fn user_admin_search_input_box(
+    tab_id: TabId,
+    input: Entity<InputState>,
+    enabled: bool,
+    colors: UiColors,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let input = agent_surface::surface_input(
+        "user-admin-search",
+        tr("app.placeholder.search"),
+        input,
+        enabled,
+        256,
+        move |this, text, _window, cx| {
+            this.dispatch(
+                AppCommand::SetUserAdminSearch {
+                    tab_id,
+                    search: text.to_string(),
+                },
+                cx,
+            );
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .w_full()
         .h(px(32.))
@@ -539,7 +586,7 @@ fn user_admin_input_box(input: Entity<InputState>, colors: UiColors) -> Div {
         .flex()
         .items_center()
         .child(
-            Input::new(&input)
+            input
                 .small()
                 .appearance(false)
                 .focus_bordered(false)

@@ -14,7 +14,31 @@ fn knowledge_search_view(
     let query_empty = knowledge.search_query.trim().is_empty();
     let sag_document_count = knowledge.sag_participating_documents().count();
     let search_input = this.knowledge_ui.search_input.clone();
+    let search_input_field = agent_surface::surface_input(
+        "knowledge-search-input",
+        tr("app.knowledge.search_placeholder"),
+        search_input.clone(),
+        true,
+        512,
+        |this, text, _window, cx| {
+            this.set_knowledge_search_query(text.to_string(), cx);
+        },
+        cx,
+    );
     let clear_disabled = query_empty && !knowledge.search_performed && !knowledge.searching;
+    let search_key = agent_surface::register_surface_button(
+        "knowledge-deep-search",
+        if knowledge.searching {
+            tr("app.knowledge.search.searching")
+        } else {
+            tr("app.knowledge.search.action")
+        },
+        !knowledge.searching && !query_empty,
+        move |this, _window, cx| {
+            this.start_knowledge_deep_search(cx);
+        },
+        cx,
+    );
     let highlight_terms = if query_empty {
         Vec::new()
     } else {
@@ -37,7 +61,7 @@ fn knowledge_search_view(
                 .gap_2()
                 .child(app_icon(AppIcon::Search, 16., colors.muted))
                 .child(
-                    Input::new(&this.knowledge_ui.search_input)
+                    search_input_field
                         .appearance(false)
                         .focus_bordered(false)
                         .flex_1()
@@ -82,12 +106,14 @@ fn knowledge_search_view(
                 )
                 .child(div().flex_1())
                 .child(
-                    Button::new("knowledge-search-clear")
-                        .small()
-                        .ghost()
-                        .disabled(clear_disabled)
-                        .child(tr("app.knowledge.search.clear"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                    agent_surface::surface_button_enabled(
+                        "knowledge-search-clear",
+                        tr("app.knowledge.search.clear"),
+                        !clear_disabled,
+                        move |this, window, cx| {
+                            if clear_disabled {
+                                return;
+                            }
                             search_input.update(cx, |input, cx| {
                                 input.set_value("", window, cx);
                             });
@@ -98,7 +124,11 @@ fn knowledge_search_view(
                                 cx,
                             );
                             cx.notify();
-                        })),
+                        },
+                        cx,
+                    )
+                    .small()
+                    .ghost(),
                 )
                 .child(
                     Button::new("knowledge-deep-search")
@@ -110,8 +140,13 @@ fn knowledge_search_view(
                         } else {
                             tr("app.knowledge.search.action")
                         })
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.start_knowledge_deep_search(cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_surface_handler(
+                                &search_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
                         })),
                 ),
         );

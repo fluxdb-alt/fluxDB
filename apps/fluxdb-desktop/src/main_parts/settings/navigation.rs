@@ -140,9 +140,13 @@ fn settings_sidebar_groups(
     cx: &mut Context<NavicatMain>,
 ) -> Vec<SidebarGroup<SidebarMenuItem>> {
     let item = |section: SettingsPanelSection| {
-        SidebarMenuItem::new(settings_section_label(section))
-            .active(section == active_section)
-            .on_click(cx.listener(move |this, _, window, cx| {
+        let label = settings_section_label(section);
+        let key = agent_surface::register_surface_list_item(
+            format!("settings-section:{}", agent_surface::section_key(section)),
+            label.clone(),
+            section == active_section,
+            true,
+            move |this, window, cx| {
                 this.settings_panel_section = section;
                 if section == SettingsPanelSection::AiAgents
                     && this.ai_agent_editor.is_none()
@@ -151,8 +155,15 @@ fn settings_sidebar_groups(
                     let first = this.controller.state().ai_agents[0].id.clone();
                     this.open_ai_agent_editor(Some(first), window, cx);
                 }
-                cx.stop_propagation();
                 cx.notify();
+            },
+            cx,
+        );
+        SidebarMenuItem::new(label)
+            .active(section == active_section)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                cx.stop_propagation();
             }))
     };
 

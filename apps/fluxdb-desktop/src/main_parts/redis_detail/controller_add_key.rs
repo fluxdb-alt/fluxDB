@@ -21,6 +21,28 @@ impl NavicatMain {
         }
     }
 
+    /// 人工选择与共享下拉 Agent `choose` 共用的类型切换入口。
+    fn apply_redis_add_key_type_index(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.redis_add_key_type_select
+            .update(cx, |select, cx| {
+                select.set_selected_index(Some(IndexPath::new(index)), window, cx);
+            });
+        self.on_redis_add_key_type_changed(window, cx);
+    }
+
+    fn on_redis_add_key_type_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 类型切换：仅抽屉开启时重置切换到的新类型的子表单依赖字段。
+        if self.redis_add_key_drawer.is_some() {
+            self.reset_redis_add_key_active_form(window, cx);
+            cx.notify();
+        }
+    }
+
     /// 打开「新增 Key」抽屉：类型重置为 String，清空公共字段，重建全部类型子表单的行与输入，方向回到尾插。
     fn open_redis_add_key_drawer(
         &mut self,

@@ -73,24 +73,46 @@ fn data_editor_footer(
                 .flex()
                 .items_center()
                 .flex_none()
-                .child(
-                    data_editor_footer_icon_button(AppIcon::Plus, tr("app.data.action.add_row"), can_edit, colors)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.dispatch(
-                                    AppCommand::InsertDataRow {
-                                        tab_id,
-                                        result_index: None,
-                                        after_row: None,
-                                    },
-                                    cx,
-                                );
-                                this.refresh_active_data_table(tab_id, cx);
-                                cx.stop_propagation();
-                            }),
-                        ),
-                )
+                .child({
+                    let add_row_key = agent_surface::register_surface_button(
+                        "data-add-row",
+                        tr("app.data.action.add_row"),
+                        can_edit,
+                        move |this, _window, cx| {
+                            if !can_edit {
+                                return;
+                            }
+                            this.dispatch(
+                                AppCommand::InsertDataRow {
+                                    tab_id,
+                                    result_index: None,
+                                    after_row: None,
+                                },
+                                cx,
+                            );
+                            this.refresh_active_data_table(tab_id, cx);
+                        },
+                        cx,
+                    );
+                    data_editor_footer_icon_button(
+                        AppIcon::Plus,
+                        tr("app.data.action.add_row"),
+                        can_edit,
+                        colors,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.run_surface_handler(
+                                &add_row_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    )
+                })
                 .child(
                     data_editor_footer_icon_button(
                         AppIcon::Minus,
@@ -322,15 +344,26 @@ fn data_editor_page_input(
     } else {
         tr("app.pagination.last_short")
     };
-    let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
-    if !input_focused && input.read(cx).value().to_string() != expected {
-        // 值和占位一起切换：只在显示内容变化时更新，避免每帧 notify 造成重绘循环。
-        input.update(cx, |input, cx| {
-            input.set_value(expected.clone(), window, cx);
-            input.set_placeholder(placeholder.clone(), window, cx);
-        });
-    }
-
+    // 值和占位一起切换：只在显示内容变化时更新，避免每帧 notify 造成重绘循环。
+    agent_surface::sync_surface_input_value(&input, &expected, Some(placeholder), window, cx);
+    let field = agent_surface::surface_input(
+        "data-page-input",
+        tr("app.pagination.page_number"),
+        input,
+        true,
+        20,
+        |this, text, window, cx| {
+            this.apply_data_page_input(text.to_string(), window, cx);
+        },
+        cx,
+    )
+    .appearance(false)
+    .focus_bordered(false)
+    .w_full()
+    .h_full()
+    .px_0()
+    .text_size(ui_text_size(12.))
+    .text_color(colors.text);
     div()
         .h(px(22.))
         .w(px(48.))
@@ -343,16 +376,7 @@ fn data_editor_page_input(
         .justify_center()
         .cursor_text()
         .text_color(colors.text)
-        .child(
-            Input::new(&input)
-                .appearance(false)
-                .focus_bordered(false)
-                .w_full()
-                .h_full()
-                .px_0()
-                .text_size(ui_text_size(12.))
-                .text_color(colors.text),
-        )
+        .child(field)
 }
 
 fn data_editor_change_status(
@@ -533,6 +557,44 @@ fn data_search_bar(
 ) -> Div {
     let match_count = matches.len();
     let match_label = data_search_match_label(matches, active_match);
+    let search_field = agent_surface::surface_input(
+        "data-search-input",
+        tr("app.data.search.label"),
+        input.clone(),
+        true,
+        512,
+        move |this, text, _window, cx| {
+            this.update_data_search_query(text.to_string(), cx);
+        },
+        cx,
+    );
+    let close_key = agent_surface::register_surface_button(
+        "data-search-close",
+        tr("app.common.close"),
+        true,
+        move |this, window, cx| {
+            this.close_data_search_panel(tab_id, window, cx);
+        },
+        cx,
+    );
+    let next_key = agent_surface::register_surface_button(
+        "data-search-next",
+        tr("app.data.search.next"),
+        match_count > 0,
+        move |this, _window, cx| {
+            this.select_next_data_search_match(tab_id, cx);
+        },
+        cx,
+    );
+    let highlight_key = agent_surface::register_surface_button(
+        "data-search-highlight",
+        match_label.clone(),
+        match_count > 0,
+        move |this, _window, cx| {
+            this.toggle_data_search_highlight_all(tab_id, cx);
+        },
+        cx,
+    );
     div()
         .relative()
         .occlude()
@@ -563,7 +625,12 @@ fn data_search_bar(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
-                        this.close_data_search_panel(tab_id, window, cx);
+                        this.run_surface_handler(
+                            &close_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 ),
@@ -588,7 +655,7 @@ fn data_search_bar(
                         .child(tr("app.data.search.label")),
                 )
                 .child(
-                    Input::new(&input)
+                    search_field
                         .appearance(false)
                         .focus_bordered(false)
                         .w_full()
@@ -599,8 +666,13 @@ fn data_search_bar(
         .child(
             data_search_button(tr("app.data.search.next"), match_count > 0, false, colors).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.select_next_data_search_match(tab_id, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &next_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),
@@ -608,9 +680,14 @@ fn data_search_bar(
         .child(
             data_search_button(match_label, match_count > 0, highlight_all, colors).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     if match_count > 0 {
-                        this.toggle_data_search_highlight_all(tab_id, cx);
+                        this.run_surface_handler(
+                            &highlight_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                     }
                     cx.stop_propagation();
                 }),
@@ -680,13 +757,25 @@ fn data_editor_sql_input(
     window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
-    if !input_focused && input.read(cx).value().to_string() != sql {
-        input.update(cx, |input, cx| {
-            input.set_value(sql.clone(), window, cx);
-        });
-    }
+    agent_surface::sync_surface_input_value(&input, &sql, None, window, cx);
     let input_for_copy = input.clone();
+    let field = agent_surface::surface_input(
+        "data-filter-sql-input",
+        tr("app.data.sql.filter_sql"),
+        input,
+        true,
+        32_000,
+        |this, text, _window, cx| {
+            this.update_data_editor_sql_text(text.to_string(), cx);
+        },
+        cx,
+    )
+    .appearance(false)
+    .focus_bordered(false)
+    .w_full()
+    .h_full()
+    .text_size(ui_text_size(12.))
+    .font_family(crate::PLATFORM_MONOSPACE_FONT);
 
     div()
         .h(px(26.))
@@ -719,15 +808,7 @@ fn data_editor_sql_input(
                 }),
             ),
         )
-        .child(
-            Input::new(&input)
-                .appearance(false)
-                .focus_bordered(false)
-                .w_full()
-                .h_full()
-                .text_size(ui_text_size(12.))
-                .font_family(crate::PLATFORM_MONOSPACE_FONT),
-        )
+        .child(field)
 }
 
 fn data_editor_sql_strip(
@@ -935,7 +1016,6 @@ fn data_editor_auto_commit_switch(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let view = cx.entity();
     div()
         .flex_none()
         .h(px(24.))
@@ -944,19 +1024,19 @@ fn data_editor_auto_commit_switch(
         .gap_1()
         .opacity(if interactive { 1.0 } else { 0.48 })
         .child(
-            Switch::new(SharedString::from(format!(
-                "data-auto-commit:{}",
-                tab_id.0
-            )))
-            .checked(checked)
-            .disabled(!interactive)
-            .tooltip(tr("app.data.action.auto_commit_tooltip"))
-            .on_click(move |checked, _, cx| {
-                let checked = *checked;
-                view.update(cx, |this, cx| {
-                    this.set_data_auto_commit(tab_id, checked, cx);
-                });
-            }),
+            agent_surface::surface_switch(
+                SharedString::from(format!("data-auto-commit:{}", tab_id.0)),
+                tr("app.data.action.auto_commit"),
+                checked,
+                interactive,
+                move |this, enabled, _window, cx| {
+                    if interactive {
+                        this.set_data_auto_commit(tab_id, enabled, cx);
+                    }
+                },
+                cx,
+            )
+            .tooltip(tr("app.data.action.auto_commit_tooltip")),
         )
         .child(
             div()
@@ -989,18 +1069,25 @@ fn data_editor_total_rows_button(
     } else {
         tr("app.data.total.tooltip")
     };
+    let id = SharedString::from(format!("data-total-rows:{}", tab_id.0));
+    let total_key = agent_surface::register_surface_button(
+        id.clone(),
+        label.clone(),
+        !counting,
+        move |this, _window, cx| {
+            if !counting {
+                this.request_data_total_rows(tab_id, cx);
+            }
+        },
+        cx,
+    );
     data_search_button(label, !counting, false, colors)
-        .id(gpui::ElementId::Name(SharedString::from(format!(
-            "data-total-rows:{}",
-            tab_id.0
-        ))))
+        .id(gpui::ElementId::Name(id))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                if !counting {
-                    this.request_data_total_rows(tab_id, cx);
-                }
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&total_key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )

@@ -32,8 +32,8 @@ fn server_panel_renders_sessions_locks_and_confirm_flow(cx: &mut TestAppContext)
         },
         options: read_only
             .then(|| (
-                fluxdb_core::ACCESS_LEVEL_READ_ONLY_OPTION.to_string(),
-                "true".to_string(),
+                fluxdb_core::ACCESS_LEVEL_OPTION.to_string(),
+                fluxdb_core::DEFAULT_PROD_ACCESS_LEVEL_ID.to_string(),
             ))
             .into_iter()
             .collect(),
@@ -186,6 +186,45 @@ fn server_panel_renders_sessions_locks_and_confirm_flow(cx: &mut TestAppContext)
         "selected session must open the inspector"
     );
 
+    // 语义层投影：页签、刷新、选中会话的终止动作都进入发布物，写动作标记需审批。
+    view.update_in(cx, |app, _window, cx| {
+        app.pilot_publish_active_page(cx);
+        let broker = app.controller.ui_page_broker();
+        let page = broker.active_page().expect("active page");
+        let publication = broker.latest(&page).expect("publication");
+        assert!(
+            publication
+                .candidate(&fluxdb_app::CandidateId(format!(
+                    "server-panel-tabs:{}:1/select",
+                    tab_id.0
+                )))
+                .is_some(),
+            "panel tabs must be exposed"
+        );
+        assert!(
+            publication
+                .candidate(&fluxdb_app::CandidateId(
+                    "server-panel-refresh/press".into()
+                ))
+                .is_some(),
+            "refresh must be exposed"
+        );
+        assert!(
+            publication
+                .candidate(&fluxdb_app::CandidateId(
+                    "server-panel-session:22/select".into()
+                ))
+                .is_some(),
+            "session selection must be exposed"
+        );
+        let kill = publication
+            .candidate(&fluxdb_app::CandidateId(
+                "server-panel-session-actions:22/kill_server_session".into(),
+            ))
+            .expect("selected session kill must be exposed");
+        assert!(kill.requires_approval);
+    });
+
     // 终止会话必须先勾选确认；未勾选时确认按钮不关闭弹框，也不发命令。
     let kill = cx
         .debug_bounds("server-panel-kill-session")
@@ -222,7 +261,7 @@ fn server_panel_renders_sessions_locks_and_confirm_flow(cx: &mut TestAppContext)
 
     // 锁等待页签保留等待边；只读/自身会话保护不影响查看。
     let locks_tab_id: &'static str =
-        Box::leak(format!("server-panel-subtab-{}-1", tab_id.0).into_boxed_str());
+        Box::leak(format!("server-panel-tabs:{}:1", tab_id.0).into_boxed_str());
     let locks_tab = cx
         .debug_bounds(locks_tab_id)
         .expect("lock tab");
@@ -235,7 +274,7 @@ fn server_panel_renders_sessions_locks_and_confirm_flow(cx: &mut TestAppContext)
 
     // 状态页签的维护入口需要二次确认。
     let status_tab_id: &'static str =
-        Box::leak(format!("server-panel-subtab-{}-2", tab_id.0).into_boxed_str());
+        Box::leak(format!("server-panel-tabs:{}:2", tab_id.0).into_boxed_str());
     let status_tab = cx
         .debug_bounds(status_tab_id)
         .expect("status tab");

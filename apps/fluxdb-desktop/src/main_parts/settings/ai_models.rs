@@ -386,13 +386,16 @@ fn settings_ai_models_panel(
                                 .child(tr("app.ai.models.description")),
                         )
                         .child(
-                            Button::new("ai-model-new")
-                                .small()
-                                .primary()
-                                .child(tr("app.ai.models.new"))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            agent_surface::surface_button(
+                                "ai-model-new",
+                                tr("app.ai.models.new"),
+                                |this, window, cx| {
                                     this.open_ai_model_dialog(None, window, cx);
-                                })),
+                                },
+                                cx,
+                            )
+                            .small()
+                            .primary(),
                         ),
                 )
                 // 工具栏：搜索框 + 刷新。
@@ -450,7 +453,37 @@ fn ai_model_search_field(
 ) -> Div {
     let input = input.clone();
     let has_value = !input.read(cx).value().is_empty();
-    let input_for_clear = input.clone();
+    let clear_input = input.clone();
+    let clear_key = agent_surface::register_surface_button(
+        "ai-model-search-clear",
+        tr("app.common.clear"),
+        true,
+        move |this, window, cx| {
+            clear_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+            this.ai_model_filter.clear();
+            cx.notify();
+        },
+        cx,
+    );
+    let field = agent_surface::surface_input(
+        "ai-model-search-input",
+        tr("app.placeholder.search_model_name"),
+        input,
+        true,
+        200,
+        |this, text, _window, cx| {
+            this.ai_model_filter = text.to_string();
+            cx.notify();
+        },
+        cx,
+    )
+    .appearance(false)
+    .focus_bordered(false)
+    .w_full()
+    .h_full()
+    .text_size(ui_text_size(12.));
     div()
         .w(px(300.))
         .h(px(32.))
@@ -464,14 +497,7 @@ fn ai_model_search_field(
         .gap_2()
         .text_color(colors.muted)
         .child(app_icon(AppIcon::Search, 15., colors.muted))
-        .child(
-            Input::new(&input)
-                .appearance(false)
-                .focus_bordered(false)
-                .w_full()
-                .h_full()
-                .text_size(ui_text_size(12.)),
-        )
+        .child(field)
         .when(has_value, |this| {
             this.child(
                 div()
@@ -486,11 +512,12 @@ fn ai_model_search_field(
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
-                            input_for_clear.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                            });
-                            this.ai_model_filter = String::new();
-                            cx.notify();
+                            this.run_surface_handler(
+                                &clear_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
                             cx.stop_propagation();
                         }),
                     ),

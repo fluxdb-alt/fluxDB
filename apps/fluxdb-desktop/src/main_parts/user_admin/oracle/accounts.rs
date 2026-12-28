@@ -78,7 +78,14 @@ fn oracle_user_list(
                 .items_center()
                 .gap_2()
                 .child(
-                    user_admin_input_box(this.user_admin_search_input.clone(), colors).flex_1(),
+                    user_admin_search_input_box(
+                        tab_id,
+                        this.user_admin_search_input.clone(),
+                        !state.applying,
+                        colors,
+                        cx,
+                    )
+                    .flex_1(),
                 )
                 .child(
                     user_admin_add_user_button(state.loading || state.snapshot.is_none(), colors)
@@ -110,6 +117,24 @@ fn oracle_user_row(
     // 两个 move 闭包各自要一份所有权：selector 文案一份，点击命令一份。
     let selector_name = user.name.clone();
     let name = user.name.clone();
+    let enabled = !state.loading && !state.applying;
+    let key = agent_surface::register_surface_list_item(
+        format!("user-admin-item:oracle:{}", user.name),
+        user.name.clone(),
+        active,
+        enabled,
+        move |this, _window, cx| {
+            this.dispatch(
+                AppCommand::SelectOracleUser {
+                    tab_id,
+                    name: name.clone(),
+                },
+                cx,
+            );
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .id(SharedString::from(format!("oracle-user-{}", user.name)))
         .h(px(52.))
@@ -161,14 +186,8 @@ fn oracle_user_row(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.dispatch(
-                    AppCommand::SelectOracleUser {
-                        tab_id,
-                        name: name.clone(),
-                    },
-                    cx,
-                );
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )

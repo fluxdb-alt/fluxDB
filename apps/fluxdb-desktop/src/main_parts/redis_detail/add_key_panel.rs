@@ -22,6 +22,22 @@ fn redis_add_key_drawer(
     // 放宽上限便于 Hash/ZSet/Stream 及 JSON 多行排版，对齐 RedisInsight 的布局体量。
     let drawer_width = (f32::from(window.viewport_size().width) * 0.85).min(560.);
     let name_focus = name_input.read(cx).focus_handle(cx).clone();
+    let cancel_key = agent_surface::register_surface_button(
+        "redis-add-key-cancel",
+        tr("app.redis.cancel"),
+        !applying,
+        move |this, _window, cx| {
+            if !applying
+                && this
+                    .redis_add_key_drawer
+                    .as_ref()
+                    .is_some_and(|drawer| drawer.tab_id == tab_id)
+            {
+                this.cancel_redis_add_key_drawer(cx);
+            }
+        },
+        cx,
+    );
     div()
         .absolute()
         .inset_0()
@@ -116,6 +132,7 @@ fn redis_add_key_drawer(
                                             ttl_input,
                                             applying,
                                             colors,
+                                            cx,
                                         ))
                                         .child(active_form),
                                 ),
@@ -138,8 +155,13 @@ fn redis_add_key_drawer(
                         .child(
                             redis_detail_action_button(tr("app.redis.cancel"), false, !applying, colors).on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.cancel_redis_add_key_drawer(cx);
+                                cx.listener(move |this, _, window, cx| {
+                                    this.run_surface_handler(
+                                        &cancel_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
                                     cx.stop_propagation();
                                 }),
                             ),

@@ -57,6 +57,20 @@ fn http_env_sidebar_item(
         HttpEnvSidebarSection::Cookies => "http-env-sidebar:cookies",
         HttpEnvSidebarSection::Environments => "http-env-sidebar:environments",
     };
+    let surface_key = agent_surface::register_surface_button(
+        selector,
+        label.clone(),
+        true,
+        move |this, _, cx| {
+            this.http_env_sidebar = target;
+            // 离开 Cookies 分区即取消清空确认，避免稍后误触直接清空。
+            if target != HttpEnvSidebarSection::Cookies {
+                this.http_cookies_clear_armed = false;
+            }
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .id(SharedString::from(selector))
         .debug_selector(move || selector.to_string())
@@ -100,14 +114,14 @@ fn http_env_sidebar_item(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.http_env_sidebar = target;
-                // 离开 Cookies 分区即取消清空确认，避免稍后误触直接清空。
-                if target != HttpEnvSidebarSection::Cookies {
-                    this.http_cookies_clear_armed = false;
-                }
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(
+                    &surface_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
-                cx.notify();
             }),
         )
 }
@@ -126,6 +140,7 @@ fn settings_http_environments_panel(
     cookie_filter_input: &Entity<InputState>,
     cookies_clear_armed: bool,
     colors: UiColors,
+    window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let selected = selected.filter(|id| draft.http_environments.iter().any(|env| &env.id == id));
@@ -321,7 +336,7 @@ fn settings_http_environments_panel(
             http_global_params_form(param_tab, param_rows, colors, cx)
         }
         HttpEnvSidebarSection::Network => {
-            http_network_settings_form(&draft.http_network, &network_inputs, colors, cx)
+            http_network_settings_form(&draft.http_network, &network_inputs, colors, window, cx)
         }
         HttpEnvSidebarSection::Cookies => http_cookies_settings_form(
             cookies,
@@ -398,6 +413,7 @@ fn http_network_settings_form(
     settings: &fluxdb_core::HttpTransportSettings,
     inputs: &HttpNetworkInputs,
     colors: UiColors,
+    window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     div()
@@ -421,21 +437,113 @@ fn http_network_settings_form(
                 .text_color(colors.muted)
                 .child(tr("app.http.env.network_help")),
         )
-        .child(http_network_settings_rows(settings, inputs, colors, cx))
+        .child(http_network_settings_rows(settings, inputs, colors, window, cx))
 }
 
 fn http_network_settings_rows(
     settings: &fluxdb_core::HttpTransportSettings,
     inputs: &HttpNetworkInputs,
     colors: UiColors,
+    window: &mut Window,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let switch = |id: &'static str, checked: bool| {
-        Switch::new(SharedString::from(id))
-            .small()
-            .checked(checked)
-            .color(colors.success)
-    };
+    let timeout_expected = (settings.timeout_ms / 1000).to_string();
+    agent_surface::sync_surface_input_value(
+        &inputs.timeout,
+        &timeout_expected,
+        None,
+        window,
+        cx,
+    );
+    let timeout_for_set = inputs.timeout.clone();
+    let timeout_field = agent_surface::surface_input(
+        "global-network-timeout-input",
+        tr("app.http.settings_timeout"),
+        inputs.timeout.clone(),
+        true,
+        8,
+        move |this, text, window, cx| {
+            let Ok(seconds) = text.trim().parse::<u64>() else {
+                timeout_for_set.update(cx, |input, cx| {
+                    input.set_value(timeout_expected.clone(), window, cx)
+                });
+                return;
+            };
+            this.settings_editor_draft.http_network.timeout_ms = seconds.min(86_400) * 1000;
+            this.sync_settings_tab_dirty();
+            cx.notify();
+        },
+        cx,
+    )
+    .small()
+    .w(px(120.));
+    agent_surface::sync_surface_input_value(
+        &inputs.proxy,
+        &settings.proxy_url,
+        None,
+        window,
+        cx,
+    );
+    let proxy_field = agent_surface::surface_input_with_marks(
+        "global-network-proxy-input",
+        tr("app.http.settings_proxy"),
+        inputs.proxy.clone(),
+        true,
+        agent_surface::SemanticMarks::secret(),
+        2048,
+        |this, text, _window, cx| {
+            this.settings_editor_draft.http_network.proxy_url = text.trim().to_string();
+            this.sync_settings_tab_dirty();
+            cx.notify();
+        },
+        cx,
+    )
+    .small()
+    .w(px(320.));
+    agent_surface::sync_surface_input_value(
+        &inputs.cert,
+        &settings.client_cert_path,
+        None,
+        window,
+        cx,
+    );
+    let cert_field = agent_surface::surface_input(
+        "global-network-client-cert-input",
+        tr("app.http.settings_client_cert"),
+        inputs.cert.clone(),
+        true,
+        2048,
+        |this, text, _window, cx| {
+            this.settings_editor_draft.http_network.client_cert_path = text.trim().to_string();
+            this.sync_settings_tab_dirty();
+            cx.notify();
+        },
+        cx,
+    )
+    .small()
+    .w(px(320.));
+    agent_surface::sync_surface_input_value(
+        &inputs.key,
+        &settings.client_key_path,
+        None,
+        window,
+        cx,
+    );
+    let key_field = agent_surface::surface_input(
+        "global-network-client-key-input",
+        tr("app.http.settings_client_key"),
+        inputs.key.clone(),
+        true,
+        2048,
+        |this, text, _window, cx| {
+            this.settings_editor_draft.http_network.client_key_path = text.trim().to_string();
+            this.sync_settings_tab_dirty();
+            cx.notify();
+        },
+        cx,
+    )
+    .small()
+    .w(px(320.));
     div()
         .flex()
         .flex_col()
@@ -443,61 +551,82 @@ fn http_network_settings_rows(
         .child(http_network_setting_row(
             tr("app.http.settings_timeout"),
             tr("app.http.settings_timeout_help"),
-            Input::new(&inputs.timeout).small().w(px(120.)),
+            timeout_field,
             colors,
         ))
         .child(http_network_setting_row(
             tr("app.http.settings_proxy"),
             tr("app.http.settings_proxy_help"),
-            Input::new(&inputs.proxy).small().w(px(320.)),
+            proxy_field,
             colors,
         ))
         .child(http_network_setting_row(
             tr("app.http.settings_client_cert"),
             tr("app.http.settings_client_cert_help"),
-            Input::new(&inputs.cert).small().w(px(320.)),
+            cert_field,
             colors,
         ))
         .child(http_network_setting_row(
             tr("app.http.settings_client_key"),
             tr("app.http.settings_client_key_help"),
-            Input::new(&inputs.key).small().w(px(320.)),
+            key_field,
             colors,
         ))
         .child(http_network_setting_row(
             tr("app.http.settings_follow_redirects"),
             tr("app.http.settings_follow_redirects_help"),
-            switch("global-network-follow-redirects", settings.follow_redirects).on_click(
-                cx.listener(|this, checked, _, cx| {
-                    this.settings_editor_draft.http_network.follow_redirects = *checked;
+            agent_surface::surface_switch(
+                "global-network-follow-redirects",
+                tr("app.http.settings_follow_redirects"),
+                settings.follow_redirects,
+                true,
+                |this, checked, _, cx| {
+                    this.settings_editor_draft.http_network.follow_redirects = checked;
                     this.sync_settings_tab_dirty();
                     cx.notify();
-                }),
-            ),
+                },
+                cx,
+            )
+            .small()
+            .color(colors.success),
             colors,
         ))
         .child(http_network_setting_row(
             tr("app.http.settings_verify_tls"),
             tr("app.http.settings_verify_tls_help"),
-            switch("global-network-verify-tls", settings.verify_tls).on_click(cx.listener(
+            agent_surface::surface_switch(
+                "global-network-verify-tls",
+                tr("app.http.settings_verify_tls"),
+                settings.verify_tls,
+                true,
                 |this, checked, _, cx| {
-                    this.settings_editor_draft.http_network.verify_tls = *checked;
+                    this.settings_editor_draft.http_network.verify_tls = checked;
                     this.sync_settings_tab_dirty();
                     cx.notify();
                 },
-            )),
+                cx,
+            )
+            .small()
+            .color(colors.success),
             colors,
         ))
         .child(http_network_setting_row(
             tr("app.http.settings_cookie_jar"),
             tr("app.http.settings_cookie_jar_help"),
-            switch("global-network-cookie-jar", settings.use_cookie_jar).on_click(
-                cx.listener(|this, checked, _, cx| {
-                    this.settings_editor_draft.http_network.use_cookie_jar = *checked;
+            agent_surface::surface_switch(
+                "global-network-cookie-jar",
+                tr("app.http.settings_cookie_jar"),
+                settings.use_cookie_jar,
+                true,
+                |this, checked, _, cx| {
+                    this.settings_editor_draft.http_network.use_cookie_jar = checked;
                     this.sync_settings_tab_dirty();
                     cx.notify();
-                }),
-            ),
+                },
+                cx,
+            )
+            .small()
+            .color(colors.success),
             colors,
         ))
 }
@@ -797,15 +926,18 @@ fn http_cookies_settings_form(
                 )
                 .child(div().flex_1())
                 .child(
-                    Button::new("http-cookie-add")
-                        .debug_selector(|| "http-cookie-add".into())
-                        .label(tr("app.http.cookie_add"))
-                        .small()
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| {
+                    agent_surface::surface_button(
+                        "http-cookie-add",
+                        tr("app.http.cookie_add"),
+                        |this, window, cx| {
                             this.http_cookie_edit_open(None, window, cx);
                             cx.stop_propagation();
-                        })),
+                        },
+                        cx,
+                    )
+                    .debug_selector(|| "http-cookie-add".into())
+                    .small()
+                    .primary(),
                 )
                 .when(!cookies.is_empty(), |this| {
                     this.child(
@@ -1098,7 +1230,35 @@ fn http_global_params_form(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let tab_button = |kind: HttpGlobalParamKind, label: &'static str| {
+    let tab_kinds = [
+        HttpGlobalParamKind::Header,
+        HttpGlobalParamKind::Cookie,
+        HttpGlobalParamKind::Query,
+        HttpGlobalParamKind::Body,
+    ];
+    let tab_labels: Vec<SharedString> = ["Header", "Cookie", "Query", "Body"]
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+    let selected_index = tab_kinds
+        .iter()
+        .position(|kind| *kind == tab)
+        .unwrap_or(0);
+    let tab_keys = agent_surface::register_surface_tabs(
+        "http-global-param-tabs",
+        &tab_labels,
+        selected_index,
+        true,
+        move |this, index, _, cx| {
+            let Some(kind) = tab_kinds.get(index).copied() else {
+                return;
+            };
+            this.http_global_param_tab = kind;
+            cx.notify();
+        },
+        cx,
+    );
+    let tab_button = |kind: HttpGlobalParamKind, label: &'static str, key: String| {
         let selected = tab == kind;
         div()
             .id(SharedString::from(format!(
@@ -1125,10 +1285,14 @@ fn http_global_params_form(
             .child(label)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.http_global_param_tab = kind;
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
-                    cx.notify();
                 }),
             )
     };
@@ -1296,10 +1460,26 @@ fn http_global_params_form(
                 .items_center()
                 .border_b_1()
                 .border_color(colors.border)
-                .child(tab_button(HttpGlobalParamKind::Header, "Header"))
-                .child(tab_button(HttpGlobalParamKind::Cookie, "Cookie"))
-                .child(tab_button(HttpGlobalParamKind::Query, "Query"))
-                .child(tab_button(HttpGlobalParamKind::Body, "Body")),
+                .child(tab_button(
+                    HttpGlobalParamKind::Header,
+                    "Header",
+                    tab_keys[0].to_string(),
+                ))
+                .child(tab_button(
+                    HttpGlobalParamKind::Cookie,
+                    "Cookie",
+                    tab_keys[1].to_string(),
+                ))
+                .child(tab_button(
+                    HttpGlobalParamKind::Query,
+                    "Query",
+                    tab_keys[2].to_string(),
+                ))
+                .child(tab_button(
+                    HttpGlobalParamKind::Body,
+                    "Body",
+                    tab_keys[3].to_string(),
+                )),
         )
         .child(
             div()
@@ -2002,7 +2182,7 @@ impl NavicatMain {
     fn http_env_manager_modal(
         &mut self,
         colors: UiColors,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let saved = self.controller.state().settings.clone();
@@ -2033,6 +2213,7 @@ impl NavicatMain {
             &self.http_cookie_filter_input,
             self.http_cookies_clear_armed,
             colors,
+            window,
             cx,
         );
         div()

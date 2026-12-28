@@ -20,6 +20,9 @@ fn sqlserver_principal_list(
     } else if let Some(error) = &state.error {
         list = list.child(user_admin_error_row(&error.message, colors));
     } else if let Some(snapshot) = snapshot {
+        let enabled = !state.loading
+            && !state.applying
+            && state.save_status != SqlServerSecuritySaveStatus::Saving;
         let mut count = 0usize;
         if show_logins {
             for login in snapshot.logins.iter().filter(|login| matches(&login.name)) {
@@ -33,6 +36,7 @@ fn sqlserver_principal_list(
                     },
                     sqlserver_login_type_label(&login.login_type).to_string(),
                     login.is_disabled,
+                    enabled,
                     colors,
                     cx,
                 ));
@@ -55,6 +59,7 @@ fn sqlserver_principal_list(
                         })
                         .unwrap_or_else(|| tr("app.sqlserver_security.user_unmapped").to_string()),
                     false,
+                    enabled,
                     colors,
                     cx,
                 ));
@@ -80,6 +85,7 @@ fn sqlserver_principal_list(
                         tr("app.sqlserver_security.database_role").to_string()
                     },
                     false,
+                    enabled,
                     colors,
                     cx,
                 ));
@@ -87,6 +93,21 @@ fn sqlserver_principal_list(
         }
         for pending in state.pending_creations() {
             if query.is_empty() || pending.name.to_lowercase().contains(&query) {
+                let active = state.selected.as_ref() == Some(&pending);
+                let select = pending.clone();
+                let key = agent_surface::register_surface_list_item(
+                    format!(
+                        "user-admin-item:sqlserver:{}-{}",
+                        pending.kind as u8, pending.name
+                    ),
+                    pending.name.clone(),
+                    active,
+                    enabled,
+                    move |this, _window, cx| {
+                        sqlserver_select_principal(this, tab_id, select.clone(), cx);
+                    },
+                    cx,
+                );
                 list = list.child(
                     sqlserver_security_draft_row(
                         tr("app.sqlserver_security.pending_creation")
@@ -97,12 +118,11 @@ fn sqlserver_principal_list(
                     .debug_selector(|| "sqlserver-security-pending-creation".into())
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.dispatch(
-                                AppCommand::SelectSqlServerPrincipal {
-                                    tab_id,
-                                    principal: pending.clone(),
-                                },
+                        cx.listener(move |this, _, window, cx| {
+                            this.run_surface_handler(
+                                &key,
+                                &serde_json::Value::Null,
+                                window,
                                 cx,
                             );
                             cx.stop_propagation();
@@ -168,7 +188,14 @@ fn sqlserver_principal_list(
                         .items_center()
                         .gap_2()
                         .child(
-                            user_admin_input_box(this.user_admin_search_input.clone(), colors)
+                            user_admin_search_input_box(
+                                    tab_id,
+                                    this.user_admin_search_input.clone(),
+                                    !(state.applying
+                                        || state.save_status == SqlServerSecuritySaveStatus::Saving),
+                                    colors,
+                                    cx,
+                                )
                                 .flex_1(),
                         )
                         .child(
@@ -370,12 +397,39 @@ fn sqlserver_filter_row(
     row.child(div().flex_1())
 }
 
+fn sqlserver_select_principal(
+    this: &mut NavicatMain,
+    tab_id: TabId,
+    principal: fluxdb_core::SqlServerPrincipalRef,
+    cx: &mut Context<NavicatMain>,
+) {
+    let load_permissions = this
+        .user_admin_state_for(tab_id)
+        .is_some_and(|admin| {
+            admin
+                .active_detail_tab
+                .is_sqlserver(SqlServerUserAdminTab::Permissions)
+        });
+    let event = this.dispatch(
+        AppCommand::SelectSqlServerPrincipal {
+            tab_id,
+            principal: principal.clone(),
+        },
+        cx,
+    );
+    if load_permissions && !matches!(event, AppEvent::Failed(_)) {
+        this.start_sqlserver_permissions_load(tab_id, principal, cx);
+    }
+    cx.notify();
+}
+
 fn sqlserver_principal_row(
     tab_id: TabId,
     state: &SqlServerSecurityState,
     principal: fluxdb_core::SqlServerPrincipalRef,
     detail: String,
     warning: bool,
+    enabled: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
@@ -386,6 +440,19 @@ fn sqlserver_principal_row(
         SqlServerPrincipalKind::Role => AppIcon::Users,
     };
     let select = principal.clone();
+    let key = agent_surface::register_surface_list_item(
+        format!(
+            "user-admin-item:sqlserver:{}-{}",
+            principal.kind as u8, principal.name
+        ),
+        principal.name.clone(),
+        active,
+        enabled,
+        move |this, _window, cx| {
+            sqlserver_select_principal(this, tab_id, select.clone(), cx);
+        },
+        cx,
+    );
     div()
         .id(SharedString::from(format!(
             "sqlserver-principal-{}-{}",
@@ -413,20 +480,8 @@ fn sqlserver_principal_row(
         .gap_2()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                let load_permissions = this
-                    .user_admin_state_for(tab_id)
-                    .is_some_and(|admin| admin.active_detail_tab.is_sqlserver(SqlServerUserAdminTab::Permissions));
-                let event = this.dispatch(
-                    AppCommand::SelectSqlServerPrincipal {
-                        tab_id,
-                        principal: select.clone(),
-                    },
-                    cx,
-                );
-                if load_permissions && !matches!(event, AppEvent::Failed(_)) {
-                    this.start_sqlserver_permissions_load(tab_id, select.clone(), cx);
-                }
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )

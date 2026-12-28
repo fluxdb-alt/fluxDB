@@ -721,11 +721,104 @@ fn websocket_request_content(
     } else {
         tr("app.http.ws_connect")
     };
+    let has_messages = !state.messages.is_empty();
+    let clear_key = agent_surface::register_surface_button_checked(
+        "websocket-clear",
+        tr("app.http.ws_clear"),
+        has_messages && state.status != fluxdb_app::WebSocketStatus::Connecting,
+        move |this, _window, cx| {
+            agent_surface::reject_agent_change()?;
+            if has_messages {
+                let event = this.dispatch(AppCommand::ClearWebSocketMessages { tab_id }, cx);
+                this.apply_app_event(&event, cx);
+                cx.notify();
+            }
+            Ok(())
+        },
+        cx,
+    );
+    let disconnect_key = agent_surface::register_surface_button_checked(
+        "websocket-disconnect",
+        tr("app.http.ws_disconnect"),
+        busy,
+        move |this, _window, cx| {
+            agent_surface::reject_agent_change()?;
+            let status = this.websocket_current_status(tab_id);
+            if matches!(
+                status,
+                fluxdb_app::WebSocketStatus::Connecting | fluxdb_app::WebSocketStatus::Connected
+            ) || this.websocket_sessions.contains_key(&tab_id)
+            {
+                this.websocket_disconnect(tab_id, cx);
+            }
+            Ok(())
+        },
+        cx,
+    );
     let connect_url = url_input.clone();
     let connect_headers = headers_input.clone();
+    let connect_disconnect_key = disconnect_key.clone();
     let save_url = url_input.clone();
     let save_headers = headers_input.clone();
     let send_input = message_input.clone();
+    // WebSocket 地址、请求头与消息可能携带鉴权信息，统一以 secret 区域标记。
+    let (url_field, headers_field, message_field) =
+        agent_surface::surface_region(cx, agent_surface::SemanticMarks::secret(), |cx| {
+            let url_headers = headers_input.clone();
+            let url_field = agent_surface::surface_input(
+                "websocket-url-input",
+                tr("app.http.ws_url"),
+                url_input.clone(),
+                true,
+                4000,
+                move |this, text, _window, cx| {
+                    let headers = url_headers.read(cx).value().to_string();
+                    let event = this.dispatch(
+                        AppCommand::UpdateWebSocketDraft {
+                            tab_id,
+                            url: text.to_string(),
+                            headers,
+                        },
+                        cx,
+                    );
+                    this.apply_app_event(&event, cx);
+                    cx.notify();
+                },
+                cx,
+            );
+            let headers_url = url_input.clone();
+            let headers_field = agent_surface::surface_textarea(
+                "websocket-headers-input",
+                tr("app.http.ws_headers"),
+                headers_input.clone(),
+                true,
+                16000,
+                move |this, text, _window, cx| {
+                    let url = headers_url.read(cx).value().to_string();
+                    let event = this.dispatch(
+                        AppCommand::UpdateWebSocketDraft {
+                            tab_id,
+                            url,
+                            headers: text.to_string(),
+                        },
+                        cx,
+                    );
+                    this.apply_app_event(&event, cx);
+                    cx.notify();
+                },
+                cx,
+            );
+            let message_field = agent_surface::surface_input(
+                "websocket-message-input",
+                tr("app.http.ws_message_placeholder"),
+                message_input.clone(),
+                true,
+                4000,
+                |_, _, _, _| {},
+                cx,
+            );
+            (url_field, headers_field, message_field)
+        });
 
     let request_bar = div()
         .flex_none()
@@ -759,7 +852,7 @@ fn websocket_request_content(
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.input_bg)
-                .child(Input::new(&url_input).h(px(28.)).border_0().bg(gpui::transparent_black())),
+                .child(url_field.h(px(28.)).border_0().bg(gpui::transparent_black())),
         )
         .child(
             Button::new(("websocket-save", tab_id.0))
@@ -776,9 +869,14 @@ fn websocket_request_content(
                 .label(connect_label)
                 .small()
                 .primary()
-                .on_click(cx.listener(move |this, _, _window, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     if this.websocket_sessions.contains_key(&tab_id) {
-                        this.websocket_disconnect(tab_id, cx);
+                        this.run_surface_handler(
+                            &connect_disconnect_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                     } else {
                         this.websocket_connect(tab_id, &connect_url, &connect_headers, cx);
                     }
@@ -838,7 +936,7 @@ fn websocket_request_content(
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.input_bg)
-                .child(Textarea::new(&headers_input).h_full()),
+                .child(headers_field.h_full()),
         );
 
     let mut message_list = div()
@@ -887,7 +985,7 @@ fn websocket_request_content(
                 .border_color(colors.border)
                 .bg(colors.input_bg)
                 .child(
-                    Input::new(&message_input)
+                    message_field
                         .h(px(28.))
                         .border_0()
                         .bg(gpui::transparent_black()),
@@ -909,10 +1007,13 @@ fn websocket_request_content(
                 .debug_selector(move || format!("websocket-clear:{}", tab_id.0))
                 .label(tr("app.http.ws_clear"))
                 .small()
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    let event = this.dispatch(AppCommand::ClearWebSocketMessages { tab_id }, cx);
-                    this.apply_app_event(&event, cx);
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &clear_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                 })),
         );
 

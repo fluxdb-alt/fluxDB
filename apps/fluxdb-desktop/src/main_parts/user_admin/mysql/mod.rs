@@ -781,24 +781,28 @@ fn user_admin_mysql_content(
     );
 
     if let Some(pending) = &admin.pending_sql {
-        root = root.child(user_admin_sql_preview_modal(
-            tab_id,
-            pending,
-            admin.applying,
-            admin.apply_error.as_ref(),
-            colors,
-            cx,
-        ));
+        root = root.child(agent_surface::surface_modal(cx, |cx| {
+            user_admin_sql_preview_modal(
+                tab_id,
+                pending,
+                admin.applying,
+                admin.apply_error.as_ref(),
+                colors,
+                cx,
+            )
+        }));
     }
 
     if let Some(user) = &admin.pending_delete_user {
-        root = root.child(user_admin_delete_user_modal(
-            tab_id,
-            user.clone(),
-            this.focus_handle.clone(),
-            colors,
-            cx,
-        ));
+        root = root.child(agent_surface::surface_modal(cx, |cx| {
+            user_admin_delete_user_modal(
+                tab_id,
+                user.clone(),
+                this.focus_handle.clone(),
+                colors,
+                cx,
+            )
+        }));
     }
 
     root
@@ -897,6 +901,21 @@ fn user_admin_toolbar(
     let supported = provider.is_some();
     let can_save = provider.is_some_and(|provider| user_admin_can_save_all(provider, admin));
     let can_cancel = !admin.applying && (admin.creating_user || can_save);
+    let refresh_key = agent_surface::register_surface_button(
+        "user-admin-refresh",
+        tr("app.common.refresh"),
+        supported && !admin.loading_users,
+        move |this, _window, cx| {
+            if supported
+                && !this
+                    .user_admin_state_for(tab_id)
+                    .is_some_and(|admin| admin.loading_users)
+            {
+                this.start_user_admin_users_load(tab_id, cx);
+            }
+        },
+        cx,
+    );
     div()
         .h(px(44.))
         .px_3()
@@ -973,10 +992,13 @@ fn user_admin_toolbar(
             .debug_selector(|| "user-admin-refresh".into())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if supported {
-                        this.start_user_admin_users_load(tab_id, cx);
-                    }
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &refresh_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),
@@ -1063,9 +1085,13 @@ fn user_admin_user_list(
     } else if users.is_empty() && !draft_matches {
         list = list.child(user_admin_empty_row(tr("app.user_admin.empty_users"), colors));
     } else {
+        let enabled = !(admin.loading_users
+            || admin.loading_grants
+            || admin.loading_member_grants
+            || admin.applying);
         for user in users {
             let active = admin.selected_user.as_ref() == Some(&user);
-            list = list.child(user_admin_user_row(tab_id, user, active, colors, cx));
+            list = list.child(user_admin_user_row(tab_id, user, active, enabled, colors, cx));
         }
         if draft_matches {
             list = list.child(user_admin_draft_user_row(draft_user, colors));
@@ -1088,7 +1114,7 @@ fn user_admin_user_list(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(user_admin_input_box(this.user_admin_search_input.clone(), colors).flex_1())
+                .child(user_admin_search_input_box(tab_id, this.user_admin_search_input.clone(), !admin.applying, colors, cx).flex_1())
                 .child(
                     user_admin_add_user_button(admin.loading_users, colors).on_mouse_down(
                         MouseButton::Left,
@@ -1110,6 +1136,7 @@ fn user_admin_user_row(
     tab_id: TabId,
     user: DatabaseUserIdentity,
     active: bool,
+    enabled: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -1119,6 +1146,35 @@ fn user_admin_user_row(
         format!("{}@{}", user.user, user.host)
     };
     let detail = user.plugin.clone().unwrap_or_default();
+    let key = agent_surface::register_surface_list_item(
+        format!("user-admin-item:mysql:{}@{}", user.user, user.host),
+        title.clone(),
+        active,
+        enabled,
+        move |this, _window, cx| {
+            let should_load_grants = this.user_admin_state_for(tab_id).is_some_and(|admin| {
+                user_admin_tab_needs_grants(admin.active_detail_tab)
+            });
+            let should_load_members = this.user_admin_state_for(tab_id).is_some_and(|admin| {
+                user_admin_tab_needs_members(admin.active_detail_tab)
+            });
+            this.dispatch(
+                AppCommand::SelectUserAdminUser {
+                    tab_id,
+                    user: user.clone(),
+                },
+                cx,
+            );
+            if should_load_grants {
+                this.start_user_admin_grants_load(tab_id, user.clone(), cx);
+            }
+            if should_load_members {
+                this.start_user_admin_member_grants_load(tab_id, user.clone(), cx);
+            }
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .h(px(52.))
         .px_3()
@@ -1136,26 +1192,8 @@ fn user_admin_user_row(
         .gap_2()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                let should_load_grants = this.user_admin_state_for(tab_id).is_some_and(|admin| {
-                    user_admin_tab_needs_grants(admin.active_detail_tab)
-                });
-                let should_load_members = this.user_admin_state_for(tab_id).is_some_and(|admin| {
-                    user_admin_tab_needs_members(admin.active_detail_tab)
-                });
-                this.dispatch(
-                    AppCommand::SelectUserAdminUser {
-                        tab_id,
-                        user: user.clone(),
-                    },
-                    cx,
-                );
-                if should_load_grants {
-                    this.start_user_admin_grants_load(tab_id, user.clone(), cx);
-                }
-                if should_load_members {
-                    this.start_user_admin_member_grants_load(tab_id, user.clone(), cx);
-                }
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )

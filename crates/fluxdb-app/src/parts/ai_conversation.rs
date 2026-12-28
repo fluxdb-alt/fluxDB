@@ -337,99 +337,13 @@ impl AppController {
         target: &TurnTargetPin,
         context: &str,
     ) -> fluxdb_core::Result<AiConversationJob> {
-        self.prepare_ai_conversation_context_with_editor(prompt, target, context, None)
-    }
-    /// 发送时同时登记宿主持有的编辑器快照。登记先于任务创建：登记失败不会产生
-    /// 半成品任务，任务创建失败则清理本轮登记，不让其它轮次误领残留快照。
-    pub fn prepare_ai_conversation_context_with_editor(
-        &mut self,
-        prompt: &str,
-        target: &TurnTargetPin,
-        context: &str,
-        editor_grant: Option<EditorGrant>,
-    ) -> fluxdb_core::Result<AiConversationJob> {
-        self.prepare_ai_conversation_with_grants(
-            prompt,
-            target,
-            context,
-            editor_grant,
-            None,
-            None,
-            None,
-        )
-    }
-
-    pub fn prepare_ai_conversation_page(
-        &mut self,
-        prompt: &str,
-        target: &TurnTargetPin,
-        page: Option<CurrentPageContext>,
-    ) -> fluxdb_core::Result<AiConversationJob> {
-        let context = page
-            .as_ref()
-            .map(|p| p.public_json().to_string())
-            .unwrap_or_default();
-        let (editor, data, mongo, knowledge) = page
-            .map(|p| (p.editor_grant, p.data_grant, p.mongo_grant, p.knowledge_grant))
-            .unwrap_or_default();
-        self.prepare_ai_conversation_with_grants(
-            prompt,
-            target,
-            &context,
-            editor,
-            data,
-            mongo,
-            knowledge,
-        )
-    }
-
-    fn prepare_ai_conversation_with_grants(
-        &mut self,
-        prompt: &str,
-        target: &TurnTargetPin,
-        context: &str,
-        editor_grant: Option<EditorGrant>,
-        page_grant: Option<PageDataGrant>,
-        mongo_grant: Option<MongoDocumentsGrant>,
-        knowledge_grant: Option<KnowledgePageGrant>,
-    ) -> fluxdb_core::Result<AiConversationJob> {
         if context.len() > 64 * 1024 {
             return Err(fluxdb_core::Error::new(
                 fluxdb_core::ErrorKind::Internal,
                 "当前页面摘录超限",
             ));
         }
-        let sql_edit_only = editor_grant
-            .as_ref()
-            .and_then(|grant| grant.sql_edit.as_ref())
-            .is_some_and(|grant| grant.exclusive_edit);
-        if let Some(edit) = editor_grant
-            .as_ref()
-            .and_then(|grant| grant.sql_edit.as_ref())
-        {
-            edit.validate().map_err(editor_error)?;
-            if edit.target != target.target
-                || Some(edit.tab_id) != target.captured_tab_id
-                || edit.snapshot.version() != target.captured_tab_revision
-            {
-                return Err(editor_error("sql_edit_conflict"));
-            }
-        }
         let storage = self.ai_storage()?;
-        if let Some(grant) = page_grant.as_ref() {
-            let config = grant
-                .target
-                .connection_id
-                .and_then(|id| {
-                    self.state
-                        .connections
-                        .iter()
-                        .find(|connection| connection.config.id.0 as i64 == id)
-                        .map(|connection| &connection.config)
-                })
-                .ok_or_else(|| editor_error("页面数据所属连接不可用"))?;
-            self.validate_ai_database_resource(config)?;
-        }
         let (job, view) = with_ai_storage(&storage, |conn| {
             let runtime = fluxdb_storage::ai_platform::settings::load_runtime_settings(conn)?;
             let current = self
@@ -542,19 +456,12 @@ impl AppController {
             .filter_map(|raw| serde_json::from_str(raw).ok())
             .filter_map(|v| AiContextReference::parse(&v))
             .collect::<Vec<_>>();
-            // 编辑器改写始终绑定宿主原目标，历史会话或 @ 引用不能换掉元数据来源。
-            let mut target_json = if sql_edit_only {
-                target.target_json.clone()
-            } else {
-                self.referenced_execution_target(&references)?
-                    .map(|target| target.to_json())
-                    .unwrap_or_else(|| target.target_json.clone())
-            };
+            let mut target_json = self
+                .referenced_execution_target(&references)?
+                .map(|target| target.to_json())
+                .unwrap_or_else(|| target.target_json.clone());
             // 清空的是下一轮输入引用，不是会话绑定；主页追问沿用原目标，显式引用/当前页面优先。
-            if !sql_edit_only
-                && ai_tool_target_handle(&target_json).is_none()
-                && target.target.is_empty()
-            {
+            if ai_tool_target_handle(&target_json).is_none() && target.target.is_empty() {
                 if let Some(session) = current.as_ref() {
                     if let Some(previous) =
                         fluxdb_storage::ai_platform::sessions::list_turns(conn, &session.id)?
@@ -593,33 +500,6 @@ impl AppController {
                 .map(AiContextReference::json)
                 .collect::<Vec<_>>();
             let snapshot = serde_json::json!({"model_profile_id":model_id,"agent_id":agent.id,"agent_revision":agent.revision,"compression_trigger_percent":agent.compression_trigger_percent,"max_iterations":agent.max_iterations,"system_prompt":agent.system_prompt,"ui_context":context,"context_references":public_refs,"database_context":database_context,"file_grants":file_grants,"reference_grants":reference_grants});
-            let mut snapshot = snapshot;
-            snapshot["sql_edit_only"] = serde_json::json!(sql_edit_only);
-            if let Some(grant) = editor_grant {
-                register_editor_grant(&turn_id, grant)?;
-            }
-            if let Some(grant) = page_grant {
-                let mut registry = page_data_registry().lock().map_err(|_| {
-                    clear_editor_grant(&turn_id);
-                    editor_error("页面快照登记失败")
-                })?;
-                registry.insert(turn_id.clone(), grant);
-            }
-            if let Some(grant) = mongo_grant {
-                let mut registry = mongo_documents_registry().lock().map_err(|_| {
-                    clear_editor_grant(&turn_id);
-                    take_page_data_grant(&turn_id);
-                    editor_error("文档快照登记失败")
-                })?;
-                registry.insert(turn_id.clone(), grant);
-            }
-            if let Some(grant) = knowledge_grant {
-                let mut registry = knowledge_page_registry().lock().map_err(|_| {
-                    clear_current_page_grants(&turn_id);
-                    editor_error("知识库快照登记失败")
-                })?;
-                registry.insert(turn_id.clone(), grant);
-            }
             if let Err(error) = fluxdb_storage::ai_platform::conversation::send(
                 conn,
                 ai_chat_now(),
@@ -632,7 +512,6 @@ impl AppController {
                 &target_json,
                 &snapshot.to_string(),
             ) {
-                clear_current_page_grants(&turn_id);
                 return Err(error.into());
             }
             // 路由决策落成运行事件：验收与 UI 都能核对"Provider 实际用哪个模型"。

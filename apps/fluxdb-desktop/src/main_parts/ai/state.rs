@@ -61,27 +61,24 @@ struct AiChatUi {
     recovery_pending: bool,
     recovery_failed: bool,
     epoch: u64,
-    /// 「用 AI 修复」在会话尚未加载时待填入并发送的提示词。
-    pending_fix_prompt: Option<String>,
-    pending_sql_edit: Option<fluxdb_app::SqlEditorEditGrant>,
-    table_query_ran: bool,
-    /// 本轮已打开表页的绑定；按 page_ref 保留，后续打开其他表不会让旧句柄失效。
-    table_page_bindings: std::collections::BTreeMap<String, AiTablePageBinding>,
     table_page_task: Option<Task<()>>,
     /// 正在进行中的 AI 页面查询回桥；用户接管时立即结束等待，避免工具空等到超时。
     table_page_request: Option<std::sync::Arc<fluxdb_app::AiTablePageRequest>>,
-    /// 正在执行中的 AI HTTP 面板动作（请求 + 发起标签），面板结果返回后完成回执。
-    http_page_pending:
-        Option<(std::sync::Arc<fluxdb_app::AiHttpPageRequest>, TabId)>,
+    /// UI Pilot 当前发布的页面与 revision；只在可见状态变化时递增。
+    pilot_page_id: Option<fluxdb_app::PageId>,
+    pilot_revision: u64,
+    pilot_signature: Option<String>,
+    /// 最近一帧共享组件登记的语义节点与候选绑定。
+    surface_nodes: Vec<agent_surface::SemanticNode>,
+    surface_handlers: agent_surface::SurfaceHandlers,
+    surface_modal_active: bool,
+    surface_bindings: BTreeMap<fluxdb_app::CandidateId, agent_surface::ActionBinding>,
+    pilot_poll_tick: u8,
     debug_open_pending: bool,
     follow_reply: bool,
     new_reply: bool,
     scripted_fixture: bool,
     scripted_stream_fixture: AiChatStreamFixture,
-    #[cfg(test)]
-    scripted_edit_sql: Option<String>,
-    #[cfg(test)]
-    scripted_table_query: Option<(ObjectPath, fluxdb_app::AiTableQuery)>,
 }
 impl AiChatUi {
     fn new(window: &mut Window, cx: &mut Context<NavicatMain>) -> Self {
@@ -207,17 +204,16 @@ impl AiChatUi {
             recovery_pending: true,
             recovery_failed: false,
             epoch: 0,
-            pending_fix_prompt: None,
-            pending_sql_edit: None,
-            table_query_ran: false,
-            table_page_bindings: std::collections::BTreeMap::new(),
             table_page_task: None,
             table_page_request: None,
-            http_page_pending: None,
-            #[cfg(test)]
-            scripted_edit_sql: None,
-            #[cfg(test)]
-            scripted_table_query: None,
+            pilot_page_id: None,
+            pilot_revision: 0,
+            pilot_signature: None,
+            surface_nodes: Vec::new(),
+            surface_handlers: agent_surface::SurfaceHandlers::default(),
+            surface_modal_active: false,
+            surface_bindings: BTreeMap::new(),
+            pilot_poll_tick: 0,
             follow_reply: true,
             new_reply: false,
             scripted_fixture: cfg!(debug_assertions)

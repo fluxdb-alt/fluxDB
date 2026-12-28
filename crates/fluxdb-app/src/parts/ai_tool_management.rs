@@ -3,44 +3,7 @@
 pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
     ("page.find_table", "page", "Find tables by name, table comment, or column name across saved SQL connections without reading rows", false),
     ("page.browse_objects", "page", "Expand configured SQL connections in the sidebar and discover real objects", false),
-    ("page.open_table", "page", "Open a discovered table without querying rows", false),
-    ("page.query_table", "page", "Fill visible filters and optionally query the table page once", false),
-    (
-        "editor.apply_edit",
-        "editor",
-        "Replace the explicitly authorized SQL editor range without executing SQL",
-        false,
-    ),
-    (
-        "editor.search",
-        "editor",
-        "Search the authorized editor snapshot",
-        false,
-    ),
-    (
-        "editor.read_range",
-        "editor",
-        "Read a bounded range of the authorized editor",
-        false,
-    ),
-    (
-        "page.read_rows",
-        "page",
-        "Read bounded rows from the authorized page snapshot",
-        false,
-    ),
-    (
-        "knowledge.read_document",
-        "knowledge",
-        "Read a bounded character range from the authorized knowledge page document snapshot",
-        false,
-    ),
-    (
-        "knowledge.search_results",
-        "knowledge",
-        "Read bounded search results from the authorized knowledge page snapshot",
-        false,
-    ),
+    ("page.open_table", "page", "Open a SQL table or view page by its exact object path without requiring a bound page", false),
     (
         "knowledge.mcp_search",
         "knowledge",
@@ -111,12 +74,6 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
         "http.create_request",
         "http",
         "Create a saved HTTP request; supports auto-creating folders and encrypted credentials",
-        true,
-    ),
-    (
-        "http.page_request",
-        "http",
-        "Operate the desktop HTTP panel: open a saved request, switch environment, fill fields and optionally send",
         true,
     ),
     (
@@ -219,12 +176,6 @@ pub const AI_AGENT_TOOL_CATALOG: &[(&str, &str, &str, bool)] = &[
         "redis.server_info",
         "redis",
         "Bounded version and diagnostic summary",
-        false,
-    ),
-    (
-        "mongo.read_documents",
-        "mongo",
-        "Read bounded documents from the authorized MongoDB collection page snapshot; never re-queries the database",
         false,
     ),
     (
@@ -378,12 +329,6 @@ mod ai_tool_management_tests {
             "toolbox.load",
             "config.propose",
             "db.run",
-            "editor.read_range",
-            "editor.search",
-            "page.read_rows",
-            "mongo.read_documents",
-            "knowledge.read_document",
-            "knowledge.search_results",
             "knowledge.mcp_search",
             "knowledge.mcp_read_document",
             "knowledge.mcp_list_folders",
@@ -393,6 +338,7 @@ mod ai_tool_management_tests {
             "file.search_content",
             "context.read",
             "plan.update",
+            "page.open_table",
         ] {
             assert!(ids.contains(&id), "{id}");
         }
@@ -457,7 +403,6 @@ mod ai_tool_management_tests {
             "connections.list",
             "result.read_page",
             "page.find_table",
-            "editor.search",
             "er.propose_relationships",
             "file.read",
             "operation.status",
@@ -483,7 +428,6 @@ mod ai_tool_management_tests {
             "connections.list",
             "result.read_page",
             "page.find_table",
-            "editor.search",
             "er.propose_relationships",
         ] {
             assert!(!ids.contains(&hidden), "database tool should be removed: {hidden}");

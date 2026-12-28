@@ -47,8 +47,6 @@ impl NavicatMain {
         self.ai_chat_request(self.ai_chat_ui_command(cx), window, cx);
     }
     fn close_ai_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ai_chat.pending_sql_edit = None;
-        self.ai_chat.pending_fix_prompt = None;
         self.reject_pending_ai_chat_approval(window, cx);
         self.save_ai_chat_ui(window, cx);
         self.ai_chat.open = false;
@@ -71,8 +69,6 @@ impl NavicatMain {
             );
             return;
         }
-        self.ai_chat.pending_sql_edit = None;
-        self.ai_chat.pending_fix_prompt = None;
         self.save_ai_chat_ui(window, cx);
         self.ai_chat.epoch += 1;
         self.ai_chat_request(fluxdb_app::AiConversationCommand::New, window, cx);
@@ -156,13 +152,6 @@ impl NavicatMain {
                                 if this.ai_chat.open {
                                     this.mount_ai_chat_tab(cx);
                                 }
-                                if let Some(prompt) = this.ai_chat.pending_fix_prompt.take() {
-                                    this.ai_chat.input.update(cx, |input, cx| {
-                                        input.set_value(prompt, window, cx)
-                                    });
-                                    this.ai_chat.dirty = false;
-                                    this.send_ai_chat(window, cx);
-                                }
                             }
                             if !recovering {
                                 this.controller.dispatch(AppCommand::AiConversation(
@@ -231,6 +220,7 @@ impl NavicatMain {
             || self.ai_chat._io.is_some()
             || self.pending_config_proposal.is_some()
             || self.config_proposal_busy
+            || self.pending_surface_approval.is_some()
         {
             return;
         }
@@ -238,63 +228,12 @@ impl NavicatMain {
         if prompt.is_empty() {
             return;
         }
-        let mut captured_page = self.capture_ai_page_context(cx, true);
-        let auto_edit = self.auto_bind_ai_sql_selection(&captured_page, cx);
-        let edit = self
-            .ai_chat
-            .pending_sql_edit
-            .as_ref()
-            .or(auto_edit.as_ref());
-        if let Some(edit) = edit {
-            let key = self.query_pane_key(TabId(edit.tab_id));
-            let current = self
-                .query_editors
-                .get(&key)
-                .map(|editor| editor.read(cx).buffer.snapshot());
-            if !current
-                .as_ref()
-                .is_some_and(|current| edit.matches(current, &captured_page.snapshot.target))
-            {
-                self.ai_chat.pending_sql_edit = None;
-                self.show_message(tr("app.ai.sql_edit.conflict"), AppMessageKind::Warning, cx);
-                return;
-            }
-            captured_page.snapshot = fluxdb_app::capture_editor_snapshot(
-                edit.tab_id,
-                edit.target.clone(),
-                &edit.snapshot,
-                edit.range,
-            );
-            captured_page.details["sql_edit"] = serde_json::json!({
-                "range":{"start":edit.range.start,"end":edit.range.end},
-                "scope":"仅替换该选区或语句；不执行 SQL"
-            });
-            captured_page.data_grant = None;
-            captured_page.editor_grant = Some(fluxdb_app::EditorGrant {
-                tab_ref: format!("tab-{}", edit.tab_id),
-                snapshot: edit.snapshot.clone(),
-                sql_edit: Some(edit.clone()),
-            });
-        }
-        let page = Some(captured_page);
-        let context = page
-            .as_ref()
-            .map(|page| page.snapshot.clone())
-            .unwrap_or_else(|| {
-                fluxdb_app::capture(
-                    &fluxdb_app::CapturedTab::NoTab {
-                        connection_id: None,
-                        database: None,
-                        schema: None,
-                        last_object: None,
-                    },
-                    fluxdb_app::ContextLimits::default(),
-                )
-            });
+        let context_snapshot = self.capture_ai_active_context(cx);
+        let context_json = self.capture_ai_context_json(cx);
         // debug 覆盖优先：GUI E2E 需要固定目标；生产永远是真实界面捕获。
         let pin = self
             .ai_debug_target_override()
-            .unwrap_or_else(|| fluxdb_app::pin_target(&context));
+            .unwrap_or_else(|| fluxdb_app::pin_target(&context_snapshot));
         let mut controller = self.controller.clone();
         let epoch = self.ai_chat.epoch;
         self.ai_chat.loading = true;
@@ -303,7 +242,7 @@ impl NavicatMain {
         self.ai_chat._io = Some(cx.spawn_in(window, async move |view, cx| {
             let (result, chat) = cx
                 .background_spawn(async move {
-                    let result = controller.prepare_ai_conversation_page(&prompt, &pin, page);
+                    let result = controller.prepare_ai_conversation_context(&prompt, &pin, &context_json);
                     (result, controller.state().ai_conversation.clone())
                 })
                 .await;
@@ -313,7 +252,6 @@ impl NavicatMain {
                 match result {
                     Ok(job) => {
                         if epoch != this.ai_chat.epoch {
-                            fluxdb_app::clear_current_page_grants(&job.turn_id);
                             this.ai_chat.error =
                                 Some(tr("app.ai.chat.action.session_switched").to_string());
                             cx.notify();
@@ -359,17 +297,6 @@ impl NavicatMain {
         let cancel = fluxdb_core::CancelFlag::new();
         self.ai_chat.cancel = Some(cancel.clone());
         self.ai_chat.running = Some(job.clone());
-        self.ai_chat.table_query_ran = false;
-        self.ai_chat.table_page_bindings.clear();
-        if self
-            .ai_chat
-            .http_page_pending
-            .as_ref()
-            .is_some_and(|(request, _)| request.requires_active_turn)
-            && let Some((request, _)) = self.ai_chat.http_page_pending.take()
-        {
-            let _ = request.complete(Err("http_page_cancelled"));
-        }
         // 新一轮开始：丢弃上一轮遗留的流缓冲与揭示任务，避免串行内容。
         self.ai_chat.stream.reset();
         self.ai_chat.stream_reveal = None;
@@ -394,61 +321,18 @@ impl NavicatMain {
             .collect();
         // ER 关系能力与 ER 页面共用同一份缓存与目录服务：AI 建议与用户确认看到的是同一处。
         let relationships = self.controller.er_relationship_source();
+        self.pilot_publish_active_page(cx);
         let runtime = self.ai_chat.runtime.as_ref().expect("runtime 已创建");
         let (ui_actions_tx, ui_actions_rx) = fluxdb_app::ui_action_channel(16);
         self.ai_chat.ui_actions = Some(ui_actions_rx);
         let ui_actions: std::sync::Arc<dyn fluxdb_app::UiActionSink> =
             std::sync::Arc::new(ui_actions_tx);
-        #[cfg(test)]
-        let sql_edit_fixture = self.ai_chat.scripted_edit_sql.take().map(|sql| {
-            (
-                sql,
-                fluxdb_app::take_editor_grant(&job.turn_id),
-                job.clone(),
-                ui_actions.clone(),
-            )
-        });
-        #[cfg(test)]
-        let table_query_fixture =
-            self.ai_chat
-                .scripted_table_query
-                .take()
-                .map(|(object, query)| {
-                    (
-                        object,
-                        query,
-                        job.clone(),
-                        ui_actions.clone(),
-                        self.controller
-                            .state()
-                            .connections
-                            .iter()
-                            .map(|c| c.config.clone())
-                            .collect::<Vec<_>>(),
-                    )
-                });
         let submitted = if debug_scripted {
             runtime.submit_conversation_source(
                 storage.clone(),
                 job.clone(),
                 cancel.clone(),
                 move |cancel, emit| {
-                    #[cfg(test)]
-                    if let Some((object, query, job, actions, connections)) = table_query_fixture {
-                        return run_page_query_fixture(
-                            object,
-                            query,
-                            job,
-                            actions,
-                            connections,
-                            cancel,
-                            emit,
-                        );
-                    }
-                    #[cfg(test)]
-                    if let Some((sql, grant, job, actions)) = sql_edit_fixture {
-                        return run_sql_editor_edit_fixture(sql, grant, job, actions, cancel, emit);
-                    }
                     if !matches!(stream_fixture, AiChatStreamFixture::Default) {
                         let text =
                             "## 流式验证\n\n**内容必须连续显示。**\n\n```sql\nSELECT 1;\n```\n";
@@ -510,6 +394,7 @@ impl NavicatMain {
                 connection_configs,
                 relationships,
                 Some(ui_actions),
+                Some(self.controller.ui_page_broker()),
                 resume_approval,
                 cancel,
             )
@@ -528,6 +413,12 @@ impl NavicatMain {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(16))
                     .await;
+                let _ = view.update(cx, |this, cx| {
+                    this.ai_chat.pilot_poll_tick = this.ai_chat.pilot_poll_tick.wrapping_add(1);
+                    if this.ai_chat.pilot_poll_tick % 8 == 0 {
+                        this.pilot_publish_active_page(cx);
+                    }
+                });
                 let mut updates = Vec::new();
                 let mut disconnected = false;
                 for _ in 0..8 {
@@ -548,8 +439,11 @@ impl NavicatMain {
                         this.ai_chat_consume_update(update, cx);
                     }
                     let mut actions = Vec::new();
-                    // 有待确认提案时不取下一个；保留在有界队列里，不能静默覆盖确认内容。
-                    if this.pending_config_proposal.is_none() && !this.config_proposal_busy {
+                    // 有待确认提案/页面审批时不取下一个；保留在有界队列里，不能静默覆盖确认内容。
+                    if this.pending_config_proposal.is_none()
+                        && !this.config_proposal_busy
+                        && this.pending_surface_approval.is_none()
+                    {
                         if let Some(rx) = this.ai_chat.ui_actions.as_ref() {
                             match rx.try_recv() {
                                 Ok(action) => actions.push(action),
@@ -602,7 +496,6 @@ impl NavicatMain {
         message: String,
         cx: &mut Context<Self>,
     ) {
-        fluxdb_app::clear_current_page_grants(&job.turn_id);
         self.ai_chat.error = Some(message.clone());
         self.ai_chat._pump = Some(cx.spawn(async move |view, cx| {
             let update = cx

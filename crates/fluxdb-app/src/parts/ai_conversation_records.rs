@@ -62,8 +62,6 @@ fn ai_conversation_redact_arguments(tool_id: &str, arguments_json: &str) -> Stri
     };
     if tool_id == "http.create_request" {
         ai_conversation_redact_http_create_arguments(&mut value);
-    } else if tool_id == "http.page_request" {
-        ai_conversation_redact_http_page_arguments(&mut value);
     }
     ai_conversation_redact_value(&mut value);
     value.to_string()
@@ -102,38 +100,6 @@ fn ai_conversation_redact_http_create_arguments(value: &mut serde_json::Value) {
         }
     }
     for key in ["body_fields", "path_params"] {
-        if let Some(serde_json::Value::Array(items)) = object.get_mut(key) {
-            for item in items {
-                if let Some(entry) = item.as_object_mut()
-                    && entry.contains_key("value")
-                {
-                    entry.insert("value".into(), serde_json::Value::String("[REDACTED]".into()));
-                }
-            }
-        }
-    }
-    if let Some(serde_json::Value::Object(fields)) = object.get_mut("auth_fields") {
-        for field_value in fields.values_mut() {
-            *field_value = serde_json::Value::String("[REDACTED]".into());
-        }
-    }
-}
-
-/// HTTP 面板动作参数可能包含请求头、查询/路径参数、正文与鉴权凭据：
-/// 历史只保留结构，所有可能含秘密的值统一替换为 `[REDACTED]`。
-fn ai_conversation_redact_http_page_arguments(value: &mut serde_json::Value) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    if let Some(serde_json::Value::String(body)) = object.get_mut("body") {
-        *body = "[REDACTED]".into();
-    }
-    for key in [
-        "headers",
-        "query_params",
-        "path_params",
-        "body_fields",
-    ] {
         if let Some(serde_json::Value::Array(items)) = object.get_mut(key) {
             for item in items {
                 if let Some(entry) = item.as_object_mut()
@@ -477,6 +443,27 @@ fn ai_conversation_record_tool_result(
                 )?;
             }
         }
+        // UI Pilot 运行摘要落为独立卡片，刷新历史后仍能看到决策来源与各步回执。
+        if let Some(pilot_payload) = ui_pilot_notice_payload(receipt) {
+            let part_id = format!(
+                "{}-ui-pilot-{}",
+                job.assistant_message_id, receipt.call_id
+            );
+            if fluxdb_storage::ai_platform::sessions::load_part(conn, &part_id).is_err() {
+                fluxdb_storage::ai_platform::sessions::append_part(
+                    conn,
+                    ai_chat_now(),
+                    &part_id,
+                    &job.assistant_message_id,
+                    fluxdb_storage::ai_platform::sessions::PartKind::Notice,
+                    fluxdb_storage::ai_platform::sessions::PartStatus::Complete,
+                    &pilot_payload,
+                    None,
+                    None,
+                    None,
+                )?;
+            }
+        }
         fluxdb_storage::ai_platform::conversation::upsert_event_part(
             conn,
             ai_chat_now(),
@@ -519,6 +506,70 @@ fn er_proposal_notice_payload(receipt: &fluxdb_core::ToolReceipt) -> Option<Stri
             "written": false,
             "tool_call_id": receipt.call_id,
             "text": format!("AI 生成 {total} 条关系建议，等待逐条审阅"),
+        })
+        .to_string(),
+    )
+}
+
+/// UI Pilot 摘要卡只看结构化字段：不带模型自由文本、参数或页面状态，避免把
+/// 未脱敏内容或任意长度详情写进会话历史。
+fn ui_pilot_notice_payload(receipt: &fluxdb_core::ToolReceipt) -> Option<String> {
+    if receipt.tool_id != "ui.pilot" {
+        return None;
+    }
+    let result: serde_json::Value = serde_json::from_str(&receipt.result_json).ok()?;
+    let status = result.get("status").and_then(serde_json::Value::as_str)?;
+    if !matches!(status, "done" | "need_user" | "blocked" | "stopped" | "paused") {
+        return None;
+    }
+    let driver = match result.get("driver_code").and_then(serde_json::Value::as_str) {
+        Some("jev") => "jev",
+        Some("llm") => "llm",
+        _ => "unavailable",
+    };
+    let bound = |value: Option<&serde_json::Value>, limit: usize| -> Option<String> {
+        value
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| text.chars().take(limit).collect())
+    };
+    let steps: Vec<serde_json::Value> = result
+        .get("steps")
+        .and_then(serde_json::Value::as_array)
+        .map(|steps| {
+            steps
+                .iter()
+                .take(20)
+                .filter_map(|step| {
+                    let op = bound(step.get("op"), 64)?;
+                    let outcome = bound(step.get("outcome"), 16)
+                        .map(|value| value.to_ascii_lowercase())
+                        .filter(|value| {
+                            matches!(
+                                value.as_str(),
+                                "ok" | "stale" | "rejected" | "denied" | "failed" | "cancelled"
+                            )
+                        });
+                    let candidate_id = bound(step.get("candidate_id"), 80);
+                    Some(serde_json::json!({
+                        "op": op,
+                        "outcome": outcome,
+                        "candidate_id": candidate_id,
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(
+        serde_json::json!({
+            "kind": "ui_pilot_run",
+            "status": status,
+            "driver": driver,
+            "actions_executed": result.get("actions_executed").and_then(serde_json::Value::as_u64).unwrap_or(0).min(9999),
+            "decisions": result.get("decisions").and_then(serde_json::Value::as_u64).unwrap_or(0).min(9999),
+            "steps": steps,
+            "tool_call_id": receipt.call_id,
         })
         .to_string(),
     )
@@ -675,41 +726,45 @@ mod er_proposal_notice_tests {
     }
 
     #[test]
-    fn http_page_arguments_redact_payload_and_auth_fields() {
-        let raw = serde_json::json!({
-            "request_id": "req-1",
-            "environment": "qa",
-            "path_params": [{"name": "id", "value": "path-secret"}],
-            "query_params": [{"name": "q", "value": "query-secret"}],
-            "headers": [{"name": "Authorization", "value": "Bearer header-secret"}],
-            "body": "body-secret",
-            "body_fields": [{"name": "token", "value": "field-secret"}],
-            "auth_fields": {"token": "auth-secret"},
-            "overwrite": true,
-            "execute": false
-        })
-        .to_string();
-        let redacted = ai_conversation_redact_arguments("http.page_request", &raw);
-        for secret in [
-            "path-secret",
-            "query-secret",
-            "header-secret",
-            "body-secret",
-            "field-secret",
-            "auth-secret",
-        ] {
-            assert!(!redacted.contains(secret), "history leaked {secret}");
-        }
-        let value: serde_json::Value = serde_json::from_str(&redacted).expect("redacted json");
-        assert_eq!(value["request_id"], "req-1");
-        assert_eq!(value["environment"], "qa");
-        assert_eq!(value["overwrite"], true);
-        assert_eq!(value["query_params"][0]["value"], "[REDACTED]");
-        assert_eq!(value["path_params"][0]["value"], "[REDACTED]");
-        assert_eq!(value["headers"][0]["value"], "[REDACTED]");
-        assert_eq!(value["body_fields"][0]["value"], "[REDACTED]");
-        assert!(value["auth_fields"].get("token").is_none());
-        assert_eq!(value["body"], "[REDACTED]");
+    fn ui_pilot_notice_keeps_structured_steps_without_free_text() {
+        let result = serde_json::json!({
+            "status": "done",
+            "detail": "secret-detail-should-not-leak",
+            "driver": "Jev",
+            "driver_code": "jev",
+            "actions_executed": 2,
+            "decisions": 3,
+            "steps": [
+                {"candidate_id": "open_table#1", "op": "open_table", "outcome": "Ok", "detail": "secret"},
+                {"candidate_id": "set_filter#1", "op": "set_filter", "outcome": "Failed", "detail": "secret"},
+                {"candidate_id": "x", "op": "", "outcome": "Ok"}
+            ]
+        });
+        let payload = ui_pilot_notice_payload(&receipt(
+            "ui.pilot",
+            fluxdb_core::ToolReceiptStatus::Succeeded,
+            result,
+        ))
+        .and_then(|payload| serde_json::from_str::<serde_json::Value>(&payload).ok())
+        .expect("ui pilot notice");
+        assert_eq!(payload["kind"], "ui_pilot_run");
+        assert_eq!(payload["driver"], "jev");
+        assert_eq!(payload["actions_executed"], 2);
+        assert_eq!(payload["steps"].as_array().expect("steps").len(), 2);
+        assert_eq!(payload["steps"][0]["outcome"], "ok");
+        assert!(!payload.to_string().contains("secret"));
+        assert!(ui_pilot_notice_payload(&receipt(
+            "ui.pilot",
+            fluxdb_core::ToolReceiptStatus::Failed,
+            serde_json::json!({"error": "ui_pilot_invalid"}),
+        ))
+        .is_none());
+        assert!(ui_pilot_notice_payload(&receipt(
+            "db.run",
+            fluxdb_core::ToolReceiptStatus::Succeeded,
+            serde_json::json!({"status": "done"}),
+        ))
+        .is_none());
     }
 
     #[test]

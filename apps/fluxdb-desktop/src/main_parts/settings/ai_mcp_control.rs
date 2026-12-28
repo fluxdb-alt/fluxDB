@@ -12,9 +12,18 @@ fn ai_mcp_control_panel(
         .items_center()
         .gap_2()
         .child(
-            div()
-                .w(px(96.))
-                .child(Input::new(&port_input).text_size(ui_text_size(13.))),
+            div().w(px(96.)).child(
+                agent_surface::surface_input(
+                    "ai-mcp-port-input",
+                    tr("app.ai.mcp.port_placeholder"),
+                    port_input,
+                    true,
+                    5,
+                    |_this, _text, _window, cx| cx.notify(),
+                    cx,
+                )
+                .text_size(ui_text_size(13.)),
+            ),
         )
         .child(
             Button::new("ai-mcp-port-save")

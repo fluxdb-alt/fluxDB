@@ -131,6 +131,19 @@ fn mongo_workbench_toolbar(
     let has_text = !workbench.text.trim().is_empty();
     let running = workbench.running;
     let has_results = !workbench.executions.is_empty();
+    let clear_key = agent_surface::register_surface_button_checked(
+        "mongo-workbench-clear-results",
+        tr("app.content.clear_results"),
+        has_results && !running,
+        move |this, _window, cx| {
+            agent_surface::reject_agent_change()?;
+            if !running && has_results {
+                this.dispatch(AppCommand::ClearMongoWorkbenchResults(tab_id), cx);
+            }
+            Ok(())
+        },
+        cx,
+    );
     div()
         .h(px(MONGO_WB_TOOLBAR_HEIGHT))
         .border_b_1()
@@ -181,8 +194,13 @@ fn mongo_workbench_toolbar(
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::ClearMongoWorkbenchResults(tab_id), cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &clear_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),
@@ -275,6 +293,25 @@ fn mongo_workbench_record_row(
     let execution_id = execution.id;
     let running = workbench.running;
     let collapsed = workbench.collapsed.contains(&execution_id);
+    let delete_key = agent_surface::register_surface_button_checked(
+        format!("mongo-record-delete:{execution_id}"),
+        format!("{} {execution_id}", tr("app.common.delete")),
+        !running,
+        move |this, _window, cx| {
+            agent_surface::reject_agent_change()?;
+            if !running {
+                this.dispatch(
+                    AppCommand::DeleteMongoWorkbenchRecord {
+                        tab_id,
+                        execution_id,
+                    },
+                    cx,
+                );
+            }
+            Ok(())
+        },
+        cx,
+    );
     let success = execution.is_success();
     let status_color = if success {
         rgb(0x20c76a)
@@ -445,12 +482,11 @@ fn mongo_workbench_record_row(
             rgb(0xff5c5c),
             colors,
             !running,
-            cx.listener(move |this, _, _, cx| {
-                this.dispatch(
-                    AppCommand::DeleteMongoWorkbenchRecord {
-                        tab_id,
-                        execution_id,
-                    },
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(
+                    &delete_key,
+                    &serde_json::Value::Null,
+                    window,
                     cx,
                 );
                 cx.stop_propagation();

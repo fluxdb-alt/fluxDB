@@ -7,6 +7,18 @@ fn ai_agent_model_trigger(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
+    let trigger_key = agent_surface::register_surface_button(
+        "ai-agent-model-trigger",
+        tr("app.ai.agents.default_generation_model"),
+        true,
+        |this, _, cx| {
+            if let Some(editor) = this.ai_agent_editor.as_mut() {
+                editor.model_menu_open = !editor.model_menu_open;
+            }
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .id(SharedString::from("ai-agent-model-trigger"))
         .h(px(34.))
@@ -38,11 +50,8 @@ fn ai_agent_model_trigger(
         ))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                if let Some(editor) = this.ai_agent_editor.as_mut() {
-                    editor.model_menu_open = !editor.model_menu_open;
-                }
-                cx.notify();
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&trigger_key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )
@@ -63,6 +72,7 @@ fn ai_agent_tab_button(
     label: impl Into<SharedString>,
     value: AiAgentTab,
     active: AiAgentTab,
+    surface_key: String,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
@@ -93,11 +103,8 @@ fn ai_agent_tab_button(
         .child(label)
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                if let Some(editor) = this.ai_agent_editor.as_mut() {
-                    editor.tab = value;
-                }
-                cx.notify();
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&surface_key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )
@@ -136,6 +143,35 @@ fn ai_agent_editor_form(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let tab_labels = [
+        tr("app.ai.agents.tab.basic"),
+        tr("app.ai.agents.tab.model_prompt"),
+        tr("app.ai.agents.tab.tools"),
+    ];
+    let selected_tab = match editor.tab {
+        AiAgentTab::Basic => 0,
+        AiAgentTab::Model => 1,
+        AiAgentTab::Tools => 2,
+    };
+    let tab_keys = agent_surface::register_surface_tabs(
+        "ai-agent-tabs",
+        &tab_labels,
+        selected_tab,
+        true,
+        move |this, index, _, cx| {
+            let tab = match index {
+                0 => AiAgentTab::Basic,
+                1 => AiAgentTab::Model,
+                2 => AiAgentTab::Tools,
+                _ => return,
+            };
+            if let Some(editor) = this.ai_agent_editor.as_mut() {
+                editor.tab = tab;
+            }
+            cx.notify();
+        },
+        cx,
+    );
     let tabs = div()
         .border_b_1()
         .border_color(colors.border_soft)
@@ -143,23 +179,26 @@ fn ai_agent_editor_form(
         .items_center()
         .gap_1()
         .child(ai_agent_tab_button(
-            tr("app.ai.agents.tab.basic").to_string(),
+            tab_labels[0].clone(),
             AiAgentTab::Basic,
             editor.tab,
+            tab_keys[0].to_string(),
             colors,
             cx,
         ))
         .child(ai_agent_tab_button(
-            tr("app.ai.agents.tab.model_prompt").to_string(),
+            tab_labels[1].clone(),
             AiAgentTab::Model,
             editor.tab,
+            tab_keys[1].to_string(),
             colors,
             cx,
         ))
         .child(ai_agent_tab_button(
-            tr("app.ai.agents.tab.tools").to_string(),
+            tab_labels[2].clone(),
             AiAgentTab::Tools,
             editor.tab,
+            tab_keys[2].to_string(),
             colors,
             cx,
         ));
@@ -194,20 +233,20 @@ fn ai_agent_editor_form(
                                 .child(tr("app.ai.agents.enabled")),
                         )
                         .child(
-                            Switch::new("ai-agent-enabled")
-                                .checked(enabled)
-                                .disabled(
-                                    editor.agent_id.as_deref()
-                                        == Some(
-                                            fluxdb_storage::ai_platform::agents::BUILTIN_AGENT_ID,
-                                        ),
-                                )
-                                .on_click(cx.listener(move |this, checked, _, cx| {
+                            agent_surface::surface_switch(
+                                "ai-agent-enabled",
+                                tr("app.ai.agents.enabled"),
+                                enabled,
+                                editor.agent_id.as_deref()
+                                    != Some(fluxdb_storage::ai_platform::agents::BUILTIN_AGENT_ID),
+                                move |this, checked, _, cx| {
                                     if let Some(editor) = this.ai_agent_editor.as_mut() {
-                                        editor.enabled = *checked;
+                                        editor.enabled = checked;
                                     }
                                     cx.notify();
-                                })),
+                                },
+                                cx,
+                            ),
                         ),
                 )
                 .into_any_element()
@@ -245,6 +284,22 @@ fn ai_agent_editor_form(
                 for (id, name) in &generation {
                     let id_owned = id.clone();
                     let selected = editor.selected_model_id.as_deref() == Some(id.as_str());
+                    let option_key = agent_surface::register_surface_button(
+                        format!("ai-agent-model-opt:{id}"),
+                        name.clone(),
+                        true,
+                        {
+                            let id_owned = id_owned.clone();
+                            move |this, _, cx| {
+                                if let Some(editor) = this.ai_agent_editor.as_mut() {
+                                    editor.selected_model_id = Some(id_owned.clone());
+                                    editor.model_menu_open = false;
+                                }
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    );
                     menu = menu.child(
                         div()
                             .id(SharedString::from(format!("ai-agent-model-opt:{id}")))
@@ -272,12 +327,13 @@ fn ai_agent_editor_form(
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(editor) = this.ai_agent_editor.as_mut() {
-                                        editor.selected_model_id = Some(id_owned.clone());
-                                        editor.model_menu_open = false;
-                                    }
-                                    cx.notify();
+                                cx.listener(move |this, _, window, cx| {
+                                    this.run_surface_handler(
+                                        &option_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
                                     cx.stop_propagation();
                                 }),
                             ),
@@ -379,21 +435,23 @@ fn ai_agent_editor_form(
                                 .text_color(colors.muted)
                                 .child(group.to_string()),
                         )
-                        .child(
-                            Switch::new(SharedString::from(format!("ai-agent-tool:{id}")))
-                                .checked(checked)
-                                .disabled(globally_off)
-                                .on_click(cx.listener(move |this, checked, _, cx| {
-                                    if let Some(editor) = this.ai_agent_editor.as_mut() {
-                                        if *checked {
-                                            editor.selected_tools.insert(id_owned.clone());
-                                        } else {
-                                            editor.selected_tools.remove(&id_owned);
-                                        }
+                        .child(agent_surface::surface_switch(
+                            SharedString::from(format!("ai-agent-tool:{id}")),
+                            SharedString::from(id.to_string()),
+                            checked,
+                            !globally_off,
+                            move |this, checked, _, cx| {
+                                if let Some(editor) = this.ai_agent_editor.as_mut() {
+                                    if checked {
+                                        editor.selected_tools.insert(id_owned.clone());
+                                    } else {
+                                        editor.selected_tools.remove(&id_owned);
                                     }
-                                    cx.notify();
-                                })),
-                        ),
+                                }
+                                cx.notify();
+                            },
+                            cx,
+                        )),
                 );
             }
             div()
@@ -470,14 +528,18 @@ fn ai_agent_editor_form(
                 .justify_end()
                 .gap_2()
                 .child(
-                    Button::new("ai-agent-cancel")
-                        .small()
-                        .ghost()
-                        .child(tr("app.common.cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    agent_surface::surface_button(
+                        "ai-agent-cancel",
+                        tr("app.common.cancel"),
+                        |this, _, cx| {
                             this.ai_agent_editor = None;
                             cx.notify();
-                        })),
+                        },
+                        cx,
+                    )
+                    .small()
+                    .ghost()
+                    .debug_selector(|| "ai-agent-cancel".into()),
                 )
                 .children(
                     editor
@@ -550,6 +612,18 @@ fn settings_ai_agents_panel(
                 let id = a.id.clone();
                 let id_for_debug = id.clone();
                 let selected = selected_id.as_deref() == Some(a.id.as_str());
+                let open_key = agent_surface::register_surface_button(
+                    format!("ai-agent-item:{}", a.id),
+                    a.display_name.clone(),
+                    true,
+                    {
+                        let id = id.clone();
+                        move |this, window, cx| {
+                            this.open_ai_agent_editor(Some(id.clone()), window, cx);
+                        }
+                    },
+                    cx,
+                );
                 div()
                     .id(SharedString::from(format!("ai-agent-item:{}", a.id)))
                     .debug_selector(move || format!("ai-agent-item:{id_for_debug}"))
@@ -584,7 +658,12 @@ fn settings_ai_agents_panel(
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
-                            this.open_ai_agent_editor(Some(id.clone()), window, cx);
+                            this.run_surface_handler(
+                                &open_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
                             cx.stop_propagation();
                         }),
                     )
@@ -618,13 +697,15 @@ fn settings_ai_agents_panel(
                     ),
                 )
                 .child(
-                    Button::new("ai-agent-new")
-                        .small()
-                        .primary()
-                        .child(tr("app.ai.agents.new"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_ai_agent_editor(None, window, cx);
-                        })),
+                    agent_surface::surface_button(
+                        "ai-agent-new",
+                        tr("app.ai.agents.new"),
+                        |this, window, cx| this.open_ai_agent_editor(None, window, cx),
+                        cx,
+                    )
+                    .small()
+                    .primary()
+                    .debug_selector(|| "ai-agent-new".into()),
                 ),
         )
         .child(
@@ -770,6 +851,9 @@ fn settings_ai_sessions_panel(
                                 .gap_2()
                                 .child(ai_session_search_field(
                                     &panel.session_filter_input,
+                                    "ai-session-filter-input",
+                                    tr("app.placeholder.search_session"),
+                                    false,
                                     colors,
                                     cx,
                                 ))
@@ -850,14 +934,55 @@ fn settings_ai_sessions_panel(
         )
 }
 
-/// 会话搜索框（复用「大模型」页同款圆角搜索条）。
+/// 会话/审计搜索框（复用「大模型」页同款圆角搜索条）。
 fn ai_session_search_field(
     input: &Entity<InputState>,
+    surface_id: &'static str,
+    label: impl Into<SharedString>,
+    is_audit: bool,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let input = input.clone();
     let value = input.read(cx).value().to_string();
+    let clear_key = agent_surface::register_surface_button(
+        SharedString::from(format!("{surface_id}-clear")),
+        tr("app.common.clear"),
+        true,
+        move |this, window, cx| {
+            if is_audit {
+                this.clear_ai_audit_filter(window, cx);
+            } else {
+                this.ai_session_filter_input
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                this.ai_session_filter.clear();
+                cx.notify();
+            }
+        },
+        cx,
+    );
+    let field = agent_surface::surface_input(
+        surface_id,
+        label,
+        input.clone(),
+        true,
+        200,
+        move |this, text, _window, cx| {
+            if is_audit {
+                this.ai_audit_filter_text = text.to_string();
+            } else {
+                this.ai_session_filter = text.to_string();
+            }
+            cx.notify();
+        },
+        cx,
+    )
+    .appearance(false)
+    .bordered(false)
+    .focus_bordered(false)
+    .w_full()
+    .h_full()
+    .text_size(ui_text_size(12.));
     div()
         .w(px(200.))
         .h(px(28.))
@@ -870,29 +995,21 @@ fn ai_session_search_field(
         .gap_1()
         .px_2()
         .child(app_icon(AppIcon::Search, 12., colors.muted))
-        .child(
-            div().flex_1().min_w(px(0.)).child(
-                Input::new(&input)
-                    .appearance(false)
-                    .bordered(false)
-                    .focus_bordered(false)
-                    .w_full()
-                    .h_full()
-                    .text_size(ui_text_size(12.)),
-            ),
-        )
+        .child(div().flex_1().min_w(px(0.)).child(field))
         .when(!value.is_empty(), |this| {
             this.child(
                 div()
-                    .id("ai-session-search-clear")
-                    .debug_selector(|| "ai-session-search-clear".into())
+                    .id(SharedString::from(format!("{surface_id}-clear")))
+                    .debug_selector(move || format!("{surface_id}-clear"))
                     .cursor_pointer()
                     .child(app_icon(AppIcon::Close, 12., colors.muted))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ai_session_filter_input
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                        this.ai_session_filter.clear();
-                        cx.notify();
+                        this.run_surface_handler(
+                            &clear_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                     })),
             )
         })

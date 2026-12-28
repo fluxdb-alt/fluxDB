@@ -38,6 +38,22 @@ fn knowledge_document_view(
         .map(|id| knowledge_folder_path(&knowledge.folders, id))
         .unwrap_or_else(|| tr("app.knowledge.document.folder_none").to_string());
 
+    let title_input = this.knowledge_ui.title_input.clone();
+    let title_field = agent_surface::surface_input(
+        "knowledge-title-input",
+        tr("app.knowledge.title_placeholder"),
+        title_input.clone(),
+        !builtin_manual,
+        200,
+        move |this, text, _window, cx| {
+            let title = text.to_string();
+            if this.controller.state().knowledge.draft_title != title {
+                this.dispatch(AppCommand::SetKnowledgeTitle { title }, cx);
+                cx.notify();
+            }
+        },
+        cx,
+    );
     let mut toolbar = div()
         .h(px(40.))
         .flex_none()
@@ -66,7 +82,7 @@ fn knowledge_document_view(
                 .flex()
                 .items_center()
                 .child(
-                    Input::new(&this.knowledge_ui.title_input)
+                    title_field
                         .appearance(false)
                         .focus_bordered(false)
                         .disabled(builtin_manual)
@@ -150,6 +166,17 @@ fn knowledge_document_view(
                 }),
             ),
         );
+        let delete_key = agent_surface::register_surface_button(
+            "knowledge-delete",
+            tr("app.knowledge.toolbar.delete"),
+            true,
+            move |this, _window, cx| {
+                if let Some(id) = selected_id.clone() {
+                    this.request_knowledge_delete(id, cx);
+                }
+            },
+            cx,
+        );
         toolbar = toolbar.child(
             knowledge_icon_action(
                 "knowledge-delete",
@@ -160,10 +187,13 @@ fn knowledge_document_view(
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(id) = selected_id.clone() {
-                        this.request_knowledge_delete(id, cx);
-                    }
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &delete_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),
@@ -238,6 +268,17 @@ fn knowledge_aside_toggle(
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
     let tooltip = tr("app.knowledge.document.aside_title");
+    let toggle_key = agent_surface::register_surface_button(
+        "knowledge-toggle-aside",
+        tooltip.clone(),
+        true,
+        |this, _window, cx| {
+            this.knowledge_ui.show_document_aside =
+                !this.knowledge_ui.show_document_aside;
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .id("knowledge-toggle-aside")
         .debug_selector(|| "knowledge-toggle-aside".into())
@@ -264,11 +305,14 @@ fn knowledge_aside_toggle(
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.knowledge_ui.show_document_aside =
-                    !this.knowledge_ui.show_document_aside;
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(
+                    &toggle_key,
+                    &serde_json::Value::Null,
+                    window,
+                    cx,
+                );
                 cx.stop_propagation();
-                cx.notify();
             }),
         )
         .child(app_icon(
@@ -303,6 +347,30 @@ fn knowledge_view_mode_seg(
             AppIcon::Layout,
         ),
     ];
+    let selected_index = match active {
+        KnowledgeDocViewMode::Source => 0,
+        KnowledgeDocViewMode::Preview => 1,
+        KnowledgeDocViewMode::Split => 2,
+    };
+    let labels = options
+        .iter()
+        .map(|(_, _, label, _)| label.clone())
+        .collect::<Vec<_>>();
+    let keys = agent_surface::register_surface_tabs(
+        "knowledge-view-mode",
+        &labels,
+        selected_index,
+        true,
+        |this, index, _window, cx| {
+            this.knowledge_ui.doc_view_mode = match index {
+                0 => KnowledgeDocViewMode::Source,
+                1 => KnowledgeDocViewMode::Preview,
+                _ => KnowledgeDocViewMode::Split,
+            };
+            cx.notify();
+        },
+        cx,
+    );
     let mut seg = div()
         .h(px(26.))
         .flex_none()
@@ -314,8 +382,9 @@ fn knowledge_view_mode_seg(
         .bg(colors.panel_alt)
         .border_1()
         .border_color(colors.border_soft);
-    for (value, id, label, icon) in options {
+    for (index, (value, id, label, icon)) in options.into_iter().enumerate() {
         let selected = value == active;
+        let select_key = keys[index].clone();
         seg = seg.child(
             div()
                 .id(id)
@@ -333,10 +402,14 @@ fn knowledge_view_mode_seg(
                 .hover(move |style| style.text_color(colors.text))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.knowledge_ui.doc_view_mode = value;
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_surface_handler(
+                            &select_key,
+                            &serde_json::Value::Null,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
-                        cx.notify();
                     }),
                 )
                 .child(app_icon(
@@ -711,21 +784,25 @@ fn knowledge_notebook_sql_card(
         )
         .child(div().flex_1())
         .child(
-            Button::new(SharedString::from(format!(
-                "knowledge-cell-run-{block_index}"
-            )))
+            agent_surface::surface_button_enabled_with_marks(
+                format!("knowledge-cell-run-{block_index}"),
+                if running {
+                    tr("app.knowledge.notebook.running")
+                } else {
+                    tr("app.knowledge.notebook.run")
+                },
+                !running,
+                agent_surface::SemanticMarks::confirm(
+                    tr("app.knowledge.notebook.confirm_run").to_string(),
+                ),
+                move |this, _, cx| {
+                    this.start_knowledge_cell_run(sql_index, cx);
+                    cx.notify();
+                },
+                cx,
+            )
             .small()
-            .primary()
-            .disabled(running)
-            .child(if running {
-                tr("app.knowledge.notebook.running")
-            } else {
-                tr("app.knowledge.notebook.run")
-            })
-            .on_click(cx.listener(move |this, _, _window, cx| {
-                this.start_knowledge_cell_run(sql_index, cx);
-                cx.notify();
-            })),
+            .primary(),
         );
     let mut card = div()
         .id(SharedString::from(format!(
@@ -1376,43 +1453,51 @@ fn knowledge_list_view(
                                 ),
                         )
                         .child(
-                            Button::new("knowledge-list-new-note")
-                                .small()
-                                .primary()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(app_icon(AppIcon::Plus, 13., colors.panel_bg))
-                                        .child(tr("app.knowledge.sidebar.new_note")),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            agent_surface::surface_button_content(
+                                "knowledge-list-new-note",
+                                tr("app.knowledge.sidebar.new_note"),
+                                |this, window, cx| {
                                     this.create_knowledge_document(
                                         KnowledgeDocumentKind::Markdown,
                                         window,
                                         cx,
                                     );
-                                })),
+                                },
+                                cx,
+                            )
+                            .small()
+                            .primary()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(app_icon(AppIcon::Plus, 13., colors.panel_bg))
+                                    .child(tr("app.knowledge.sidebar.new_note")),
+                            ),
                         )
                         .child(
-                            Button::new("knowledge-list-new-notebook")
-                                .small()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(app_icon(AppIcon::FileSql, 13., colors.text))
-                                        .child(tr("app.knowledge.sidebar.new_notebook")),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            agent_surface::surface_button_content(
+                                "knowledge-list-new-notebook",
+                                tr("app.knowledge.sidebar.new_notebook"),
+                                |this, window, cx| {
                                     this.create_knowledge_document(
                                         KnowledgeDocumentKind::Notebook,
                                         window,
                                         cx,
                                     );
-                                })),
+                                },
+                                cx,
+                            )
+                            .small()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(app_icon(AppIcon::FileSql, 13., colors.text))
+                                    .child(tr("app.knowledge.sidebar.new_notebook")),
+                            ),
                         ),
                 )
                 .child(
@@ -1579,47 +1664,55 @@ fn knowledge_empty_state(colors: UiColors, cx: &mut Context<NavicatMain>) -> Sta
                                         ),
                                 )
                                 .child(
-                                    Button::new("knowledge-empty-new-markdown")
-                                        .small()
-                                        .primary()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(app_icon(
-                                                    AppIcon::Plus,
-                                                    13.,
-                                                    colors.panel_bg,
-                                                ))
-                                                .child(new_note),
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    agent_surface::surface_button_content(
+                                        "knowledge-empty-new-markdown",
+                                        new_note.clone(),
+                                        |this, window, cx| {
                                             this.create_knowledge_document(
                                                 KnowledgeDocumentKind::Markdown,
                                                 window,
                                                 cx,
                                             );
-                                        })),
+                                        },
+                                        cx,
+                                    )
+                                    .small()
+                                    .primary()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(app_icon(
+                                                AppIcon::Plus,
+                                                13.,
+                                                colors.panel_bg,
+                                            ))
+                                            .child(new_note),
+                                    ),
                                 )
                                 .child(
-                                    Button::new("knowledge-empty-new-notebook")
-                                        .small()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(app_icon(AppIcon::FileSql, 13., colors.muted))
-                                                .child(new_notebook),
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    agent_surface::surface_button_content(
+                                        "knowledge-empty-new-notebook",
+                                        new_notebook.clone(),
+                                        |this, window, cx| {
                                             this.create_knowledge_document(
                                                 KnowledgeDocumentKind::Notebook,
                                                 window,
                                                 cx,
                                             );
-                                        })),
+                                        },
+                                        cx,
+                                    )
+                                    .small()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(app_icon(AppIcon::FileSql, 13., colors.muted))
+                                            .child(new_notebook),
+                                    ),
                                 ),
                         )
                         .child(

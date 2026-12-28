@@ -100,7 +100,14 @@ fn knowledge_delete_modal(
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(tr("app.knowledge.delete.title")),
                         )
-                        .child(
+                        .child({
+                            let close_key = agent_surface::register_surface_button(
+                                "knowledge-delete-close",
+                                tr("app.common.close"),
+                                true,
+                                |this, _window, cx| this.cancel_knowledge_delete(cx),
+                                cx,
+                            );
                             div()
                                 .id("knowledge-delete-close")
                                 .debug_selector(|| "knowledge-delete-close".into())
@@ -114,12 +121,17 @@ fn knowledge_delete_modal(
                                 .child(app_icon(AppIcon::Close, 15., colors.muted))
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.cancel_knowledge_delete(cx);
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.run_surface_handler(
+                                            &close_key,
+                                            &serde_json::Value::Null,
+                                            window,
+                                            cx,
+                                        );
                                         cx.stop_propagation();
                                     }),
-                                ),
-                        ),
+                                )
+                        }),
                 )
                 .child(
                     div()
@@ -139,14 +151,14 @@ fn knowledge_delete_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("knowledge-delete-cancel")
-                                .debug_selector(|| "knowledge-delete-cancel".into())
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_knowledge_delete(cx);
-                                    cx.stop_propagation();
-                                })),
+                            agent_surface::surface_button(
+                                "knowledge-delete-cancel",
+                                tr("app.common.cancel"),
+                                |this, _window, cx| this.cancel_knowledge_delete(cx),
+                                cx,
+                            )
+                            .debug_selector(|| "knowledge-delete-cancel".into())
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("knowledge-delete-confirm")
@@ -262,7 +274,14 @@ fn knowledge_save_folder_modal(
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(tr("app.knowledge.save_folder.title")),
                         )
-                        .child(
+                        .child({
+                            let close_key = agent_surface::register_surface_button(
+                                "knowledge-save-folder-close",
+                                tr("app.common.close"),
+                                true,
+                                |this, _window, cx| this.cancel_knowledge_save_folder(cx),
+                                cx,
+                            );
                             div()
                                 .id("knowledge-save-folder-close")
                                 .debug_selector(|| "knowledge-save-folder-close".into())
@@ -276,12 +295,17 @@ fn knowledge_save_folder_modal(
                                 .child(app_icon(AppIcon::Close, 15., colors.muted))
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.cancel_knowledge_save_folder(cx);
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.run_surface_handler(
+                                            &close_key,
+                                            &serde_json::Value::Null,
+                                            window,
+                                            cx,
+                                        );
                                         cx.stop_propagation();
                                     }),
-                                ),
-                        ),
+                                )
+                        }),
                 )
                 .child(
                     div()
@@ -312,14 +336,14 @@ fn knowledge_save_folder_modal(
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("knowledge-save-folder-cancel")
-                                .debug_selector(|| "knowledge-save-folder-cancel".into())
-                                .label(tr("app.common.cancel"))
-                                .w(px(78.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_knowledge_save_folder(cx);
-                                    cx.stop_propagation();
-                                })),
+                            agent_surface::surface_button(
+                                "knowledge-save-folder-cancel",
+                                tr("app.common.cancel"),
+                                |this, _window, cx| this.cancel_knowledge_save_folder(cx),
+                                cx,
+                            )
+                            .debug_selector(|| "knowledge-save-folder-cancel".into())
+                            .w(px(78.)),
                         )
                         .child(
                             Button::new("knowledge-save-folder-confirm")

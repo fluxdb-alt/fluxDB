@@ -111,7 +111,20 @@ fn knowledge_second_tabs(
             .px(px(4.))
             .overflow_hidden()
             .child(strip)
-            .child(
+            .child({
+                let add_key = agent_surface::register_surface_button(
+                    "knowledge-tab-add",
+                    tr("app.knowledge.sidebar.new_note"),
+                    true,
+                    |this, window, cx| {
+                        this.create_knowledge_document(
+                            KnowledgeDocumentKind::Markdown,
+                            window,
+                            cx,
+                        );
+                    },
+                    cx,
+                );
                 div()
                     .id("knowledge-tab-add")
                     .debug_selector(|| "knowledge-tab-add".into())
@@ -129,17 +142,18 @@ fn knowledge_second_tabs(
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.create_knowledge_document(
-                                KnowledgeDocumentKind::Markdown,
+                        cx.listener(move |this, _, window, cx| {
+                            this.run_surface_handler(
+                                &add_key,
+                                &serde_json::Value::Null,
                                 window,
                                 cx,
                             );
                             cx.stop_propagation();
                         }),
                     )
-                    .child(app_icon(AppIcon::Plus, 14., colors.muted)),
-            ),
+                    .child(app_icon(AppIcon::Plus, 14., colors.muted))
+            }),
     )
 }
 

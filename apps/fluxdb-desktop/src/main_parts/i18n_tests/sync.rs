@@ -240,6 +240,13 @@ fn sync_wizard_previews_and_executes_data_sync(cx: &mut TestAppContext) {
             .downcast::<NavicatMain>()
             .expect("production view")
     });
+    // 首页默认隐藏侧边栏；展开数据库模块后才有连接行入口。
+    cx.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            this.home_sidebar_visible = true;
+            cx.notify();
+        });
+    });
     sync_redraw(cx);
 
     let row = cx.debug_bounds("connection-row:1").expect("connection row");
@@ -1043,6 +1050,13 @@ fn sync_wizard_previews_big_table_by_page(cx: &mut TestAppContext) {
             .downcast::<NavicatMain>()
             .expect("production view")
     });
+    // 首页默认隐藏侧边栏；展开数据库模块后才有连接行入口。
+    cx.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            this.home_sidebar_visible = true;
+            cx.notify();
+        });
+    });
     sync_redraw(cx);
 
     let row = cx.debug_bounds("connection-row:1").expect("connection row");
@@ -1217,6 +1231,13 @@ fn sync_wizard_switches_to_structure_mode(cx: &mut TestAppContext) {
             .clone()
             .downcast::<NavicatMain>()
             .expect("production view")
+    });
+    // 首页默认隐藏侧边栏；展开数据库模块后才有连接行入口。
+    cx.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            this.home_sidebar_visible = true;
+            cx.notify();
+        });
     });
     sync_redraw(cx);
 

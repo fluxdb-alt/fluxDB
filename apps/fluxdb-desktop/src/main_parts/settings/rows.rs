@@ -244,19 +244,22 @@ fn settings_switch_row(
     preview: bool,
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
-    let this = cx.entity().downgrade();
-    settings_action_row_with_id(id, title, detail, icon, colors).child(
-        Switch::new(id)
-            .checked(checked)
-            .on_click(move |checked, _, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    apply(&mut this.settings_editor_draft, *checked);
-                    if preview {
-                        this.preview_settings(cx);
-                    }
-                    cx.notify();
-                });
-            }),
+    let title = title.into();
+    settings_action_row_with_id(id, title.clone(), detail, icon, colors).child(
+        agent_surface::surface_switch(
+            id,
+            title,
+            checked,
+            true,
+            move |this, checked, _, cx| {
+                apply(&mut this.settings_editor_draft, checked);
+                if preview {
+                    this.preview_settings(cx);
+                }
+                cx.notify();
+            },
+            cx,
+        ),
     )
 }
 

@@ -57,6 +57,171 @@ impl TargetRef {
     }
 }
 
+impl TabState {
+    /// 当前标签页提供给 AI 的定位目标；只含连接/库/schema/对象等非敏感定位。
+    pub fn ai_context_target(&self) -> TargetRef {
+        let mut target = self
+            .workspace()
+            .map(|workspace| TargetRef {
+                connection_id: Some(workspace.connection_id.0 as i64),
+                database: Some(workspace.database),
+                ..Default::default()
+            })
+            .unwrap_or_default();
+        match &self.kind {
+            TabKind::QueryEditor(query) => {
+                target = TargetRef {
+                    connection_id: Some(query.connection_id.0 as i64),
+                    database: query.database.clone(),
+                    schema: query.schema.clone(),
+                    ..Default::default()
+                };
+            }
+            TabKind::DataEditor(data) if data.local_file.is_some() => {
+                target = TargetRef::default();
+            }
+            TabKind::DataEditor(data) => {
+                let redis = matches!(data.object.kind, ObjectKind::RedisDb | ObjectKind::RedisKey);
+                target = TargetRef {
+                    connection_id: Some(data.object.connection_id.0 as i64),
+                    database: data.object.database.clone(),
+                    schema: data.object.schema.clone(),
+                    object: Some(data.object.name.clone()),
+                    redis_db: redis.then(|| {
+                        data.object
+                            .database
+                            .as_deref()
+                            .unwrap_or("0")
+                            .parse()
+                            .unwrap_or(0)
+                    }),
+                };
+            }
+            TabKind::ErDiagram(er) => {
+                target = TargetRef {
+                    connection_id: Some(er.connection_id.0 as i64),
+                    database: Some(er.database.clone()),
+                    schema: er.schema.clone(),
+                    object: er.center_table.as_ref().map(|table| table.display()),
+                    ..Default::default()
+                };
+            }
+            TabKind::MongoCollection(collection) => {
+                target = TargetRef {
+                    connection_id: Some(collection.object.connection_id.0 as i64),
+                    database: collection.object.database.clone(),
+                    schema: collection.object.schema.clone(),
+                    object: Some(collection.object.name.clone()),
+                    ..Default::default()
+                };
+            }
+            TabKind::MongoWorkbench(workbench) => {
+                target = TargetRef {
+                    connection_id: Some(workbench.connection_id.0 as i64),
+                    database: Some(workbench.database.clone()),
+                    ..Default::default()
+                };
+            }
+            TabKind::ServerPanel(panel) => {
+                target = TargetRef {
+                    connection_id: Some(panel.connection_id.0 as i64),
+                    database: (!panel.database.trim().is_empty()).then(|| panel.database.clone()),
+                    ..Default::default()
+                };
+            }
+            TabKind::RedisWorkbench(workbench) => {
+                target = TargetRef {
+                    connection_id: Some(workbench.connection_id.0 as i64),
+                    database: Some(workbench.database.to_string()),
+                    redis_db: Some(workbench.database),
+                    ..Default::default()
+                };
+            }
+            TabKind::RedisServerPanel(panel) => {
+                target = TargetRef {
+                    connection_id: Some(panel.connection_id.0 as i64),
+                    database: Some(panel.database.to_string()),
+                    redis_db: Some(panel.database),
+                    ..Default::default()
+                };
+            }
+            TabKind::MongoServerPanel(panel) => {
+                target = TargetRef {
+                    connection_id: Some(panel.connection_id.0 as i64),
+                    database: Some(panel.database.clone()),
+                    ..Default::default()
+                };
+            }
+            TabKind::RedisPubSub(pubsub) => {
+                target = TargetRef {
+                    connection_id: Some(pubsub.connection_id.0 as i64),
+                    database: Some(pubsub.database.to_string()),
+                    redis_db: Some(pubsub.database),
+                    ..Default::default()
+                };
+            }
+            TabKind::ObjectList(list) => {
+                target = TargetRef {
+                    connection_id: list.parent.as_ref().map(|parent| parent.connection_id.0 as i64),
+                    database: list.parent.as_ref().and_then(|parent| parent.database.clone()),
+                    schema: list.parent.as_ref().and_then(|parent| parent.schema.clone()),
+                    ..Default::default()
+                };
+            }
+            TabKind::UserAdmin(admin) => {
+                target = TargetRef {
+                    connection_id: Some(admin.connection_id.0 as i64),
+                    ..Default::default()
+                };
+            }
+            _ => {}
+        }
+        target
+    }
+
+    /// 现有 chat 上下文协议使用的页面类型名；仅用于上下文展示与提示，不用于动作派发。
+    pub fn ai_context_page_kind(&self) -> &'static str {
+        match &self.kind {
+            TabKind::QueryEditor(_) => "sql_editor",
+            TabKind::DataEditor(data) if data.local_file.is_some() => "local_file",
+            TabKind::DataEditor(data)
+                if matches!(data.object.kind, ObjectKind::RedisDb | ObjectKind::RedisKey) =>
+            {
+                "redis_browser"
+            }
+            TabKind::DataEditor(data) if data.table_info.open => "table_structure",
+            TabKind::DataEditor(_) => "table_data",
+            TabKind::ErDiagram(_) => "er_diagram",
+            TabKind::CreateTable(_) => "create_table",
+            TabKind::MongoCollection(_) => "mongo_collection",
+            TabKind::MongoWorkbench(_) => "mongo_workbench",
+            TabKind::ServerPanel(_) => "server_panel",
+            TabKind::RedisServerPanel(_) => "redis_server_panel",
+            TabKind::MongoServerPanel(_) => "mongo_server_panel",
+            TabKind::RedisPubSub(_) => "redis_pubsub",
+            TabKind::HttpRequest(_) => "http_request",
+            TabKind::WebSocket(_) => "websocket",
+            TabKind::RedisWorkbench(_) => "redis_workbench",
+            TabKind::RedisCli(_) => "redis_cli",
+            TabKind::MongoCli(_) => "mongo_cli",
+            TabKind::ObjectList(_) => "object_list",
+            TabKind::Knowledge(_) => "knowledge",
+            TabKind::Settings(_) => "settings",
+            TabKind::UserAdmin(_) => "user_admin",
+            TabKind::BackupList(_) => "backup_list",
+            TabKind::AiChat { .. } => "unsupported_page",
+        }
+    }
+
+    /// 查询编辑器当前聚焦屏的复合键；其他页面返回 None。
+    pub fn ai_query_pane_key(&self) -> Option<QueryPaneKey> {
+        match &self.kind {
+            TabKind::QueryEditor(query) => Some(QueryPaneKey::new(self.id, query.active_pane)),
+            _ => None,
+        }
+    }
+}
+
 /// 宿主提供的活动标签捕获（小 DTO）。
 #[derive(Clone, Debug)]
 pub enum CapturedTab {
@@ -454,5 +619,72 @@ pub fn retarget(pin: &TurnTargetPin, new_target: TargetRef) -> RetargetOutcome {
             target_json: new_json,
         },
         invalidated_target_json: pin.target_json.clone(),
+    }
+}
+
+#[cfg(test)]
+mod ai_context_tests {
+    use super::*;
+
+    fn tab(id: u64, kind: TabKind) -> TabState {
+        TabState {
+            id: TabId(id),
+            title: "tab".into(),
+            kind,
+            dirty: false,
+        }
+    }
+
+    #[test]
+    fn ai_context_target_and_kind_follow_tab_state() {
+        let redis = tab(
+            1,
+            TabKind::RedisPubSub(RedisPubSubState {
+                connection_id: ConnectionId(7),
+                database: 2,
+            }),
+        );
+        assert_eq!(redis.ai_context_page_kind(), "redis_pubsub");
+        let target = redis.ai_context_target();
+        assert_eq!(target.connection_id, Some(7));
+        assert_eq!(target.database.as_deref(), Some("2"));
+        assert_eq!(target.redis_db, Some(2));
+
+        let backup = tab(
+            2,
+            TabKind::BackupList(BackupListState {
+                connection_id: ConnectionId(9),
+                database: "app".into(),
+            }),
+        );
+        assert_eq!(backup.ai_context_page_kind(), "backup_list");
+        let target = backup.ai_context_target();
+        assert_eq!(target.connection_id, Some(9));
+        assert_eq!(target.database.as_deref(), Some("app"));
+
+        let settings = tab(3, TabKind::Settings(SettingsTabState));
+        assert_eq!(settings.ai_context_page_kind(), "settings");
+        assert!(settings.ai_context_target().is_empty());
+    }
+
+    #[test]
+    fn ai_context_query_editor_exposes_target_and_active_pane() {
+        let query = tab(
+            4,
+            TabKind::QueryEditor(QueryEditorState::new(
+                ConnectionId(5),
+                Some("shop".into()),
+                Some("public".into()),
+            )),
+        );
+        assert_eq!(query.ai_context_page_kind(), "sql_editor");
+        let target = query.ai_context_target();
+        assert_eq!(target.connection_id, Some(5));
+        assert_eq!(target.database.as_deref(), Some("shop"));
+        assert_eq!(target.schema.as_deref(), Some("public"));
+        assert_eq!(
+            query.ai_query_pane_key(),
+            Some(QueryPaneKey::new(TabId(4), QueryPaneId(1)))
+        );
     }
 }

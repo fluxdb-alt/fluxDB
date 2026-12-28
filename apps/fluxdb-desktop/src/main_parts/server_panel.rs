@@ -339,6 +339,16 @@ fn server_panel_content(
     let session_count = activity.map(|activity| activity.sessions.len()).unwrap_or(0);
     let lock_count = activity.map(|activity| activity.locks.len()).unwrap_or(0);
     let action_busy = this.server_panel_action_busy(tab_id);
+    let busy = panel.loading || action_busy;
+    let refresh_key = agent_surface::register_surface_button(
+        "server-panel-refresh",
+        "刷新服务器状态",
+        !busy,
+        move |this, _window, cx| {
+            this.start_server_panel_load(tab_id, cx);
+        },
+        cx,
+    );
 
     div()
         .id("server-panel")
@@ -413,50 +423,46 @@ fn server_panel_content(
                     "server-panel-refresh",
                     AppIcon::Refresh,
                     tr("app.server_panel.refresh").to_string(),
-                    false,
+                    busy,
                     colors,
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.start_server_panel_load(tab_id, cx);
-                        cx.stop_propagation();
+                    cx.listener({
+                        let refresh_key = refresh_key.clone();
+                        move |this, _, window, cx| {
+                            this.run_surface_handler(
+                                &refresh_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }
                     }),
                 ))
-                .child(server_toggle(
-                    ("server-panel-auto", tab_id.0),
-                    tr("app.server_panel.auto_refresh").to_string(),
+                .child(server_switch(
+                    "server-panel-auto-refresh",
+                    tr("app.server_panel.auto_refresh"),
                     panel.auto_refresh,
                     colors,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        let enabled = this
-                            .server_panel_state_for(tab_id)
-                            .is_some_and(|panel| !panel.auto_refresh);
+                    move |this, enabled, cx| {
                         this.set_server_panel_auto_refresh(tab_id, enabled, cx);
-                        cx.stop_propagation();
-                    }),
+                    },
+                    cx,
                 ))
-                .child(server_toggle(
-                    ("server-panel-only-mine", tab_id.0),
-                    tr("app.server_panel.only_mine").to_string(),
+                .child(server_switch(
+                    "server-panel-only-mine",
+                    tr("app.server_panel.only_mine"),
                     panel.only_mine,
                     colors,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        let only_mine = this
-                            .server_panel_state_for(tab_id)
-                            .is_some_and(|panel| !panel.only_mine);
+                    move |this, only_mine, cx| {
                         this.dispatch(
                             AppCommand::SetServerPanelOnlyMine { tab_id, only_mine },
                             cx,
                         );
-                        cx.stop_propagation();
-                    }),
+                    },
+                    cx,
                 )),
         )
         .child(server_panel_subtabs(tab_id, panel, colors, cx))
@@ -488,13 +494,18 @@ fn server_panel_content(
                         "server-panel-retry",
                         AppIcon::Refresh,
                         tr("app.server_panel.retry").to_string(),
-                        false,
+                        busy,
                         colors,
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.start_server_panel_load(tab_id, cx);
+                        cx.listener(move |this, _, window, cx| {
+                            this.run_surface_handler(
+                                &refresh_key,
+                                &serde_json::Value::Null,
+                                window,
+                                cx,
+                            );
                             cx.stop_propagation();
                         }),
                     )),
@@ -519,11 +530,17 @@ fn server_panel_content(
                 }),
         )
         .when_some(this.server_kill_confirm.clone(), |this, confirm| {
-            this.child(server_kill_modal(confirm, panel, colors, cx))
+            this.child(agent_surface::surface_modal(cx, |cx| {
+                server_kill_modal(confirm, panel, colors, cx)
+            }))
         })
         .when_some(
             this.server_maintenance_confirm,
-            |this, confirm| this.child(server_maintenance_modal(confirm, panel, colors, cx)),
+            |this, confirm| {
+                this.child(agent_surface::surface_modal(cx, |cx| {
+                    server_maintenance_modal(confirm, panel, colors, cx)
+                }))
+            },
         )
 }
 
@@ -554,68 +571,47 @@ fn server_panel_subtabs(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
-    let item = |tab: ServerPanelTab, label: String| {
-        let active = panel.active_tab == tab;
-        let debug_subtab =
-            format!("server-panel-subtab-{}-{}", tab_id.0, server_panel_tab_index(tab));
-        div()
-            .id(gpui::ElementId::Name(
-                format!("server-panel-subtab-{}-{}", tab_id.0, server_panel_tab_index(tab)).into(),
-            ))
-            .debug_selector(move || debug_subtab.clone())
-            .h_full()
-            .px_3()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(ui_text_size(12.))
-            .font_weight(if active {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::NORMAL
-            })
-            .text_color(if active { colors.text } else { colors.muted })
-            .border_b_2()
-            .border_color(if active { colors.info } else { colors.border_soft })
-            .hover(move |style| style.bg(colors.hover))
-            .child(label)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::SetServerPanelTab { tab_id, tab }, cx);
-                    cx.stop_propagation();
-                }),
-            )
-    };
+    let tabs = [
+        ServerPanelTab::Sessions,
+        ServerPanelTab::Locks,
+        ServerPanelTab::Status,
+    ];
+    let selected = tabs
+        .iter()
+        .position(|tab| *tab == panel.active_tab)
+        .unwrap_or(0);
+    let labels: Vec<SharedString> = tabs
+        .iter()
+        .map(|tab| match tab {
+            ServerPanelTab::Sessions => tr("app.server_panel.tab.sessions"),
+            ServerPanelTab::Locks => tr("app.server_panel.tab.locks"),
+            ServerPanelTab::Status => tr("app.server_panel.tab.status"),
+        })
+        .collect();
+    let tab_bar = agent_surface::surface_tab_bar(
+        format!("server-panel-tabs:{}", tab_id.0),
+        &labels,
+        selected,
+        true,
+        move |this, index, _window, cx| {
+            if let Some(tab) = tabs.get(index).copied() {
+                this.dispatch(AppCommand::SetServerPanelTab { tab_id, tab }, cx);
+            }
+        },
+        cx,
+    )
+    .underline()
+    .small();
+
     div()
         .h(px(36.))
         .flex_none()
         .px_4()
         .flex()
         .items_center()
-        .gap_1()
         .border_b_1()
         .border_color(colors.border)
-        .child(item(
-            ServerPanelTab::Sessions,
-            tr("app.server_panel.tab.sessions").to_string(),
-        ))
-        .child(item(
-            ServerPanelTab::Locks,
-            tr("app.server_panel.tab.locks").to_string(),
-        ))
-        .child(item(
-            ServerPanelTab::Status,
-            tr("app.server_panel.tab.status").to_string(),
-        ))
-}
-
-fn server_panel_tab_index(tab: ServerPanelTab) -> u8 {
-    match tab {
-        ServerPanelTab::Sessions => 0,
-        ServerPanelTab::Locks => 1,
-        ServerPanelTab::Status => 2,
-    }
+        .child(tab_bar)
 }
 
 fn server_sessions_view(
@@ -646,27 +642,7 @@ fn server_sessions_view(
                         .child(server_sessions_header(colors))
                         .children(sessions.into_iter().map(|session| {
                             let is_selected = panel.selected_session.as_deref() == Some(session.id.as_str());
-                            let session_id = session.id.clone();
-                            server_session_row(
-                                tab_id,
-                                session,
-                                is_selected,
-                                colors,
-                                cx,
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.dispatch(
-                                        AppCommand::SelectServerPanelSession {
-                                            tab_id,
-                                            session_id: Some(session_id.clone()),
-                                        },
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                }),
-                            )
+                            server_session_row(tab_id, session, is_selected, colors, cx)
                         })),
                 )
                 .into_any_element()
@@ -725,7 +701,7 @@ fn server_session_row(
     session: &ServerSession,
     selected: bool,
     colors: UiColors,
-    _cx: &mut Context<NavicatMain>,
+    cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
     let status = server_session_status(session);
     let status_color = if status == tr("app.server_panel.status.waiting") {
@@ -736,6 +712,24 @@ fn server_session_row(
         colors.muted
     };
     let debug_row = format!("server-session-row-{}-{}", tab_id.0, session.id);
+    let session_id = session.id.clone();
+    let key = agent_surface::register_surface_list_item(
+        format!("server-panel-session:{}", session.id),
+        format!("会话 {}", session.id),
+        selected,
+        true,
+        move |this, _window, cx| {
+            this.dispatch(
+                AppCommand::SelectServerPanelSession {
+                    tab_id,
+                    session_id: Some(session_id.clone()),
+                },
+                cx,
+            );
+            cx.notify();
+        },
+        cx,
+    );
     div()
         .id(gpui::ElementId::Name(
             format!("server-session-row-{}-{}", tab_id.0, session.id).into(),
@@ -784,6 +778,13 @@ fn server_session_row(
             true,
             colors.text,
         ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
+                cx.stop_propagation();
+            }),
+        )
 }
 
 fn server_session_inspector(

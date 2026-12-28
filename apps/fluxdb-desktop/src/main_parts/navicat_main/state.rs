@@ -95,9 +95,6 @@ struct NavicatMain {
     update_auto_check_pending: bool,
     manual_sync_pending: bool,
     _manual_sync_task: Option<Task<()>>,
-    /// MCP 工具提交的宿主 UI 动作接收端；主窗口创建后由泵任务持续消费。
-    mcp_ui_actions: Option<fluxdb_app::UiActionReceiver>,
-    _mcp_ui_action_pump: Option<Task<()>>,
     update_cancel: Arc<AtomicBool>,
     update_downloaded_bytes: Arc<AtomicU64>,
     update_total_bytes: Arc<AtomicU64>,
@@ -1060,6 +1057,10 @@ struct NavicatMain {
     /// AI 提交的持久化配置提案；确认前不落库。
     pending_config_proposal: Option<fluxdb_app::ConfigProposal>,
     config_proposal_busy: bool,
+    /// AI 提交的页面写操作；用户批准前不执行，超时/取消后失效。
+    pending_surface_approval: Option<PendingSurfaceApproval>,
+    /// 应用启动时装配一次的能力注册表，随当前页面作用域挂载与注销。
+    capability_registry: Rc<agent_surface::CapabilityRegistry>,
     config_delete_confirmed: bool,
     // 「执行 SQL 文件」弹框共享状态：dialog builder 在 NavicatMain::render 期间被同步执行，
     // 此时主视图处于 lease 状态，builder 内不能 view.read(cx)，实时数据统一放 Rc<RefCell<..>>
@@ -1130,6 +1131,8 @@ struct NavicatMain {
     backup_log_task: Option<u64>,
     backup_tasks: Vec<BackupTaskState>,
     backup_task_seq: u64,
+    /// 备份列表有界缓存：按连接 + 库缓存最近 200 条记录，渲染与语义投影只读内存。
+    backup_list_cache: BTreeMap<(ConnectionId, String), BackupListCacheEntry>,
     query_parameter_history: BTreeMap<String, String>,
     display_database_connection: Option<ConnectionId>,
     display_database_selection: BTreeSet<String>,

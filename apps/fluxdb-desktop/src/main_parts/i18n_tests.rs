@@ -17,8 +17,16 @@ mod i18n_e2e_tests {
     include!("i18n_tests/redis_stream.rs");
     include!("i18n_tests/redis_key_selection.rs");
     include!("i18n_tests/config_proposal.rs");
-    include!("i18n_tests/sql_editor_edit.rs");
-    include!("i18n_tests/table_page_query.rs");
+    // 页面写操作审批卡：拒绝不改状态，批准后经同一页面能力执行。
+    include!("i18n_tests/page_approval.rs");
+    // MongoDB 命令工作台语义投影与草稿动作。
+    include!("i18n_tests/mongo_workbench_surface.rs");
+    // MongoDB 集合共享页签语义与 select 动作。
+    include!("i18n_tests/mongo_collection_surface.rs");
+    // 备份列表有界缓存投影与删除审批。
+    include!("i18n_tests/backup_list_surface.rs");
+    // 知识库检索共享输入框语义与 Agent set_text。
+    include!("i18n_tests/knowledge_surface.rs");
     // 数据页「编辑即提交」：真实 SQLite 写库，验证默认关闭与提交后清空暂存。
     include!("i18n_tests/data_auto_commit.rs");
     // 数据页左键拖动框选：真实生产视图的单元格事件驱动矩形选区。
@@ -51,6 +59,10 @@ mod i18n_e2e_tests {
     include!("i18n_tests/task_center.rs");
     // 服务器面板：会话/锁/状态页签与终止确认门槛。
     include!("i18n_tests/server_panel.rs");
+    // Redis / MongoDB 服务器面板语义投影与审批标记。
+    include!("i18n_tests/server_panels_surface.rs");
+    include!("i18n_tests/ai_surface_regression.rs");
+    include!("i18n_tests/page_open_table_e2e.rs");
     // 结构同步 / 数据同步三步向导：菜单入口、表清单、预览与真实落库。
     include!("i18n_tests/sync.rs");
     include!("i18n_tests/mongo_aggregation_cards.rs");
@@ -69,7 +81,7 @@ mod i18n_e2e_tests {
     include!("i18n_tests/editor_wide_line_scroll.rs");
 
     /// 进程级 locale 是全局状态；会切换语言的用例必须串行，否则互相污染断言。
-    fn locale_guard() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn locale_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|error| error.into_inner())
     }

@@ -1320,6 +1320,16 @@ fn mongo_query_builder_collapse_button(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Button {
+    let label = tr("app.mongo.query.builder_collapse");
+    let surface_key = agent_surface::register_surface_button(
+        format!("mongo-query-builder-collapse:{}", tab_id.0),
+        label.clone(),
+        true,
+        move |this, window, cx| {
+            this.toggle_mongo_query_builder(tab_id, window, cx);
+        },
+        cx,
+    );
     Button::new(("mongo-query-builder-collapse", tab_id.0))
         .debug_selector(|| "mongo-query-builder-collapse".to_string())
         .ghost()
@@ -1328,9 +1338,9 @@ fn mongo_query_builder_collapse_button(
         .px(px(7.))
         .text_size(ui_text_size(10.5))
         .text_color(colors.success)
-        .label(tr("app.mongo.query.builder_collapse"))
+        .label(label)
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.toggle_mongo_query_builder(tab_id, window, cx);
+            this.run_surface_handler(&surface_key, &serde_json::Value::Null, window, cx);
             cx.stop_propagation();
         }))
 }

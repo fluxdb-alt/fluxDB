@@ -1166,6 +1166,36 @@ fn create_table_header(
         window,
         cx,
     );
+    let name_field = agent_surface::surface_input(
+        "create-table-table-name-input",
+        tr("app.create_table.table_name"),
+        name_input.clone(),
+        true,
+        1024,
+        move |this, value, _, cx| {
+            this.update_create_table_input(
+                CreateTableInputKey::TableName(tab_id),
+                value.to_string(),
+                cx,
+            );
+        },
+        cx,
+    );
+    let comment_field = agent_surface::surface_input(
+        "create-table-table-comment-input",
+        tr("app.create_table.comment"),
+        comment_input.clone(),
+        true,
+        1024,
+        move |this, value, _, cx| {
+            this.update_create_table_input(
+                CreateTableInputKey::TableComment(tab_id),
+                value.to_string(),
+                cx,
+            );
+        },
+        cx,
+    );
 
     div()
         .flex_none()
@@ -1180,10 +1210,19 @@ fn create_table_header(
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(create_table_labeled_input(tr("app.create_table.table_name"), name_input, 360., window, colors, cx))
+                .child(create_table_labeled_input(
+                    tr("app.create_table.table_name"),
+                    name_input,
+                    name_field,
+                    360.,
+                    window,
+                    colors,
+                    cx,
+                ))
                 .child(create_table_labeled_input(
                     tr("app.create_table.comment"),
                     comment_input,
+                    comment_field,
                     520.,
                     window,
                     colors,
@@ -1302,8 +1341,16 @@ fn create_table_tab_bar(
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let active_tab = create.active_tab;
-    let mut tabs = div().flex().items_center().gap_1();
-    for (tab, label) in [
+    let add_field_key = agent_surface::register_surface_button(
+        "create-table-add-column",
+        tr("app.create_table.add_field"),
+        true,
+        move |this, _window, cx| {
+            this.dispatch(AppCommand::AddCreateTableColumn(tab_id), cx);
+        },
+        cx,
+    );
+    let mut visible_tabs: Vec<(CreateTableTab, SharedString)> = [
         (CreateTableTab::Fields, tr("app.create_table.tab.fields")),
         (CreateTableTab::Indexes, tr("app.create_table.tab.indexes")),
         (CreateTableTab::ForeignKeys, tr("app.create_table.tab.foreign_keys")),
@@ -1312,27 +1359,57 @@ fn create_table_tab_bar(
         (CreateTableTab::Options, tr("app.create_table.tab.options")),
         (CreateTableTab::Partitions, tr("app.create_table.tab.partitions")),
         (CreateTableTab::SqlPreview, tr("app.create_table.tab.sql_preview")),
-    ] {
-        // ClickHouse 没有普通索引/外键/触发器；分区与排序键统一放在 Options 页。
-        if create.database_kind == DatabaseKind::ClickHouse
+    ]
+    .into_iter()
+    // ClickHouse 没有普通索引/外键/触发器；分区与排序键统一放在 Options 页。
+    .filter(|(tab, _)| {
+        !(create.database_kind == DatabaseKind::ClickHouse
             && matches!(
                 tab,
                 CreateTableTab::Indexes
                     | CreateTableTab::ForeignKeys
                     | CreateTableTab::Triggers
                     | CreateTableTab::Partitions
-            )
-        {
-            continue;
-        }
-        tabs = tabs.child(create_table_tab_button(tab_id, tab, label, active_tab == tab, colors, cx));
-    }
+            ))
+    })
+    .collect();
     if create.is_design() {
+        visible_tabs.push((CreateTableTab::Ddl, "DDL".into()));
+    }
+    let labels = visible_tabs
+        .iter()
+        .map(|(_, label)| label.clone())
+        .collect::<Vec<_>>();
+    let selected_index = visible_tabs
+        .iter()
+        .position(|(tab, _)| *tab == active_tab)
+        .unwrap_or(0);
+    let tabs_for_select = visible_tabs.clone();
+    let keys = agent_surface::register_surface_tabs(
+        "create-table-tabs",
+        &labels,
+        selected_index,
+        true,
+        move |this, index, _window, cx| {
+            if let Some((tab, _)) = tabs_for_select.get(index) {
+                this.dispatch(
+                    AppCommand::SelectCreateTableTab {
+                        tab_id,
+                        create_tab: *tab,
+                    },
+                    cx,
+                );
+            }
+        },
+        cx,
+    );
+    let mut tabs = div().flex().items_center().gap_1();
+    for ((tab, label), key) in visible_tabs.iter().zip(keys.iter()) {
         tabs = tabs.child(create_table_tab_button(
-            tab_id,
-            CreateTableTab::Ddl,
-            "DDL",
-            active_tab == CreateTableTab::Ddl,
+            key.as_ref(),
+            *tab,
+            label.clone(),
+            active_tab == *tab,
             colors,
             cx,
         ));
@@ -1351,6 +1428,7 @@ fn create_table_tab_bar(
             this.child(create_table_tab_action(
                 tr("app.create_table.add_field"),
                 AppCommand::AddCreateTableColumn(tab_id),
+                Some(add_field_key),
                 colors,
                 cx,
             ))
@@ -1359,6 +1437,7 @@ fn create_table_tab_bar(
             this.child(create_table_tab_action(
                 tr("app.create_table.add_index"),
                 AppCommand::AddCreateTableIndex(tab_id),
+                None,
                 colors,
                 cx,
             ))
@@ -1367,6 +1446,7 @@ fn create_table_tab_bar(
             this.child(create_table_tab_action(
                 tr("app.create_table.add_foreign_key"),
                 AppCommand::AddCreateTableForeignKey(tab_id),
+                None,
                 colors,
                 cx,
             ))
@@ -1375,6 +1455,7 @@ fn create_table_tab_bar(
             this.child(create_table_tab_action(
                 tr("app.create_table.add_check"),
                 AppCommand::AddCreateTableCheck(tab_id),
+                None,
                 colors,
                 cx,
             ))
@@ -1383,6 +1464,7 @@ fn create_table_tab_bar(
             this.child(create_table_tab_action(
                 tr("app.create_table.add_trigger"),
                 AppCommand::AddCreateTableTrigger(tab_id),
+                None,
                 colors,
                 cx,
             ))
@@ -1392,6 +1474,7 @@ fn create_table_tab_bar(
 fn create_table_tab_action(
     label: impl Into<SharedString>,
     command: AppCommand,
+    surface_key: Option<String>,
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
@@ -1414,8 +1497,12 @@ fn create_table_tab_action(
         .hover(move |style| style.bg(colors.hover))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.dispatch(command.clone(), cx);
+            cx.listener(move |this, _, window, cx| {
+                if let Some(key) = surface_key.as_deref() {
+                    this.run_surface_handler(key, &serde_json::Value::Null, window, cx);
+                } else {
+                    this.dispatch(command.clone(), cx);
+                }
                 cx.stop_propagation();
             }),
         )
@@ -1445,7 +1532,7 @@ fn create_table_add_row_command(tab_id: TabId, create: &CreateTableState) -> Opt
 }
 
 fn create_table_tab_button(
-    tab_id: TabId,
+    key: &str,
     create_tab: CreateTableTab,
     label: impl Into<SharedString>,
     active: bool,
@@ -1453,6 +1540,7 @@ fn create_table_tab_button(
     cx: &mut Context<NavicatMain>,
 ) -> Div {
     let label = label.into();
+    let key = key.to_string();
     div().debug_selector(move || format!("create-table-tab:{create_tab:?}"))
         .h(px(28.))
         .px_3()
@@ -1465,14 +1553,8 @@ fn create_table_tab_button(
         .hover(move |style| style.bg(colors.hover).text_color(colors.text))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.dispatch(
-                    AppCommand::SelectCreateTableTab {
-                        tab_id,
-                        create_tab,
-                    },
-                    cx,
-                );
+            cx.listener(move |this, _, window, cx| {
+                this.run_surface_handler(&key, &serde_json::Value::Null, window, cx);
                 cx.stop_propagation();
             }),
         )
@@ -2814,6 +2896,7 @@ fn create_table_index_fields_summary(index: &CreateTableIndex) -> String {
 fn create_table_labeled_input(
     label: impl Into<SharedString>,
     input: Entity<InputState>,
+    field: Input,
     width: f32,
     window: &mut Window,
     colors: UiColors,
@@ -2832,7 +2915,9 @@ fn create_table_labeled_input(
                 .text_color(colors.muted)
                 .child(label),
         )
-        .child(create_table_input_box(input, width, window, colors, cx))
+        .child(create_table_surface_input_box(
+            input, field, width, window, colors, cx,
+        ))
 }
 
 fn create_table_input_cell<T: 'static>(
@@ -2936,6 +3021,44 @@ fn create_table_input_box_enabled<T: 'static>(
     cx: &mut Context<T>,
 ) -> Div {
     let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    create_table_input_box_shell(focused, enabled, width, colors).child(
+        Input::new(&input)
+            .appearance(false)
+            .focus_bordered(false)
+            .disabled(!enabled)
+            .w_full()
+            .h_full()
+            .px_2()
+            .text_size(ui_text_size(13.)),
+    )
+}
+
+fn create_table_surface_input_box<T: 'static>(
+    input: Entity<InputState>,
+    field: Input,
+    width: f32,
+    window: &mut Window,
+    colors: UiColors,
+    cx: &mut Context<T>,
+) -> Div {
+    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    create_table_input_box_shell(focused, true, width, colors).child(
+        field
+            .appearance(false)
+            .focus_bordered(false)
+            .w_full()
+            .h_full()
+            .px_2()
+            .text_size(ui_text_size(13.)),
+    )
+}
+
+fn create_table_input_box_shell(
+    focused: bool,
+    enabled: bool,
+    width: f32,
+    colors: UiColors,
+) -> Div {
     div()
         .w(px(width))
         .h(px(CREATE_TABLE_INPUT_HEIGHT))
@@ -2954,16 +3077,6 @@ fn create_table_input_box_enabled<T: 'static>(
                 style
             }
         })
-        .child(
-            Input::new(&input)
-                .appearance(false)
-                .focus_bordered(false)
-                .disabled(!enabled)
-                .w_full()
-                .h_full()
-                .px_2()
-                .text_size(ui_text_size(13.)),
-        )
 }
 
 #[derive(Clone)]
@@ -3909,19 +4022,24 @@ fn create_table_column_options(
                         .text_color(colors.text)
                         .child(value),
                 )
-                .child(
-                    Button::new(format!("custom-type-edit-{tab_id:?}-{column_id}"))
-                        .ghost()
-                        .xsmall()
-                        .debug_selector(move || {
-                            format!("create-table-custom-type-edit-{column_id}")
-                        })
-                        .child(tr("app.create_table.column.custom_type_edit"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                .child({
+                    let label = tr("app.create_table.column.custom_type_edit");
+                    agent_surface::surface_button_content(
+                        format!("custom-type-edit-{tab_id:?}-{column_id}"),
+                        label.clone(),
+                        move |this, _, cx| {
                             this.create_table_custom_type_editing = Some((tab_id, column_id));
                             cx.notify();
-                        })),
-                ),
+                        },
+                        cx,
+                    )
+                    .ghost()
+                    .xsmall()
+                    .debug_selector(move || {
+                        format!("create-table-custom-type-edit-{column_id}")
+                    })
+                    .child(label)
+                }),
         );
     }
 
@@ -4145,26 +4263,31 @@ fn create_table_enum_values_editor(
     let risky = create_table_enum_values_are_risky(column, original);
     let scroll = this.create_table_enum_scroll(tab_id, column_id);
     let new_member_index = column.enum_values.len();
-    let add_button = Button::new(format!("enum-add-{tab_id:?}-{column_id}"))
-        .ghost()
-        .xsmall()
-        .debug_selector(move || format!("create-table-enum-add-{column_id}"))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(app_icon(AppIcon::Plus, 13., colors.muted))
-                .child(tr("app.create_table.column.enum_add_value")),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
+    let add_label = tr("app.create_table.column.enum_add_value");
+    let add_button = agent_surface::surface_button_content(
+        format!("enum-add-{tab_id:?}-{column_id}"),
+        add_label.clone(),
+        move |this, _, cx| {
             let scroll = this.create_table_enum_scroll(tab_id, column_id);
             this.dispatch(
                 AppCommand::AddCreateTableColumnEnumValue { tab_id, column_id },
                 cx,
             );
             scroll.scroll_to_top_of_item(new_member_index);
-        }));
+        },
+        cx,
+    )
+    .ghost()
+    .xsmall()
+    .debug_selector(move || format!("create-table-enum-add-{column_id}"))
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(app_icon(AppIcon::Plus, 13., colors.muted))
+            .child(add_label),
+    );
     let mut rows = Vec::new();
 
     for (index, value) in column.enum_values.iter().enumerate() {

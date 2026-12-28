@@ -64,12 +64,7 @@ impl AppController {
             handle.stop();
             slot.take();
         }
-        match crate::mcp_http_host::start(
-            storage,
-            crate::DEFAULT_MCP_PROFILE_ID,
-            port,
-            Arc::clone(&self.mcp_ui_actions),
-        ) {
+        match crate::mcp_http_host::start(storage, crate::DEFAULT_MCP_PROFILE_ID, port) {
             Ok(handle) => {
                 *slot = Some(handle);
                 if let Ok(mut error) = self.mcp_http_error.lock() {

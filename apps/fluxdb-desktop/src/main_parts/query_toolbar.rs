@@ -19,6 +19,15 @@ fn query_toolbar(
     // 分屏后单屏可能被拖得很窄；只保留运行/停止/分屏等主操作，其余按钮让位给文本宽度。
     let compact = this.query_pane_compact.get(&key).copied().unwrap_or(false);
     let query_files_loading = this.query_files.loading;
+    let cancel_key = agent_surface::register_surface_button(
+        "sql-cancel-query",
+        tr("app.query.toolbar.stop"),
+        editor.running,
+        move |this, _window, cx| {
+            this.request_query_cancel(key, cx);
+        },
+        cx,
+    );
     div()
         .h(px(40.))
         .border_b_1()
@@ -142,8 +151,13 @@ fn query_toolbar(
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.request_query_cancel(key, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.run_surface_handler(
+                        &cancel_key,
+                        &serde_json::Value::Null,
+                        window,
+                        cx,
+                    );
                     cx.stop_propagation();
                 }),
             ),

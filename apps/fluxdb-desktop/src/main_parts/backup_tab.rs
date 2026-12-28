@@ -9,13 +9,23 @@
 // ============================================================
 
 
+/// 备份列表单库最多缓存/展示的记录数；超出部分不进入渲染与语义投影。
+const BACKUP_LIST_MAX_ROWS: usize = 200;
+
 /// 备份记录在 tab 中的一行（存 sqlite，真实文件在磁盘）。
+#[derive(Clone)]
 struct BackupFileRow {
     path: PathBuf,
     file_name: String,
     modified: String,
     size: u64,
     meta: Option<BackupFileMeta>,
+}
+
+#[derive(Clone, Default)]
+struct BackupListCacheEntry {
+    rows: Vec<BackupFileRow>,
+    truncated: bool,
 }
 
 impl BackupFileRow {
@@ -123,6 +133,7 @@ impl NavicatMain {
         match result {
             Ok(()) => {
                 self.backup_note_modal_path = None;
+                self.refresh_loaded_backup_list_caches();
                 self.show_message(
                     tr("app.backup.note_saved"),
                     AppMessageKind::Success,
@@ -214,7 +225,9 @@ impl NavicatMain {
         }
         self.storage
             .save_backup_records(&records)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        self.refresh_loaded_backup_list_caches();
+        Ok(())
     }
 
     /// 按完整路径从 sqlite 记录中移除一条备份并写回。
@@ -226,12 +239,80 @@ impl NavicatMain {
         records.retain(|record| record.output_path != output_path);
         self.storage
             .save_backup_records(&records)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        self.refresh_loaded_backup_list_caches();
+        Ok(())
+    }
+
+    fn reload_backup_list_cache(&mut self, connection_id: ConnectionId, database: &str) {
+        let entry = load_backup_records_for(&self.storage, connection_id, database);
+        self.backup_list_cache
+            .insert((connection_id, database.to_string()), entry);
+    }
+
+    /// 只刷新已存在的缓存，避免未打开备份页时产生无谓 sqlite 读取。
+    fn refresh_loaded_backup_list_caches(&mut self) {
+        let keys: Vec<_> = self.backup_list_cache.keys().cloned().collect();
+        for (connection_id, database) in keys {
+            self.reload_backup_list_cache(connection_id, &database);
+        }
+    }
+
+    fn ensure_backup_list_cache_for_tab(&mut self, tab_id: TabId) {
+        let Some((connection_id, database)) = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .find_map(|tab| match (&tab.kind, tab.id == tab_id) {
+                (TabKind::BackupList(list), true) => {
+                    Some((list.connection_id, list.database.clone()))
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let key = (connection_id, database);
+        if !self.backup_list_cache.contains_key(&key) {
+            self.reload_backup_list_cache(key.0, &key.1);
+        }
+    }
+
+    fn ensure_all_backup_list_caches(&mut self) {
+        let keys: Vec<_> = self
+            .controller
+            .state()
+            .tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::BackupList(list) => Some((list.connection_id, list.database.clone())),
+                _ => None,
+            })
+            .collect();
+        for (connection_id, database) in keys {
+            self.reload_backup_list_cache(connection_id, &database);
+        }
+    }
+
+    fn backup_list_cache_for(
+        &self,
+        connection_id: ConnectionId,
+        database: &str,
+    ) -> BackupListCacheEntry {
+        self.backup_list_cache
+            .get(&(connection_id, database.to_string()))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
 /// 加载某连接 + 库的备份记录，按备份时间新→旧排序。备份历史纯存 sqlite，不再扫磁盘。
-fn load_backup_records_for(storage: &FileStorage, connection_id: ConnectionId, database: &str) -> Vec<BackupFileRow> {
+fn load_backup_records_for(
+    storage: &FileStorage,
+    connection_id: ConnectionId,
+    database: &str,
+) -> BackupListCacheEntry {
     let mut rows = match storage.load_backup_records() {
         Ok(records) => records
             .into_iter()
@@ -260,7 +341,9 @@ fn load_backup_records_for(storage: &FileStorage, connection_id: ConnectionId, d
     };
     // 新→旧排序。
     rows.sort_by(|a, b| b.created_unix().cmp(&a.created_unix()));
-    rows
+    let truncated = rows.len() > BACKUP_LIST_MAX_ROWS;
+    rows.truncate(BACKUP_LIST_MAX_ROWS);
+    BackupListCacheEntry { rows, truncated }
 }
 
 /// unix 秒 → 本地时间字符串；0 视为不可得。
@@ -318,11 +401,48 @@ fn backup_list_content(
         })
         .cloned()
         .collect();
-    let rows = load_backup_records_for(&this.storage, list.connection_id, &list.database);
+    let cache = this.backup_list_cache_for(list.connection_id, &list.database);
+    let rows = cache.rows;
+    let rows_truncated = cache.truncated;
     let dir_configured = !state.settings.backup_dir.trim().is_empty();
     let database_for_new = list.database.clone();
     let restore_connection = list.connection_id;
     let connection_for_new = list.connection_id;
+    let refresh_connection = list.connection_id;
+    let refresh_database = list.database.clone();
+    let new_backup_key = agent_surface::register_surface_button(
+        "backup-new",
+        tr("app.backup.new"),
+        true,
+        move |this, window, cx| {
+            this.show_backup_modal(
+                Some(connection_for_new),
+                Some(database_for_new.clone()),
+                window,
+                cx,
+            );
+        },
+        cx,
+    );
+    let restore_from_file_key = agent_surface::register_surface_button(
+        "backup-restore-from-file",
+        tr("app.backup.restore_from_file"),
+        true,
+        move |this, window, cx| {
+            this.open_restore_dialog(restore_connection, None, None, window, cx);
+        },
+        cx,
+    );
+    let refresh_key = agent_surface::register_surface_button(
+        "backup-refresh",
+        tr("app.common.refresh"),
+        true,
+        move |this, _window, cx| {
+            this.reload_backup_list_cache(refresh_connection, &refresh_database);
+            cx.notify();
+        },
+        cx,
+    );
 
     div()
         .flex_1()
@@ -361,9 +481,9 @@ fn backup_list_content(
                             tr("app.backup.new"),
                             colors,
                             cx.listener(move |this, _, window, cx| {
-                                this.show_backup_modal(
-                                    Some(connection_for_new),
-                                    Some(database_for_new.clone()),
+                                this.run_surface_handler(
+                                    &new_backup_key,
+                                    &serde_json::Value::Null,
                                     window,
                                     cx,
                                 );
@@ -375,15 +495,27 @@ fn backup_list_content(
                             tr("app.backup.restore_from_file"),
                             colors,
                             cx.listener(move |this, _, window, cx| {
-                                this.open_restore_dialog(restore_connection, None, None, window, cx);
+                                this.run_surface_handler(
+                                    &restore_from_file_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
                             }),
                         ))
                         .child(backup_text_button(
                             "backup-refresh",
                             tr("app.common.refresh"),
                             colors,
-                            cx.listener(|_, _, _, cx| {
-                                cx.notify();
+                            cx.listener(move |this, _, window, cx| {
+                                this.run_surface_handler(
+                                    &refresh_key,
+                                    &serde_json::Value::Null,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
                             }),
                         )),
                 ),
@@ -407,7 +539,14 @@ fn backup_list_content(
                 .children(running_tasks.into_iter().map(|task| {
                     backup_running_row(task, colors, cx)
                 }))
-                .children(rows.into_iter().map(|row| backup_file_row(row, colors, cx))),
+                .children(rows.into_iter().map(|row| backup_file_row(row, colors, cx)))
+                .when(rows_truncated, |this| {
+                    this.child(backup_list_hint(
+                        tr("app.backup.truncated")
+                            .replace("%{count}", &BACKUP_LIST_MAX_ROWS.to_string()),
+                        colors,
+                    ))
+                }),
         )
 }
 
@@ -749,6 +888,12 @@ fn backup_tables_modal(
     let include_views_hint = modal.include_views
         && matches!(&modal.tables, Some(tables) if !tables.is_empty());
     let file_label = modal.file_name.clone();
+    let close_key = agent_surface::register_surface_dialog(
+        "backup-tables-modal",
+        tr("app.backup.table_manifest"),
+        |this, _, cx| this.close_backup_tables_modal(cx),
+        cx,
+    );
     div()
         .absolute()
         .inset_0()
@@ -822,9 +967,17 @@ fn backup_tables_modal(
                             "backup-modal-close",
                             tr("app.common.close"),
                             colors,
-                            cx.listener(|this, _, _, cx| {
-                                this.close_backup_tables_modal(cx);
-                                cx.stop_propagation();
+                            cx.listener({
+                                let close_key = close_key.clone();
+                                move |this, _, window, cx| {
+                                    this.run_surface_handler(
+                                        &close_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }
                             }),
                         )),
                 )
@@ -879,6 +1032,12 @@ fn restore_records_modal(
                 .map(|record| restore_record_row(record, colors)))
     };
     let file_label = modal.file_name.clone();
+    let close_key = agent_surface::register_surface_dialog(
+        "restore-records-modal",
+        tr("app.backup.restore_records"),
+        |this, _, cx| this.close_restore_records_modal(cx),
+        cx,
+    );
     div()
         .absolute()
         .inset_0()
@@ -952,9 +1111,17 @@ fn restore_records_modal(
                             "backup-modal-close",
                             tr("app.common.close"),
                             colors,
-                            cx.listener(|this, _, _, cx| {
-                                this.close_restore_records_modal(cx);
-                                cx.stop_propagation();
+                            cx.listener({
+                                let close_key = close_key.clone();
+                                move |this, _, window, cx| {
+                                    this.run_surface_handler(
+                                        &close_key,
+                                        &serde_json::Value::Null,
+                                        window,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }
                             }),
                         )),
                 )
@@ -1031,6 +1198,12 @@ fn backup_delete_confirm_modal(
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| path.display().to_string());
+    let close_key = agent_surface::register_surface_dialog(
+        "backup-delete-confirm-modal",
+        tr("app.backup.delete_title"),
+        |this, _, cx| this.close_backup_delete_confirm(cx),
+        cx,
+    );
     div()
         .absolute()
         .inset_0()
@@ -1120,8 +1293,16 @@ fn backup_delete_confirm_modal(
                             Button::new("backup-delete-cancel")
                                 .label(tr("app.common.cancel"))
                                 .small()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_backup_delete_confirm(cx);
+                                .on_click(cx.listener({
+                                    let close_key = close_key.clone();
+                                    move |this, _, window, cx| {
+                                        this.run_surface_handler(
+                                            &close_key,
+                                            &serde_json::Value::Null,
+                                            window,
+                                            cx,
+                                        );
+                                    }
                                 })),
                         )
                         .child(
@@ -1144,6 +1325,26 @@ fn backup_note_modal(
     colors: UiColors,
     cx: &mut Context<NavicatMain>,
 ) -> Div {
+    let close_key = agent_surface::register_surface_dialog(
+        "backup-note-modal",
+        tr("app.backup.edit_note"),
+        |this, _, cx| this.close_backup_note_modal(cx),
+        cx,
+    );
+    let note_input = agent_surface::surface_input(
+        "backup-note-input",
+        tr("app.backup.header.note"),
+        input,
+        true,
+        1024,
+        |_, _, _, _| {},
+        cx,
+    )
+    .appearance(false)
+    .focus_bordered(false)
+    .w_full()
+    .h_full()
+    .text_size(ui_text_size(13.));
     div()
         .absolute()
         .inset_0()
@@ -1220,14 +1421,7 @@ fn backup_note_modal(
                                 .border_color(colors.border)
                                 .bg(colors.input_bg)
                                 .overflow_hidden()
-                                .child(
-                                    Input::new(&input)
-                                        .appearance(false)
-                                        .focus_bordered(false)
-                                        .w_full()
-                                        .h_full()
-                                        .text_size(ui_text_size(13.)),
-                                ),
+                                .child(note_input),
                         )
                         .child(
                             div()
@@ -1251,8 +1445,16 @@ fn backup_note_modal(
                             Button::new("backup-note-cancel")
                                 .label(tr("app.common.cancel"))
                                 .small()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_backup_note_modal(cx);
+                                .on_click(cx.listener({
+                                    let close_key = close_key.clone();
+                                    move |this, _, window, cx| {
+                                        this.run_surface_handler(
+                                            &close_key,
+                                            &serde_json::Value::Null,
+                                            window,
+                                            cx,
+                                        );
+                                    }
                                 })),
                         )
                         .child(

@@ -30,31 +30,31 @@ fn server_toolbar_button(
         ))
 }
 
-fn server_toggle(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    active: bool,
+fn server_switch(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    checked: bool,
     colors: UiColors,
-) -> Stateful<Div> {
+    on_toggle: impl for<'a> Fn(&mut NavicatMain, bool, &mut Context<'a, NavicatMain>) + 'static,
+    cx: &mut Context<NavicatMain>,
+) -> Div {
+    let label = label.into();
     div()
-        .id(id)
         .h(px(30.))
-        .px_2()
-        .rounded(colors.radius)
-        .border_1()
-        .border_color(if active { colors.info } else { colors.border })
-        .bg(if active { colors.tree_selected } else { colors.input_bg })
-        .cursor_pointer()
-        .hover(move |style| style.bg(colors.hover))
         .flex()
         .items_center()
         .gap_1()
         .text_size(ui_text_size(12.))
-        .text_color(if active { colors.text } else { colors.muted })
-        .when(active, |this| {
-            this.child(app_icon(AppIcon::Check, 12., colors.info))
-        })
-        .child(label)
+        .text_color(colors.muted)
+        .child(label.clone())
+        .child(agent_surface::surface_switch(
+            id,
+            label,
+            checked,
+            true,
+            move |this, next, _window, cx| on_toggle(this, next, cx),
+            cx,
+        ))
 }
 
 fn server_small_button(
