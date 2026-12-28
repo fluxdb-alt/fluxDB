@@ -3,53 +3,178 @@
 // 数据只来自当前结果页（`query_plan_from_page`），这里不发起 SQL、也不改执行路径。
 // 解析失败时页签根本不出现，用户仍能看到原始结果，因此本文件只处理“已有计划”的情况。
 
-fn query_plan_view(
+/// 执行计划面板独立实体：编辑器拖选会让祖先 `NavicatMain` 每帧重渲染，
+/// 计划树重建与解析若留在父 render 里会把拖选拖慢；独立实体可复用 GPUI 的
+/// prepaint/paint 缓存，父层只同步结果变更和配色。
+struct QueryPlanPanel {
     key: QueryPaneKey,
-    pane: &QueryPaneState,
-    this: &mut NavicatMain,
+    plan: Arc<fluxdb_app::QueryPlan>,
+    page: DataPage,
+    mode: QueryPlanViewMode,
+    selected: usize,
     colors: UiColors,
-    cx: &mut Context<NavicatMain>,
-) -> Div {
-    let database_kind = this.query_editor_database_kind(key.tab_id);
-    let Some(page) = pane.results.last() else {
-        return query_output_empty_state(colors);
-    };
-    let Some(plan) = fluxdb_app::query_plan_from_page(database_kind, page) else {
-        return query_output_empty_state(colors);
-    };
+    parent: WeakEntity<NavicatMain>,
+}
 
-    let mode = this
-        .query_plan_view_modes
-        .get(&key)
-        .copied()
-        .unwrap_or_default();
-    let selected = this
-        .query_plan_selected_nodes
-        .get(&key)
-        .copied()
-        .filter(|id| *id < plan.nodes.len())
-        .unwrap_or(plan.root);
+impl QueryPlanPanel {
+    fn set_view_mode(&mut self, view: QueryPlanViewMode, cx: &mut Context<Self>) {
+        self.mode = view;
+        let key = self.key;
+        if let Some(parent) = self.parent.upgrade() {
+            parent.update(cx, |this, _| {
+                this.query_plan_view_modes.insert(key, view);
+            });
+        }
+        cx.notify();
+    }
 
-    let body = match mode {
-        QueryPlanViewMode::Graph => div()
+    fn select_node(&mut self, node_id: usize, cx: &mut Context<Self>) {
+        self.selected = node_id;
+        let key = self.key;
+        if let Some(parent) = self.parent.upgrade() {
+            parent.update(cx, |this, _| {
+                this.query_plan_selected_nodes.insert(key, node_id);
+            });
+        }
+        cx.notify();
+    }
+}
+
+impl Render for QueryPlanPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = self.key;
+        let colors = self.colors;
+        let mode = self.mode;
+        let selected = self.selected;
+        let plan = Arc::clone(&self.plan);
+        let plan = plan.as_ref();
+        let body = match mode {
+            QueryPlanViewMode::Graph => div()
+                .flex_1()
+                .min_h(px(0.))
+                .min_w(px(0.))
+                .flex()
+                .child(query_plan_tree(key, plan, selected, colors, cx))
+                .child(query_plan_inspector(key, plan, selected, colors, cx))
+                .into_any_element(),
+            QueryPlanViewMode::Table => query_plan_raw_table(key, &self.page, colors),
+        };
+
+        div()
+            .size_full()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .child(query_plan_toolbar(key, plan, mode, colors, cx))
+            .child(body)
+    }
+}
+
+/// 按当前结果页解析计划；成功后缓存，避免每次父视图重渲染都重新解析 JSON。
+struct CachedQueryPlan {
+    database_kind: DatabaseKind,
+    plan: Option<Arc<fluxdb_app::QueryPlan>>,
+}
+
+impl NavicatMain {
+    fn query_plan_for(
+        &mut self,
+        key: QueryPaneKey,
+        pane: &QueryPaneState,
+        database_kind: DatabaseKind,
+    ) -> Option<Arc<fluxdb_app::QueryPlan>> {
+        if let Some(entry) = self.query_plan_cache.get(&key)
+            && entry.database_kind == database_kind
+        {
+            return entry.plan.clone();
+        }
+        let plan = pane
+            .results
+            .last()
+            .and_then(|page| fluxdb_app::query_plan_from_page(database_kind, page))
+            .map(Arc::new);
+        self.query_plan_cache.insert(
+            key,
+            CachedQueryPlan {
+                database_kind,
+                plan: plan.clone(),
+            },
+        );
+        self.query_plan_panels.remove(&key);
+        plan
+    }
+
+    fn invalidate_query_plan(&mut self, key: QueryPaneKey) {
+        self.query_plan_cache.remove(&key);
+        self.query_plan_panels.remove(&key);
+    }
+
+    fn invalidate_query_plans_for_tab(&mut self, tab_id: TabId) {
+        self.query_plan_cache.retain(|key, _| key.tab_id != tab_id);
+        self.query_plan_panels
+            .retain(|key, _| key.tab_id != tab_id);
+    }
+
+    fn query_plan_panel(
+        &mut self,
+        key: QueryPaneKey,
+        page: &DataPage,
+        plan: Arc<fluxdb_app::QueryPlan>,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> Entity<QueryPlanPanel> {
+        if let Some(panel) = self.query_plan_panels.get(&key).cloned() {
+            if panel.read(cx).colors != colors {
+                panel.update(cx, |panel, cx| {
+                    panel.colors = colors;
+                    cx.notify();
+                });
+            }
+            return panel;
+        }
+        let mode = self
+            .query_plan_view_modes
+            .get(&key)
+            .copied()
+            .unwrap_or_default();
+        let selected = self
+            .query_plan_selected_nodes
+            .get(&key)
+            .copied()
+            .filter(|id| *id < plan.nodes.len())
+            .unwrap_or(plan.root);
+        let parent = cx.entity().downgrade();
+        let panel = cx.new(|_| QueryPlanPanel {
+            key,
+            plan,
+            page: page.clone(),
+            mode,
+            selected,
+            colors,
+            parent,
+        });
+        self.query_plan_panels.insert(key, panel.clone());
+        panel
+    }
+
+    fn query_plan_panel_view(
+        &mut self,
+        key: QueryPaneKey,
+        page: &DataPage,
+        plan: Arc<fluxdb_app::QueryPlan>,
+        colors: UiColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let panel = self.query_plan_panel(key, page, plan, colors, cx);
+        div()
             .flex_1()
             .min_h(px(0.))
             .min_w(px(0.))
             .flex()
-            .child(query_plan_tree(key, &plan, selected, colors, cx))
-            .child(query_plan_inspector(key, &plan, selected, colors, cx))
-            .into_any_element(),
-        QueryPlanViewMode::Table => query_plan_raw_table(key, page, colors),
-    };
-
-    div()
-        .flex_1()
-        .min_h(px(0.))
-        .min_w(px(0.))
-        .flex()
-        .flex_col()
-        .child(query_plan_toolbar(key, &plan, mode, colors, cx))
-        .child(body)
+            .child(panel)
+            .into_any_element()
+    }
 }
 
 fn query_plan_toolbar(
@@ -57,7 +182,7 @@ fn query_plan_toolbar(
     plan: &fluxdb_app::QueryPlan,
     mode: QueryPlanViewMode,
     colors: UiColors,
-    cx: &mut Context<NavicatMain>,
+    cx: &mut Context<QueryPlanPanel>,
 ) -> Div {
     let warnings = plan.warning_count();
     let mut summary = div()
@@ -140,7 +265,7 @@ fn query_plan_toolbar(
     ] {
         let active = mode == view;
         toggles = toggles.child(plan_view_toggle(
-            key, view, label, active, colors, cx,
+            view, label, active, colors, cx,
         ));
     }
 
@@ -182,12 +307,11 @@ fn plan_summary_item(
 }
 
 fn plan_view_toggle(
-    key: QueryPaneKey,
     view: QueryPlanViewMode,
     label: String,
     active: bool,
     colors: UiColors,
-    cx: &mut Context<NavicatMain>,
+    cx: &mut Context<QueryPlanPanel>,
 ) -> Div {
     div()
         .debug_selector(move || {
@@ -218,9 +342,8 @@ fn plan_view_toggle(
         .child(label)
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.query_plan_view_modes.insert(key, view);
-                cx.notify();
+            cx.listener(move |this: &mut QueryPlanPanel, _, _, cx| {
+                this.set_view_mode(view, cx);
                 cx.stop_propagation();
             }),
         )
@@ -231,7 +354,7 @@ fn query_plan_tree(
     plan: &fluxdb_app::QueryPlan,
     selected: usize,
     colors: UiColors,
-    cx: &mut Context<NavicatMain>,
+    cx: &mut Context<QueryPlanPanel>,
 ) -> AnyElement {
     div()
         .flex_1()
@@ -250,20 +373,17 @@ fn query_plan_tree(
                 .flex_col()
                 .gap_2()
                 .min_w(px(420.))
-                .child(plan_branch(
-                    key, plan, plan.root, selected, colors, cx,
-                )),
+                .child(plan_branch(plan, plan.root, selected, colors, cx)),
         )
         .into_any_element()
 }
 
 fn plan_branch(
-    key: QueryPaneKey,
     plan: &fluxdb_app::QueryPlan,
     node_id: usize,
     selected: usize,
     colors: UiColors,
-    cx: &mut Context<NavicatMain>,
+    cx: &mut Context<QueryPlanPanel>,
 ) -> Div {
     let Some(node) = plan.node(node_id) else {
         return div();
@@ -272,9 +392,7 @@ fn plan_branch(
         .flex()
         .flex_col()
         .gap_2()
-        .child(plan_node_card(
-            key, plan, node, selected, colors, cx,
-        ));
+        .child(plan_node_card(plan, node, selected, colors, cx));
     if !node.children.is_empty() {
         let mut children = div()
             .flex()
@@ -286,7 +404,7 @@ fn plan_branch(
             .border_color(colors.border);
         for child in &node.children {
             children = children.child(plan_branch(
-                key, plan, *child, selected, colors, cx,
+                plan, *child, selected, colors, cx,
             ));
         }
         branch = branch.child(children);
@@ -295,12 +413,11 @@ fn plan_branch(
 }
 
 fn plan_node_card(
-    key: QueryPaneKey,
     plan: &fluxdb_app::QueryPlan,
     node: &fluxdb_app::PlanNode,
     selected: usize,
     colors: UiColors,
-    cx: &mut Context<NavicatMain>,
+    cx: &mut Context<QueryPlanPanel>,
 ) -> Div {
     let is_selected = node.id == selected;
     let (icon, icon_color) = plan_op_icon(node.op, colors);
@@ -401,9 +518,8 @@ fn plan_node_card(
     let node_id = node.id;
     card.on_mouse_down(
         MouseButton::Left,
-        cx.listener(move |this, _, _, cx| {
-            this.query_plan_selected_nodes.insert(key, node_id);
-            cx.notify();
+        cx.listener(move |this: &mut QueryPlanPanel, _, _, cx| {
+            this.select_node(node_id, cx);
             cx.stop_propagation();
         }),
     )
@@ -461,7 +577,7 @@ fn query_plan_inspector(
     plan: &fluxdb_app::QueryPlan,
     selected: usize,
     colors: UiColors,
-    cx: &mut Context<NavicatMain>,
+    cx: &mut Context<QueryPlanPanel>,
 ) -> Div {
     let Some(node) = plan.node(selected) else {
         return div();
@@ -632,15 +748,19 @@ fn query_plan_inspector(
                         .child(tr("app.query.plan.copy").to_string())
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |this: &mut QueryPlanPanel, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     copy_text.clone(),
                                 ));
-                                this.show_message(
-                                    tr("app.query.plan.copied").to_string(),
-                                    AppMessageKind::Success,
-                                    cx,
-                                );
+                                if let Some(parent) = this.parent.upgrade() {
+                                    parent.update(cx, |main, cx| {
+                                        main.show_message(
+                                            tr("app.query.plan.copied").to_string(),
+                                            AppMessageKind::Success,
+                                            cx,
+                                        );
+                                    });
+                                }
                                 cx.stop_propagation();
                             }),
                         ),

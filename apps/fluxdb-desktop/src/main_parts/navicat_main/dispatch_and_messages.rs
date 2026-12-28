@@ -920,14 +920,21 @@ impl NavicatMain {
                 self.collapsed_query_outputs.remove(&key);
                 // 解释请求可能在结果返回前就把页签切到计划；结果一到就改回「结果 1」
                 // 会让用户点了解释却看不到计划。只有能解析出计划时才保留该页签。
+                let database_kind = self.query_editor_database_kind(*tab_id);
+                let plan = execution
+                    .results
+                    .last()
+                    .and_then(|page| fluxdb_app::query_plan_from_page(database_kind, page));
                 let keep_plan = self.query_output_tabs.get(&key) == Some(&QueryOutputTab::Plan)
-                    && execution.results.last().is_some_and(|page| {
-                        fluxdb_app::query_plan_from_page(
-                            self.query_editor_database_kind(*tab_id),
-                            page,
-                        )
-                        .is_some()
-                    });
+                    && plan.is_some();
+                self.query_plan_cache.insert(
+                    key,
+                    CachedQueryPlan {
+                        database_kind,
+                        plan: plan.map(Arc::new),
+                    },
+                );
+                self.query_plan_panels.remove(&key);
                 self.query_output_tabs.insert(
                     key,
                     if keep_plan {
@@ -951,6 +958,7 @@ impl NavicatMain {
                 page,
             } => {
                 let key = QueryPaneKey::new(*tab_id, *pane_id);
+                self.invalidate_query_plan(key);
                 self.query_output_tabs
                     .insert(key, QueryOutputTab::Result(*result_index));
                 let result_editor = self
@@ -1142,6 +1150,8 @@ impl NavicatMain {
                 self.apply_app_event(&event, cx);
             }
             AppEvent::TabActivated(tab_id) => {
+                // 切库/切 schema 会清空结果，激活时一并失效该标签的计划缓存。
+                self.invalidate_query_plans_for_tab(*tab_id);
                 self.sync_query_editor_text(*tab_id, None, cx);
                 self.start_completion_index_warmup_for_tab(*tab_id, cx);
                 // 恢复的表标签首次激活时才加载数据；已加载的标签由内部守卫跳过。
@@ -1353,6 +1363,10 @@ impl NavicatMain {
                 self.query_plan_selected_nodes
                     .retain(|key, _| !owned_by_tab(key));
                 self.query_plan_view_modes
+                    .retain(|key, _| !owned_by_tab(key));
+                self.query_plan_cache
+                    .retain(|key, _| !owned_by_tab(key));
+                self.query_plan_panels
                     .retain(|key, _| !owned_by_tab(key));
                 self.collapsed_query_outputs
                     .retain(|key| !owned_by_tab(key));
