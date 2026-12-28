@@ -73,6 +73,7 @@ fn connection_browser_resize_handle(
 ) -> impl IntoElement {
     div()
         .id("connection-browser-resize-handle")
+        .debug_selector(|| "connection-browser-resize-handle".into())
         .absolute()
         .top_0()
         .right_0()

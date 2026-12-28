@@ -190,7 +190,7 @@ fn knowledge_save_folder_modal(
         cx,
         KnowledgeFolderChoice::Root,
     ));
-    for folder in &state.knowledge.folders {
+    for folder in state.knowledge.folders.iter() {
         let depth = knowledge_folder_depth(&state.knowledge.folders, &folder.id);
         let selected = matches!(
             &prompt.choice,

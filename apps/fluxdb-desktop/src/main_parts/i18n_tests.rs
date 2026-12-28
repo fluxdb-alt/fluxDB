@@ -49,6 +49,8 @@ mod i18n_e2e_tests {
     include!("i18n_tests/saved_query_actions.rs");
     // 任务中心：状态栏入口、任务列表与右侧详情抽屉。
     include!("i18n_tests/task_center.rs");
+    // 知识库批量导入进度弹框与大数据量虚拟列表渲染。
+    include!("i18n_tests/knowledge_import.rs");
     // 服务器面板：会话/锁/状态页签与终止确认门槛。
     include!("i18n_tests/server_panel.rs");
     // 结构同步 / 数据同步三步向导：菜单入口、表清单、预览与真实落库。

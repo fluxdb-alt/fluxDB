@@ -1433,6 +1433,90 @@ mod controller_dispatch_tests {
     }
 
     #[test]
+    fn knowledge_import_task_reports_progress_and_honors_cancel() {
+        let root = std::env::temp_dir().join(format!(
+            "fluxdb-knowledge-import-task-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = fluxdb_storage::FileStorage::new(root.join("storage"));
+        storage
+            .save_settings(&fluxdb_core::Settings::default())
+            .expect("settings");
+        let mut controller = AppController::new();
+        controller.set_ai_storage(storage.clone());
+        controller.dispatch(AppCommand::OpenKnowledge);
+
+        let source = root.join("batch");
+        std::fs::create_dir_all(source.join("nested")).expect("source dir");
+        for ix in 0..90 {
+            std::fs::write(source.join(format!("doc-{ix:02}.md")), format!("# doc {ix}"))
+                .expect("write doc");
+        }
+        std::fs::write(source.join("nested/doc-nested.md"), "# nested").expect("nested doc");
+        // 非法 UTF-8 文件读取失败后应被跳过，不中断其余导入。
+        std::fs::write(source.join("zz-bad.md"), [0xff, 0xfe]).expect("write bad file");
+        let paths = vec![source.display().to_string()];
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let event = controller.dispatch_knowledge_import_task(
+            None,
+            paths.clone(),
+            &cancel,
+            &mut |update| {
+                progress.push(update);
+                if update.stage == fluxdb_core::KnowledgeImportStage::Importing
+                    && update.processed >= 40
+                {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        );
+        let AppEvent::KnowledgeImported(summary) = event else {
+            panic!("expected import summary");
+        };
+        assert!(summary.canceled);
+        assert_eq!(summary.imported, 40);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(progress[0].stage, fluxdb_core::KnowledgeImportStage::Scanning);
+        let processed: Vec<usize> = progress.iter().map(|update| update.processed).collect();
+        assert!(processed.windows(2).all(|window| window[0] <= window[1]));
+        assert_eq!(progress.last().map(|update| update.total), Some(92));
+        assert!(
+            progress
+                .last()
+                .is_some_and(|update| update.processed == 40)
+        );
+        let count_imported = |storage: &fluxdb_storage::FileStorage| {
+            storage
+                .with_ai_connection(|conn| {
+                    Ok(fluxdb_storage::knowledge_store::list_documents(conn)?
+                        .into_iter()
+                        .filter(|document| document.title.starts_with("doc-"))
+                        .count())
+                })
+                .expect("list documents")
+        };
+        assert_eq!(count_imported(&storage), 40);
+
+        let no_cancel = std::sync::atomic::AtomicBool::new(false);
+        let event = controller.dispatch_knowledge_import_task(
+            None,
+            paths,
+            &no_cancel,
+            &mut |_| {},
+        );
+        let AppEvent::KnowledgeImported(summary) = event else {
+            panic!("expected import summary");
+        };
+        assert!(!summary.canceled);
+        assert_eq!(summary.imported, 91);
+        assert_eq!(summary.failed, 1);
+        assert_eq!(count_imported(&storage), 131);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn knowledge_drag_move_reorders_documents_and_folders() {
         let root = std::env::temp_dir().join(format!(
             "fluxdb-knowledge-drag-{}",

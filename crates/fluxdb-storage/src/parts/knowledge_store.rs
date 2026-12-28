@@ -306,20 +306,12 @@ pub fn save_builtin_document(
     save_document_inner(conn, &document)
 }
 
-fn save_document_inner(conn: &Connection, document: &KnowledgeDocument) -> Result<()> {
-    let file_path = document_file_relative(&document.id, document.kind)?;
-    let previous_path: Option<String> = conn
-        .query_row(
-            "SELECT file_path FROM knowledge_documents WHERE id = ?1",
-            params![document.id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sqlite_error)?;
-    // 正文先落文件再写元数据与索引；磁盘写失败时不改动数据库。
-    write_document_file(conn, &file_path, &document.content)?;
-    let tx = conn.unchecked_transaction().map_err(sqlite_error)?;
-    tx.execute(
+fn upsert_document_row(
+    conn: &Connection,
+    document: &KnowledgeDocument,
+    file_path: &str,
+) -> Result<()> {
+    conn.execute(
         "INSERT INTO knowledge_documents
              (id, title, kind, file_path, updated_at, folder_id, favorite, connection_id, sort_order)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
@@ -350,7 +342,11 @@ fn save_document_inner(conn: &Connection, document: &KnowledgeDocument) -> Resul
         ],
     )
     .map_err(sqlite_error)?;
-    let sag_enabled: bool = tx
+    Ok(())
+}
+
+fn save_document_index(conn: &Connection, document: &KnowledgeDocument) -> Result<()> {
+    let sag_enabled: bool = conn
         .query_row(
             "SELECT sag_enabled FROM knowledge_documents WHERE id = ?1",
             params![document.id],
@@ -358,11 +354,29 @@ fn save_document_inner(conn: &Connection, document: &KnowledgeDocument) -> Resul
         )
         .map_err(sqlite_error)?;
     if sag_enabled {
-        fluxdb_sag2::index_document(&tx, &document.id, &document.title, &document.index_text())
+        fluxdb_sag2::index_document(conn, &document.id, &document.title, &document.index_text())
             .map_err(sqlite_error)?;
     } else {
-        fluxdb_sag2::delete_document(&tx, &document.id).map_err(sqlite_error)?;
+        fluxdb_sag2::delete_document(conn, &document.id).map_err(sqlite_error)?;
     }
+    Ok(())
+}
+
+fn save_document_inner(conn: &Connection, document: &KnowledgeDocument) -> Result<()> {
+    let file_path = document_file_relative(&document.id, document.kind)?;
+    let previous_path: Option<String> = conn
+        .query_row(
+            "SELECT file_path FROM knowledge_documents WHERE id = ?1",
+            params![document.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_error)?;
+    // 正文先落文件再写元数据与索引；磁盘写失败时不改动数据库。
+    write_document_file(conn, &file_path, &document.content)?;
+    let tx = conn.unchecked_transaction().map_err(sqlite_error)?;
+    upsert_document_row(&tx, document, &file_path)?;
+    save_document_index(&tx, document)?;
     tx.commit().map_err(sqlite_error)?;
     if let Some(previous_path) = previous_path
         && previous_path != file_path
@@ -370,6 +384,83 @@ fn save_document_inner(conn: &Connection, document: &KnowledgeDocument) -> Resul
         remove_document_file(conn, &previous_path);
     }
     Ok(())
+}
+
+/// 批量导入：按需创建相对文件夹链，正文先落盘，再在单事务内写元数据与 SAG 索引。
+///
+/// 每篇文档的 `folder_id` 由 `base_folder_id` 与 `parents` 名称链决定并回填；
+/// 任一篇失败会回滚本批事务并删除本批新写正文文件，已完成批次不受影响。
+/// 导入时新建子文件夹的随机 id（128 位十六进制，避免与现有 id 冲突）。
+fn import_folder_id() -> String {
+    format!(
+        "{:016x}{:016x}",
+        rand::random::<u64>(),
+        rand::random::<u64>()
+    )
+}
+
+pub fn save_import_batch(
+    conn: &Connection,
+    base_folder_id: Option<&str>,
+    folders: &mut Vec<KnowledgeFolder>,
+    items: &mut [(Vec<String>, KnowledgeDocument)],
+) -> Result<usize> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let base_folder = base_folder_id
+        .filter(|id| folders.iter().any(|folder| folder.id == *id))
+        .map(str::to_string);
+    let mut folder_ids = std::collections::HashMap::new();
+    for folder in folders.iter() {
+        folder_ids.insert(
+            (
+                folder.parent_id.clone().unwrap_or_default(),
+                folder.name.clone(),
+            ),
+            folder.id.clone(),
+        );
+    }
+    let mut files: Vec<String> = Vec::with_capacity(items.len());
+    let result = (|| -> Result<usize> {
+        let tx = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let mut imported = 0usize;
+        for (parents, document) in items.iter_mut() {
+            let mut parent = base_folder.clone();
+            for name in parents.iter() {
+                let key = (parent.clone().unwrap_or_default(), name.clone());
+                if let Some(id) = folder_ids.get(&key) {
+                    parent = Some(id.clone());
+                    continue;
+                }
+                let folder = KnowledgeFolder {
+                    id: import_folder_id(),
+                    name: name.clone(),
+                    parent_id: parent.clone(),
+                    sort_order: next_sibling_sort_order(&tx, parent.as_deref())?,
+                };
+                save_folder(&tx, &folder)?;
+                folder_ids.insert(key, folder.id.clone());
+                parent = Some(folder.id.clone());
+                folders.push(folder);
+            }
+            document.folder_id = parent;
+            let file_path = document_file_relative(&document.id, document.kind)?;
+            write_document_file(conn, &file_path, &document.content)?;
+            files.push(file_path.clone());
+            upsert_document_row(&tx, document, &file_path)?;
+            save_document_index(&tx, document)?;
+            imported += 1;
+        }
+        tx.commit().map_err(sqlite_error)?;
+        Ok(imported)
+    })();
+    if result.is_err() {
+        for file_path in &files {
+            remove_document_file(conn, file_path);
+        }
+    }
+    result
 }
 
 /// 删除文件夹及其子孙文件夹，同时清理其中文档与 SAG 索引。
@@ -952,6 +1043,66 @@ mod tests {
         let hits = search_documents(&conn, "delta", 10).expect("search");
         assert_eq!(hits[0].document_id, "doc-sag");
         assert_eq!(hits[0].document_title, "SAG 开关");
+        drop(conn);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_batch_creates_folders_and_rolls_back_on_failure() {
+        let (conn, root) = test_conn("import-batch");
+        let document = |id: &str, content: &str| KnowledgeDocument {
+            id: id.into(),
+            title: id.into(),
+            kind: KnowledgeDocumentKind::Markdown,
+            content: content.into(),
+            updated_at: 1,
+            folder_id: None,
+            favorite: false,
+            connection_id: None,
+        };
+        let mut folders = Vec::new();
+        let mut items = vec![
+            (
+                vec!["parent".to_string(), "child".to_string()],
+                document("ok-1", "alpha"),
+            ),
+            (vec!["parent".to_string()], document("bad id", "beta")),
+        ];
+        assert!(
+            save_import_batch(&conn, None, &mut folders, &mut items).is_err(),
+            "非法文档 id 必须让整批失败"
+        );
+        assert!(list_folders(&conn).expect("folders").is_empty());
+        assert!(list_documents(&conn).expect("documents").is_empty());
+        assert!(
+            !root.join(KNOWLEDGE_DIR).join("ok-1.md").exists(),
+            "回滚后不得残留本批正文文件"
+        );
+
+        let mut folders = Vec::new();
+        let mut items = vec![
+            (
+                vec!["parent".to_string(), "child".to_string()],
+                document("doc-1", "alpha"),
+            ),
+            (
+                vec!["parent".to_string(), "child".to_string()],
+                document("doc-2", "beta"),
+            ),
+        ];
+        assert_eq!(
+            save_import_batch(&conn, None, &mut folders, &mut items).expect("batch"),
+            2
+        );
+        let stored_folders = list_folders(&conn).expect("folders");
+        assert_eq!(stored_folders.len(), 2, "同名目录链只创建一次");
+        assert_eq!(list_documents(&conn).expect("documents").len(), 2);
+        assert!(
+            search_documents(&conn, "alpha", 10)
+                .expect("search")
+                .iter()
+                .any(|hit| hit.document_id == "doc-1")
+        );
         drop(conn);
         let _ = fs::remove_dir_all(root);
     }

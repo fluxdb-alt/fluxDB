@@ -2,6 +2,31 @@
 //
 // 文档正文只保存用户内容；索引与检索在存储层生成，不进入模型上下文或日志。
 
+/// 知识库文档批量导入阶段：先扫描路径得到总数，再按批写入。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum KnowledgeImportStage {
+    #[default]
+    Scanning,
+    Importing,
+}
+
+/// 背景导入进度；`processed` 包含读取失败的文件，`total` 为扫描得到的 Markdown 总数。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct KnowledgeImportProgress {
+    pub stage: KnowledgeImportStage,
+    pub processed: usize,
+    pub total: usize,
+    pub failed: usize,
+}
+
+/// 导入结束汇总；取消只回滚当前批次，已完成批次仍保留。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct KnowledgeImportSummary {
+    pub imported: usize,
+    pub failed: usize,
+    pub canceled: bool,
+}
+
 /// 内置 FluxDB 使用手册的固定文档 id；只读、不进用户文档列表。
 pub const BUILTIN_USER_GUIDE_ID: &str = "builtin-user-guide";
 

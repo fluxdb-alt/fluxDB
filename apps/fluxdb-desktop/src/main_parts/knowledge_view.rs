@@ -225,6 +225,8 @@ impl KnowledgeContentCache {
     }
 }
 
+type KnowledgeSearchDocsSizes = (usize, Rc<Vec<Size<Pixels>>>);
+
 struct KnowledgeUi {
     title_input: Entity<InputState>,
     editor: Entity<TextareaState>,
@@ -258,6 +260,18 @@ struct KnowledgeUi {
     rename_folder_input: Entity<InputState>,
     doc_view_mode: KnowledgeDocViewMode,
     content_cache: KnowledgeContentCache,
+    /// 知识库派生索引与筛选/侧栏行缓存，按 Arc 指针失效，避免每帧全表扫描。
+    knowledge_index_cache: std::cell::RefCell<Option<KnowledgeIndexCache>>,
+    knowledge_documents_cache: std::cell::RefCell<Option<KnowledgeDocumentListCache>>,
+    knowledge_sidebar_rows_cache: std::cell::RefCell<Option<KnowledgeSidebarRowsCache>>,
+    knowledge_sidebar_scroll: VirtualListScrollHandle,
+    knowledge_list_scroll: VirtualListScrollHandle,
+    knowledge_search_docs_scroll: VirtualListScrollHandle,
+    knowledge_search_docs_sizes: std::cell::RefCell<Option<KnowledgeSearchDocsSizes>>,
+    /// 后台导入进度弹框与任务状态；关闭弹框后任务仍在运行。
+    import_run: Option<KnowledgeImportRunState>,
+    import_dialog_open: bool,
+    import_task: Option<Task<()>>,
     /// 每次知识库状态变化递增，用于让 Notebook 虚拟列表重测单元格卡片高度。
     notebook_cells_revision: u64,
     markdown_preview_debounce: Option<Task<()>>,
@@ -410,6 +424,16 @@ impl KnowledgeUi {
             rename_folder_input,
             doc_view_mode: KnowledgeDocViewMode::Split,
             content_cache: KnowledgeContentCache::default(),
+            knowledge_index_cache: std::cell::RefCell::new(None),
+            knowledge_documents_cache: std::cell::RefCell::new(None),
+            knowledge_sidebar_rows_cache: std::cell::RefCell::new(None),
+            knowledge_sidebar_scroll: VirtualListScrollHandle::new(),
+            knowledge_list_scroll: VirtualListScrollHandle::new(),
+            knowledge_search_docs_scroll: VirtualListScrollHandle::new(),
+            knowledge_search_docs_sizes: std::cell::RefCell::new(None),
+            import_run: None,
+            import_dialog_open: false,
+            import_task: None,
             notebook_cells_revision: 0,
             markdown_preview_debounce: None,
             markdown_preview_debounce_until: None,

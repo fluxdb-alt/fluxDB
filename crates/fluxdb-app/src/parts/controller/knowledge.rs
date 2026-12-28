@@ -116,29 +116,6 @@ fn knowledge_export_filename(title: &str, kind: KnowledgeDocumentKind) -> String
     format!("{}.{extension}", knowledge_export_segment(title))
 }
 
-fn knowledge_import_folder(
-    conn: &rusqlite::Connection,
-    folders: &mut Vec<fluxdb_core::KnowledgeFolder>,
-    parent_id: Option<&str>,
-    name: &str,
-) -> fluxdb_core::Result<String> {
-    if let Some(folder) = folders
-        .iter()
-        .find(|folder| folder.parent_id.as_deref() == parent_id && folder.name == name)
-    {
-        return Ok(folder.id.clone());
-    }
-    let folder = fluxdb_core::KnowledgeFolder {
-        id: uuid::Uuid::new_v4().to_string(),
-        name: name.to_string(),
-        parent_id: parent_id.map(str::to_string),
-        sort_order: knowledge_store::next_sibling_sort_order(conn, parent_id)?,
-    };
-    knowledge_store::save_folder(conn, &folder)?;
-    folders.push(folder.clone());
-    Ok(folder.id)
-}
-
 fn knowledge_is_markdown_path(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -150,48 +127,32 @@ fn knowledge_is_markdown_path(path: &std::path::Path) -> bool {
         })
 }
 
-fn knowledge_import_document(
-    conn: &rusqlite::Connection,
-    parent_id: Option<String>,
-    file_name: &str,
-    content: String,
-    updated_at: i64,
-) -> fluxdb_core::Result<()> {
-    let title = std::path::Path::new(file_name)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .unwrap_or("未命名文档")
-        .to_string();
-    let document = KnowledgeDocument {
-        id: uuid::Uuid::new_v4().to_string(),
-        title,
-        kind: KnowledgeDocumentKind::Markdown,
-        content,
-        updated_at,
-        folder_id: parent_id,
-        favorite: false,
-        connection_id: None,
-    };
-    knowledge_store::save_document(conn, &document)
+/// 导入批次大小：限制正文在内存中的驻留量，每批单独提交。
+const KNOWLEDGE_IMPORT_BATCH_SIZE: usize = 40;
+
+struct KnowledgeImportFile {
+    path: std::path::PathBuf,
+    /// 相对导入根目录的子目录名链，用于按需创建/复用文件夹。
+    parents: Vec<String>,
 }
 
-/// 递归导入文件夹内 Markdown；跳过隐藏项和符号链接，子目录按相对结构建文件夹。
-fn knowledge_import_directory(
-    conn: &rusqlite::Connection,
-    folders: &mut Vec<fluxdb_core::KnowledgeFolder>,
-    parent_id: Option<&str>,
+/// 递归扫描目录内的 Markdown；跳过隐藏项与符号链接，子目录记录为文件夹名称链。
+fn knowledge_collect_import_directory(
     directory: &std::path::Path,
-    updated_at: i64,
-    count: &mut usize,
+    parents: &[String],
+    files: &mut Vec<KnowledgeImportFile>,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> fluxdb_core::Result<()> {
+    use std::sync::atomic::Ordering;
     let mut entries = std::fs::read_dir(directory)
         .map_err(knowledge_io_error)?
         .collect::<std::io::Result<Vec<_>>>()
         .map_err(knowledge_io_error)?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let file_type = entry.file_type().map_err(knowledge_io_error)?;
         if file_type.is_symlink() {
             continue;
@@ -202,25 +163,14 @@ fn knowledge_import_directory(
         }
         let path = entry.path();
         if file_type.is_dir() {
-            let child = knowledge_import_folder(conn, folders, parent_id, &name)?;
-            knowledge_import_directory(
-                conn,
-                folders,
-                Some(&child),
-                &path,
-                updated_at,
-                count,
-            )?;
+            let mut child = parents.to_vec();
+            child.push(name);
+            knowledge_collect_import_directory(&path, &child, files, cancel)?;
         } else if file_type.is_file() && knowledge_is_markdown_path(&path) {
-            let content = std::fs::read_to_string(&path).map_err(knowledge_io_error)?;
-            knowledge_import_document(
-                conn,
-                parent_id.map(str::to_string),
-                &name,
-                content,
-                updated_at,
-            )?;
-            *count += 1;
+            files.push(KnowledgeImportFile {
+                path,
+                parents: parents.to_vec(),
+            });
         }
     }
     Ok(())
@@ -263,8 +213,8 @@ impl AppController {
             let folders = knowledge_store::list_folders(conn)?;
             Ok((documents, folders))
         })?;
-        self.state.knowledge.documents = documents;
-        self.state.knowledge.folders = folders;
+        self.state.knowledge.documents = Arc::new(documents);
+        self.state.knowledge.folders = Arc::new(folders);
         Ok(())
     }
 
@@ -502,52 +452,173 @@ impl AppController {
         folder_id: Option<String>,
         paths: Vec<String>,
     ) -> fluxdb_core::Result<usize> {
-        let folder_id = folder_id.filter(|folder_id| {
-            self.state
-                .knowledge
-                .folders
-                .iter()
-                .any(|folder| &folder.id == folder_id)
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let summary = self.run_knowledge_import(folder_id, paths, &cancel, &mut |_| {})?;
+        self.reload_knowledge_documents()?;
+        Ok(summary.imported)
+    }
+
+    /// 后台批量导入入口：不读写 AppState，进度与取消跨线程传递；结束由 UI 刷新列表。
+    pub fn dispatch_knowledge_import_task(
+        &self,
+        folder_id: Option<String>,
+        paths: Vec<String>,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(fluxdb_core::KnowledgeImportProgress),
+    ) -> AppEvent {
+        match self.run_knowledge_import(folder_id, paths, cancel, progress) {
+            Ok(summary) => AppEvent::KnowledgeImported(summary),
+            Err(error) => AppEvent::Failed(error.into()),
+        }
+    }
+
+    /// 扫描路径后按批导入：批间检查取消，批内单事务提交；单篇读取失败记录并继续。
+    fn run_knowledge_import(
+        &self,
+        folder_id: Option<String>,
+        paths: Vec<String>,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(fluxdb_core::KnowledgeImportProgress),
+    ) -> fluxdb_core::Result<fluxdb_core::KnowledgeImportSummary> {
+        use std::sync::atomic::Ordering;
+        let stage = fluxdb_core::KnowledgeImportStage::Importing;
+        progress(fluxdb_core::KnowledgeImportProgress {
+            stage: fluxdb_core::KnowledgeImportStage::Scanning,
+            ..Default::default()
         });
+        let mut files = Vec::new();
+        for raw_path in paths {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let path = std::path::Path::new(&raw_path);
+            if path.is_dir() {
+                knowledge_collect_import_directory(path, &[], &mut files, cancel)?;
+            } else if knowledge_is_markdown_path(path) {
+                files.push(KnowledgeImportFile {
+                    path: path.to_path_buf(),
+                    parents: Vec::new(),
+                });
+            }
+        }
+        let total = files.len();
+        if cancel.load(Ordering::Relaxed) {
+            progress(fluxdb_core::KnowledgeImportProgress {
+                stage,
+                total,
+                ..Default::default()
+            });
+            return Ok(fluxdb_core::KnowledgeImportSummary {
+                imported: 0,
+                failed: 0,
+                canceled: true,
+            });
+        }
         let storage = self.knowledge_storage()?;
         let updated_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as i64)
             .unwrap_or(0);
-        let imported = with_ai_storage(&storage, |conn| {
+        let mut processed = 0usize;
+        let mut imported = 0usize;
+        let mut failed = 0usize;
+        let mut canceled = false;
+        progress(fluxdb_core::KnowledgeImportProgress {
+            stage,
+            total,
+            ..Default::default()
+        });
+        with_ai_storage(&storage, |conn| {
             let mut folders = knowledge_store::list_folders(conn)?;
-            let mut count = 0usize;
-            for raw_path in paths {
-                let path = std::path::Path::new(&raw_path);
-                if path.is_dir() {
-                    knowledge_import_directory(
+            let mut index = 0usize;
+            while index < files.len() {
+                if cancel.load(Ordering::Relaxed) {
+                    canceled = true;
+                    break;
+                }
+                let end = (index + KNOWLEDGE_IMPORT_BATCH_SIZE).min(files.len());
+                let mut batch: Vec<(Vec<String>, KnowledgeDocument)> = Vec::with_capacity(end - index);
+                while index < end {
+                    if cancel.load(Ordering::Relaxed) {
+                        canceled = true;
+                        break;
+                    }
+                    let file = &files[index];
+                    index += 1;
+                    processed += 1;
+                    match std::fs::read_to_string(&file.path) {
+                        Ok(content) => {
+                            let file_name = file
+                                .path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("untitled.md");
+                            let title = std::path::Path::new(file_name)
+                                .file_stem()
+                                .and_then(|stem| stem.to_str())
+                                .map(str::trim)
+                                .filter(|title| !title.is_empty())
+                                .unwrap_or("未命名文档")
+                                .to_string();
+                            batch.push((
+                                file.parents.clone(),
+                                KnowledgeDocument {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    title,
+                                    kind: KnowledgeDocumentKind::Markdown,
+                                    content,
+                                    updated_at,
+                                    folder_id: None,
+                                    favorite: false,
+                                    connection_id: None,
+                                },
+                            ));
+                        }
+                        Err(error) => {
+                            failed += 1;
+                            tracing::warn!(
+                                path = %file.path.display(),
+                                %error,
+                                "知识库导入：跳过无法读取的文件"
+                            );
+                        }
+                    }
+                }
+                // 取消发生在读取阶段时不落库本批，避免留下半成品。
+                if canceled {
+                    batch.clear();
+                }
+                if !batch.is_empty() {
+                    imported += knowledge_store::save_import_batch(
                         conn,
-                        &mut folders,
                         folder_id.as_deref(),
-                        path,
-                        updated_at,
-                        &mut count,
+                        &mut folders,
+                        &mut batch,
                     )?;
-                } else if knowledge_is_markdown_path(path) {
-                    let content = std::fs::read_to_string(path).map_err(knowledge_io_error)?;
-                    let file_name = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("untitled.md");
-                    knowledge_import_document(
-                        conn,
-                        folder_id.clone(),
-                        file_name,
-                        content,
-                        updated_at,
-                    )?;
-                    count += 1;
+                }
+                progress(fluxdb_core::KnowledgeImportProgress {
+                    stage,
+                    processed,
+                    total,
+                    failed,
+                });
+                if canceled {
+                    break;
                 }
             }
-            Ok(count)
+            Ok(())
         })?;
-        self.reload_knowledge_documents()?;
-        Ok(imported)
+        progress(fluxdb_core::KnowledgeImportProgress {
+            stage,
+            processed,
+            total,
+            failed,
+        });
+        Ok(fluxdb_core::KnowledgeImportSummary {
+            imported,
+            failed,
+            canceled,
+        })
     }
 
     fn export_knowledge_folder(&mut self, folder_id: &str, path: &str) -> fluxdb_core::Result<()> {

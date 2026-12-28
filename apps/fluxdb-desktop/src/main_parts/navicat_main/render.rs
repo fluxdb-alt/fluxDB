@@ -828,6 +828,20 @@ impl Render for NavicatMain {
                     cx,
                 ))
             })
+            .when_some(
+                self.knowledge_ui
+                    .import_dialog_open
+                    .then(|| self.knowledge_ui.import_run.clone())
+                    .flatten(),
+                |this, run| {
+                    this.child(knowledge_import_modal(
+                        &run,
+                        self.focus_handle.clone(),
+                        colors,
+                        cx,
+                    ))
+                },
+            )
             .when_some(self.pending_disconnect_connection, |this, pending| {
                 this.child(disconnect_connection_modal(
                     pending,

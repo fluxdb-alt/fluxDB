@@ -889,7 +889,7 @@ fn knowledge_document_aside(
         cx,
         None,
     ));
-    for folder in &state.knowledge.folders {
+    for folder in state.knowledge.folders.iter() {
         let depth = knowledge_folder_depth(&state.knowledge.folders, &folder.id);
         let selected = current_folder.as_deref() == Some(folder.id.as_str());
         folder_picker = folder_picker.child(knowledge_folder_choice_row(
@@ -1132,11 +1132,13 @@ fn knowledge_list_row(
     let time = chrono::DateTime::from_timestamp_millis(document.updated_at)
         .map(|dt| dt.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
         .unwrap_or_default();
+    let debug_id = document.id.clone();
     div()
         .id(SharedString::from(format!(
             "knowledge-list-doc-{}",
             document.id
         )))
+        .debug_selector(move || format!("knowledge-list-doc-{debug_id}"))
         .h(px(38.))
         .px(px(14.))
         .border_b_1()
@@ -1289,23 +1291,49 @@ fn knowledge_list_view(
     cx: &mut Context<NavicatMain>,
 ) -> Stateful<Div> {
     let knowledge = &state.knowledge;
-    let documents = knowledge_sidebar_documents(state, &this.knowledge_ui);
+    let (index, indices, item_sizes) =
+        knowledge_document_list(knowledge, &this.knowledge_ui);
     let title = knowledge_sidebar_view_label(state, &this.knowledge_ui);
-    let total = knowledge.documents.len();
-    let filtered = documents.len();
+    let total = index.documents.len();
+    let filtered = indices.len();
     let subtitle = tr("app.knowledge.list.subtitle")
         .replace("%{count}", &filtered.to_string())
         .replace("%{total}", &total.to_string());
+    let list_scroll = this.knowledge_ui.knowledge_list_scroll.clone();
+    let list_index = index.clone();
+    let list_indices = indices.clone();
+    let virtual_list = v_virtual_list(
+        cx.entity(),
+        "knowledge-list-vlist",
+        item_sizes,
+        move |_this, range, _window, cx| {
+            range
+                .map(|ix| {
+                    let document = &list_index.documents[list_indices[ix]];
+                    let folder_name = document
+                        .folder_id
+                        .as_deref()
+                        .and_then(|id| list_index.folder_pos.get(id))
+                        .map(|&folder_ix| list_index.folders[folder_ix].name.as_str());
+                    knowledge_list_row(document, folder_name, colors, cx)
+                        .into_any_element()
+                })
+                .collect()
+        },
+    )
+    .track_scroll(&list_scroll);
     let mut card = div()
         .rounded(colors.radius_lg)
         .border_1()
         .border_color(colors.border)
         .bg(colors.panel_bg)
         .overflow_hidden()
+        .flex_1()
+        .min_h(px(0.))
         .flex()
         .flex_col();
-    if documents.is_empty() {
-        card = card.child(
+    if filtered == 0 {
+        card = card.flex_none().child(
             div()
                 .py(px(48.))
                 .px_4()
@@ -1318,25 +1346,16 @@ fn knowledge_list_view(
                 .child(tr("app.knowledge.list.empty")),
         );
     } else {
-        for document in documents {
-            let folder_name = knowledge_folder_name(
-                &knowledge.folders,
-                document.folder_id.as_deref(),
-            );
-            card = card.child(knowledge_list_row(
-                document,
-                folder_name,
-                colors,
-                cx,
-            ));
-        }
+        card = card
+            .child(virtual_list)
+            .vertical_scrollbar(&list_scroll);
     }
 
     div()
         .id("knowledge-list-view")
         .flex_1()
         .min_h(px(0.))
-        .overflow_y_scroll()
+        .overflow_hidden()
         .bg(colors.content_bg)
         .p_6()
         .flex()
@@ -1346,11 +1365,14 @@ fn knowledge_list_view(
                 .w_full()
                 .max_w(px(1160.))
                 .mx_auto()
+                .flex_1()
+                .min_h(px(0.))
                 .flex()
                 .flex_col()
                 .gap(px(14.))
                 .child(
                     div()
+                        .flex_none()
                         .flex()
                         .items_center()
                         .gap_3()
