@@ -1,15 +1,15 @@
 mod tabs_workspace_tests {
     use std::collections::BTreeSet;
 
-    use fluxdb_app::{AppCommand, AppController, AppEvent};
+    use fluxdb_app::{AppCommand, AppController, AppEvent, TabId};
     use fluxdb_core::{
         ConnectionConfig, ConnectionId, DatabaseKind, Endpoint, ObjectKind, ObjectPath,
     };
 
     use crate::{
         FirstLevelScope, TabWorkspace, WorkspaceTabGroup, first_level_has_second_row,
-        first_level_tab_entries, first_level_tab_groups, tab_context_menu_close_targets,
-        tab_first_level_scope, table_tab_entries,
+        first_level_tab_entries, first_level_tab_groups, first_level_target_tab,
+        tab_context_menu_close_targets, tab_first_level_scope, table_tab_entries,
     };
 
     #[test]
@@ -163,5 +163,63 @@ mod tabs_workspace_tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn first_level_target_restores_last_active_second_level_tab() {
+        let mut controller = AppController::new();
+        controller.dispatch(AppCommand::ReplaceConnections(vec![ConnectionConfig {
+            id: ConnectionId(10),
+            name: "docker-redis".into(),
+            kind: DatabaseKind::Redis,
+            endpoint: Endpoint::Tcp {
+                host: "redis.invalid".into(),
+                port: 6379,
+                database: None,
+            },
+            options: Default::default(),
+            redis_profile: None,
+            mysql_profile: None,
+            postgres_profile: None,
+            dameng_profile: None,
+            mongo_profile: None,
+            sqlserver_profile: None,
+            oracle_profile: None,
+        }]));
+        let mut open_redis_db = |name: &str| match controller.dispatch(AppCommand::OpenDataEditor(
+            ObjectPath {
+                connection_id: ConnectionId(10),
+                database: Some(name.into()),
+                schema: None,
+                name: name.into(),
+                kind: ObjectKind::RedisDb,
+            },
+        )) {
+            AppEvent::TabOpened(tab_id) => tab_id,
+            other => panic!("open Redis DB tab, got {other:?}"),
+        };
+        let db0_tab = open_redis_db("0");
+        let db1_tab = open_redis_db("1");
+        let scope = FirstLevelScope::RedisConnection(ConnectionId(10));
+
+        controller.dispatch(AppCommand::ActivateTab(db1_tab));
+        controller.dispatch(AppCommand::ActivateTab(db0_tab));
+        let state = controller.state();
+        assert_eq!(
+            first_level_target_tab(state, &scope, Some(db1_tab), db0_tab),
+            db0_tab
+        );
+
+        controller.dispatch(AppCommand::DeactivateTab);
+        let state = controller.state();
+        assert_eq!(
+            first_level_target_tab(state, &scope, Some(db1_tab), db0_tab),
+            db1_tab
+        );
+        assert_eq!(
+            first_level_target_tab(state, &scope, Some(TabId(9999)), db0_tab),
+            db0_tab
+        );
+        assert_eq!(first_level_target_tab(state, &scope, None, db0_tab), db0_tab);
     }
 }

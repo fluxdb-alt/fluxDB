@@ -165,7 +165,7 @@ fn tabs(
 type WorkspaceScope = TabWorkspace;
 
 /// 一级标签的作用域：数据库工作区、Redis 连接、API 请求或全局页面。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum FirstLevelScope {
     Database(WorkspaceScope),
     /// Redis 的稳定工作区边界是连接；DB 编号只作为连接内标签的上下文。
@@ -1537,6 +1537,41 @@ fn tab_switcher_icon_color(icon: AppIcon, colors: UiColors) -> gpui::Rgba {
     }
 }
 
+/// 切换一级标签时的二级落点：当前已在该作用域则保持当前标签；
+/// 否则恢复上次停留的二级标签，已关闭或不再属于该作用域时回退到首个标签。
+fn first_level_target_tab(
+    state: &AppState,
+    scope: &FirstLevelScope,
+    remembered: Option<TabId>,
+    first_tab_id: TabId,
+) -> TabId {
+    if let Some(active) = state.active_tab()
+        && tab_first_level_scope(active).as_ref() == Some(scope)
+    {
+        return active.id;
+    }
+    remembered
+        .filter(|tab_id| {
+            state.tabs.iter().any(|tab| {
+                tab.id == *tab_id && tab_first_level_scope(tab).as_ref() == Some(scope)
+            })
+        })
+        .unwrap_or(first_tab_id)
+}
+
+fn first_level_target_tab_for_app(
+    app: &NavicatMain,
+    scope: &FirstLevelScope,
+    first_tab_id: TabId,
+) -> TabId {
+    first_level_target_tab(
+        app.controller.state(),
+        scope,
+        app.last_active_tab_by_scope.get(scope).copied(),
+        first_tab_id,
+    )
+}
+
 fn first_level_tab_view(
     group: &WorkspaceTabGroup,
     active: bool,
@@ -1546,6 +1581,7 @@ fn first_level_tab_view(
     cx: &mut Context<NavicatMain>,
 ) -> impl IntoElement {
     let tab_id = group.first_tab_id();
+    let click_scope = group.scope();
     let drop_scope = group.scope();
     let close_scope = group.scope();
     let title = match group {
@@ -1632,7 +1668,8 @@ fn first_level_tab_view(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
-                this.dispatch(AppCommand::ActivateTab(tab_id), cx);
+                let target = first_level_target_tab_for_app(this, &click_scope, tab_id);
+                this.dispatch(AppCommand::ActivateTab(target), cx);
             }),
         )
         .on_drag(dragged_workspace_tab, |drag, _, _, cx| {

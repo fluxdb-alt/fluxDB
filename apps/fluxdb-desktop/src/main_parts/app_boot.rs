@@ -3935,6 +3935,7 @@ fn navicat_main_new(
         pinned_tabs: BTreeSet::new(),
         tab_order: Vec::new(),
         workspace_tab_order: Vec::new(),
+        last_active_tab_by_scope: BTreeMap::new(),
         hovered_tab: None,
         hovered_first_level_tab: None,
         display_database_search_input,
