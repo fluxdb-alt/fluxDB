@@ -839,6 +839,8 @@ struct NavicatMain {
     pinned_tabs: BTreeSet<TabId>,
     tab_order: Vec<TabId>,
     workspace_tab_order: Vec<FirstLevelScope>,
+    /// 各一级作用域上次激活的二级标签，切回一级标签时恢复。
+    last_active_tab_by_scope: BTreeMap<FirstLevelScope, TabId>,
     // 当前鼠标悬停的标签页：仅用于浮现标签操作按钮，不持久化。
     hovered_tab: Option<TabId>,
     hovered_first_level_tab: Option<FirstLevelScope>,

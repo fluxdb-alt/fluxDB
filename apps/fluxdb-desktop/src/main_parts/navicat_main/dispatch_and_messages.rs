@@ -32,6 +32,7 @@ impl NavicatMain {
             .collect::<Vec<_>>();
         let auto_commit_tab = self.auto_commit_edit_tab(&command);
         let event = self.controller.dispatch(command);
+        self.remember_active_tab_for_scope();
         self.apply_app_event(&event, cx);
         self.apply_closed_tabs(previous_tabs.clone(), cx);
         // 编辑落定后立刻提交；只在命令成功时触发，失败不改动仍是内存态。

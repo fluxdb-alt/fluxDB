@@ -169,7 +169,31 @@ impl NavicatMain {
         };
         self.tab_switcher = None;
         self.tab_switcher_commit_on_ctrl_release = false;
-        self.dispatch(AppCommand::ActivateTab(entry.id), cx);
+        let target = if matches!(kind, TabSwitcherKind::Databases) {
+            self.controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.id == entry.id)
+                .and_then(tab_first_level_scope)
+                .map(|scope| first_level_target_tab_for_app(self, &scope, entry.id))
+                .unwrap_or(entry.id)
+        } else {
+            entry.id
+        };
+        self.dispatch(AppCommand::ActivateTab(target), cx);
+    }
+
+    /// 记录当前激活标签所属一级作用域，供切回时恢复二级标签。
+    fn remember_active_tab_for_scope(&mut self) {
+        let state = self.controller.state();
+        let Some(tab) = state.active_tab() else {
+            return;
+        };
+        let Some(scope) = tab_first_level_scope(tab) else {
+            return;
+        };
+        self.last_active_tab_by_scope.insert(scope, tab.id);
     }
 
     fn tab_switcher_cancel_action(
@@ -372,6 +396,7 @@ impl NavicatMain {
             return;
         }
         self.workspace_tab_order.retain(|item| item != &scope);
+        self.last_active_tab_by_scope.remove(&scope);
         self.hovered_first_level_tab = None;
         self.dispatch(AppCommand::CloseTabs(tab_ids), cx);
     }
