@@ -6473,6 +6473,7 @@ fn http_request_content(
                 }
             };
             let toolbar = div()
+                .flex_none()
                 .h(px(38.))
                 .flex()
                 .items_center()
@@ -6964,8 +6965,19 @@ fn http_request_content(
                         ),
                 )
                 .vertical_scrollbar(&scroll);
-            div().flex_none().px_3().pb_2().child(
+            div()
+                .h_full()
+                .min_h(px(240.))
+                .flex()
+                .flex_col()
+                .px_3()
+                .pb_2()
+                .child(
                 div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
                     .rounded(colors.radius_lg)
                     .border_1()
                     .border_color(colors.border_soft)
@@ -7011,7 +7023,8 @@ fn http_request_content(
                             };
                             div()
                                 .relative()
-                                .h(px(220.))
+                                .flex_1()
+                                .min_h(px(120.))
                                 .px_3()
                                 .py_2()
                                 .font_family(crate::PLATFORM_MONOSPACE_FONT)
@@ -21978,10 +21991,28 @@ impl NavicatMain {
                 Ok(mut output) => {
                     this.push_http_script_logs(tab_id, false, std::mem::take(&mut output.logs));
                     let headers = apply_http_js_headers(&headers, &before_headers, &output.headers);
+                    let persisted_env = this.http_apply_script_environment_changes(
+                        &output.environment_variables,
+                        cx,
+                    );
+                    let mut vars = vars;
                     let mut script_vars = std::collections::BTreeMap::new();
                     for (name, value) in &output.variables {
                         if vars.get(name) != Some(value) {
                             script_vars.insert(name.clone(), value.clone());
+                        }
+                    }
+                    if persisted_env {
+                        for (name, value) in &output.environment_variables {
+                            script_vars.remove(name);
+                            match value {
+                                Some(value) => {
+                                    vars.insert(name.clone(), value.clone());
+                                }
+                                None => {
+                                    vars.remove(name);
+                                }
+                            }
                         }
                     }
                     // 脚本只改本次发送，不覆盖编辑框里的原始 URL / 方法。
