@@ -8,7 +8,7 @@ Oracle 11g（实测 11.2.0.2 XE）所需的协议差异。升级上游版本时�
 | --- | --- |
 | `src/constants.rs` | `PROTOCOL_VERSION_12` 降到 314（11.2 的协议版本）；新增 `TTC_SMALL_CHUNK_SIZE`（0x40）。 |
 | `src/messages/connect.rs` | 新增协议版本 < 315 的 ACCEPT 包布局（SDU/TDU 为 u16、不同的偏移）。 |
-| `src/messages/auth.rs` | 新增 11g O5LOGON 认证：`AUTH_VFR_DATA` 的 verifier 类型 6949，密钥为 `SHA1(password‖salt)` 补齐 24 字节，AES-192-CBC 交换会话密钥；12c 的 PBKDF2 路径保持不变。 |
+| `src/messages/auth.rs` | 新增 11g O5LOGON 认证：`AUTH_VFR_DATA` 的 verifier 类型 `0x1B25` / `0xB152`，密钥为 `SHA1(password‖salt)` 补齐 24 字节，AES-192-CBC 交换会话密钥；12c 的 PBKDF2 路径保持不变。 |
 | `src/messages/execute.rs` | `al8pidmlrc` / `al8pidmlrcl` 三字节块只在 TTC field version ≥ 12.1 时发送；11g 收到会报 ORA-03120。 |
 | `src/response/error_info.rs` | 新增 11g 摘要/错误布局（无 end-of-response 前缀，`flags`/`user_cursor_options` 为单字节）。 |
 | `src/client/capabilities.rs` | 从服务端 compile caps `[37] & 0x20` 读取 `use_big_clr_chunks`。 |
