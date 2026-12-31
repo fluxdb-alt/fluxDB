@@ -1116,11 +1116,21 @@ impl NavicatMain {
                                                 true,
                                                 std::mem::take(&mut output.logs),
                                             );
+                                            let persisted_env = this
+                                                .http_apply_script_environment_changes(
+                                                    &output.environment_variables,
+                                                    cx,
+                                                );
                                             // 只合并脚本新写入的变量，避免把环境变量整表复制进脚本作用域。
                                             let mut written = std::collections::BTreeMap::new();
                                             for (name, value) in &output.variables {
                                                 if vars.get(name) != Some(value) {
                                                     written.insert(name.clone(), value.clone());
+                                                }
+                                            }
+                                            if persisted_env {
+                                                for name in output.environment_variables.keys() {
+                                                    written.remove(name);
                                                 }
                                             }
                                             if !written.is_empty() {

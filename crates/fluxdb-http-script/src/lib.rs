@@ -96,6 +96,8 @@ pub struct ScriptOutput {
     pub body: String,
     pub headers: Vec<(String, String)>,
     pub variables: BTreeMap<String, String>,
+    /// `pm.environment` 的变更：值为 `Some` 表示设置，`None` 表示删除。
+    pub environment_variables: BTreeMap<String, Option<String>>,
     pub logs: Vec<ScriptLog>,
 }
 
@@ -152,6 +154,8 @@ struct CollectedState {
     #[serde(default)]
     variables: BTreeMap<String, String>,
     #[serde(default)]
+    environment_variables: BTreeMap<String, Option<String>>,
+    #[serde(default)]
     logs: Vec<ScriptLog>,
 }
 
@@ -197,6 +201,7 @@ pub fn run_scripts_with_libraries_and_http(
 ) -> Result<ScriptOutput, ScriptError> {
     let mut current = input.clone();
     let mut logs = Vec::new();
+    let mut environment_variables = BTreeMap::new();
     for source in sources {
         let output = run_script_with_libraries_and_http(source, &current, libraries, http.clone())?;
         current.method = output.method;
@@ -204,6 +209,7 @@ pub fn run_scripts_with_libraries_and_http(
         current.headers = output.headers;
         current.body = output.body;
         current.variables = output.variables;
+        environment_variables.extend(output.environment_variables);
         logs.extend(output.logs);
     }
     Ok(ScriptOutput {
@@ -212,6 +218,7 @@ pub fn run_scripts_with_libraries_and_http(
         body: current.body,
         headers: current.headers,
         variables: current.variables,
+        environment_variables,
         logs,
     })
 }
@@ -374,6 +381,7 @@ fn run_script_with_timeout(
             body: state.body,
             headers: state.headers,
             variables: state.variables,
+            environment_variables: state.environment_variables,
             logs: state.logs,
         })
     })
@@ -473,6 +481,7 @@ const PRELUDE: &str = r##"
     body: input.body,
     headers: input.headers.map(function (pair) { return [String(pair[0]), String(pair[1])]; }),
     variables: {},
+    environment_variables: {},
     logs: []
   };
   Object.keys(input.variables || {}).forEach(function (name) {
@@ -629,25 +638,44 @@ const PRELUDE: &str = r##"
     }
   };
 
-  var variables = {
-    get: function (name) {
-      return Object.prototype.hasOwnProperty.call(state.variables, name)
-        ? state.variables[name]
-        : undefined;
+  function variableScope(set, unset) {
+    return {
+      get: function (name) {
+        return Object.prototype.hasOwnProperty.call(state.variables, name)
+          ? state.variables[name]
+          : undefined;
+      },
+      set: set,
+      unset: unset,
+      has: function (name) {
+        return Object.prototype.hasOwnProperty.call(state.variables, name);
+      },
+      toObject: function () {
+        var result = {};
+        Object.keys(state.variables).forEach(function (name) {
+          result[name] = state.variables[name];
+        });
+        return result;
+      }
+    };
+  }
+  var variables = variableScope(
+    function (name, value) { state.variables[String(name)] = asText(value); },
+    function (name) { delete state.variables[String(name)]; }
+  );
+  var environment = variableScope(
+    function (name, value) {
+      var key = String(name);
+      var text = asText(value);
+      state.variables[key] = text;
+      state.environment_variables[key] = text;
     },
-    set: function (name, value) { state.variables[String(name)] = asText(value); },
-    unset: function (name) { delete state.variables[name]; },
-    has: function (name) {
-      return Object.prototype.hasOwnProperty.call(state.variables, name);
-    },
-    toObject: function () {
-      var result = {};
-      Object.keys(state.variables).forEach(function (name) {
-        result[name] = state.variables[name];
-      });
-      return result;
+    function (name) {
+      var key = String(name);
+      delete state.variables[key];
+      state.environment_variables[key] = null;
     }
-  };
+  );
 
   var request = { headers: headers, body: body, params: params };
   Object.defineProperty(request, "method", {
@@ -663,8 +691,7 @@ const PRELUDE: &str = r##"
 
   globalThis.pm = {
     variables: variables,
-    // 阶段一先与环境变量共用同一作用域；写入仍只留在当前标签会话。
-    environment: variables,
+    environment: environment,
     request: request
   };
 
@@ -858,6 +885,7 @@ const PRELUDE: &str = r##"
       body: state.body,
       headers: state.headers,
       variables: state.variables,
+      environment_variables: state.environment_variables,
       logs: state.logs
     });
   };
@@ -967,6 +995,29 @@ console.log("done");
         );
         assert_eq!(output.logs.len(), 1);
         assert_eq!(output.logs[0].level, "log");
+    }
+
+    #[test]
+    fn environment_mutations_are_tracked_separately() {
+        let output = run_ok(
+            r#"
+pm.environment.set("token", "t-1");
+pm.environment.unset("old");
+pm.variables.set("local", "l-1");
+"#,
+            &ScriptInput::default(),
+        );
+
+        assert_eq!(
+            output.environment_variables.get("token"),
+            Some(&Some("t-1".to_string()))
+        );
+        assert_eq!(output.environment_variables.get("old"), Some(&None));
+        assert!(!output.environment_variables.contains_key("local"));
+        assert_eq!(
+            output.variables.get("local").map(String::as_str),
+            Some("l-1")
+        );
     }
 
     #[test]

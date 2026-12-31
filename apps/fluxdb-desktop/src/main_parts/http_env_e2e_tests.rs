@@ -1568,6 +1568,126 @@ pm.request.body.update("changed-body");"#,
     }
 
     #[gpui::test]
+    fn post_script_environment_set_persists_to_active_environment(cx: &mut TestAppContext) {
+        let (base_url, _received) = spawn_json_server();
+        let settings = settings_with_var(&base_url, "who", "alice");
+        let (view, storage, cx) = launch_app(cx, settings);
+        open_http_request_module(cx);
+        let tab_id = cx.update(|_, cx| {
+            view.read(cx)
+                .controller
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab.kind, TabKind::HttpRequest(_)))
+                .map(|tab| tab.id)
+                .expect("必须新建 HTTP 请求标签页")
+        });
+        type_input(
+            cx,
+            &view,
+            |app| {
+                app.http_url_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("URL 输入框必须已创建")
+            },
+            &base_url,
+        );
+        click(
+            cx,
+            "脚本分区",
+            selector(format!("http-request-section:scripts:{}", tab_id.0)),
+        );
+        click(
+            cx,
+            "响应后脚本",
+            selector(format!("http-script-phase-tab:post:{}", tab_id.0)),
+        );
+        add_custom_script(cx, tab_id, "post");
+        type_editor(
+            cx,
+            &view,
+            |app| {
+                app.http_post_script_inputs
+                    .get(&tab_id)
+                    .cloned()
+                    .expect("后置脚本编辑器必须已创建")
+            },
+            r#"var data = pm.response.json();
+pm.environment.set("who", data.data.token);
+pm.environment.set("newToken", "fresh");"#,
+        );
+
+        click(cx, "发送请求", selector(format!("http-send:{}", tab_id.0)));
+        wait_until(cx, "脚本变量写回激活环境", |cx| {
+            cx.update(|_, cx| {
+                let env = view
+                    .read(cx)
+                    .controller
+                    .state()
+                    .settings
+                    .http_environments
+                    .iter()
+                    .find(|env| env.id == "env-var")?;
+                (env.variables.iter().any(|var| var.name == "who" && var.value == "abc")
+                    && env
+                        .variables
+                        .iter()
+                        .any(|var| var.name == "newToken" && var.value == "fresh"))
+                    .then_some(())
+            })
+        });
+
+        let saved = storage.load_settings().expect("重新读取设置");
+        let env = saved
+            .http_environments
+            .iter()
+            .find(|env| env.id == "env-var")
+            .expect("激活环境必须仍存在");
+        assert!(
+            env.variables
+                .iter()
+                .any(|var| var.name == "who" && var.value == "abc"),
+            "脚本写入必须落盘：{:?}",
+            env.variables
+        );
+        assert!(
+            env.variables
+                .iter()
+                .any(|var| var.name == "newToken" && var.value == "fresh"),
+            "新增变量必须落盘：{:?}",
+            env.variables
+        );
+
+        click(cx, "环境管理按钮", selector("http-env-manage".into()));
+        let rows = cx.update(|_, cx| {
+            view.read(cx)
+                .http_env_rows
+                .get("env-var")
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| {
+                            (
+                                row.name_input.read(cx).value().to_string(),
+                                row.value_input.read(cx).value().to_string(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        assert!(
+            rows.contains(&("who".to_string(), "abc".to_string())),
+            "环境管理表格必须显示脚本新值：{rows:?}"
+        );
+        assert!(
+            rows.contains(&("newToken".to_string(), "fresh".to_string())),
+            "环境管理表格必须显示脚本新增变量：{rows:?}"
+        );
+    }
+
+    #[gpui::test]
     fn inline_pre_script_can_send_auxiliary_request(cx: &mut TestAppContext) {
         let (base_url, received) = spawn_echo_server_count(2);
         let settings = settings_with_var(&base_url, "base", &base_url);

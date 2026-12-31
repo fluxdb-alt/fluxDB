@@ -1940,6 +1940,69 @@ impl NavicatMain {
         }
     }
 
+    /// 把脚本 `pm.environment` 的写入/删除同步到当前激活环境并落盘。
+    ///
+    /// 没有激活环境时返回 `false`，由调用方回退到当前标签页的脚本作用域。
+    fn http_apply_script_environment_changes(
+        &mut self,
+        changes: &BTreeMap<String, Option<String>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        let Some(env_id) = self.http_active_environment.clone() else {
+            return false;
+        };
+        let mut settings = self.controller.state().settings.clone();
+        let Some(env) = settings
+            .http_environments
+            .iter_mut()
+            .find(|env| env.id == env_id)
+        else {
+            return false;
+        };
+        let mut changed = false;
+        for (name, value) in changes {
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            match value {
+                Some(value) => {
+                    if let Some(var) = env.variables.iter_mut().find(|var| var.name == name) {
+                        if var.value != *value {
+                            var.value = value.clone();
+                            changed = true;
+                        }
+                    } else {
+                        env.variables.push(HttpEnvironmentVariable {
+                            name: name.to_string(),
+                            value: value.clone(),
+                        });
+                        changed = true;
+                    }
+                }
+                None => {
+                    let before = env.variables.len();
+                    env.variables.retain(|var| var.name != name);
+                    changed |= env.variables.len() != before;
+                }
+            }
+        }
+        if changed {
+            let _ = self.controller.dispatch(AppCommand::SaveSettings(settings));
+            if let Err(error) = self
+                .storage
+                .save_settings(&self.controller.state().settings)
+            {
+                tracing::warn!(%error, "保存脚本写入的环境变量失败");
+            }
+            cx.notify();
+        }
+        true
+    }
+
     /// 发送时使用的变量表：普通变量取设置，前置 URL 作为内置 `baseUrl` 注入。
     fn http_env_values_for_send(&mut self, id: &str) -> BTreeMap<String, String> {
         self.controller
