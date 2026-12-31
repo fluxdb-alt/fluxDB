@@ -125,7 +125,7 @@ pub struct AuthMessage {
     pairs: Vec<Pair>,
     combo_key: Option<[u8; 32]>,
     resend_needed: bool,
-    /// Verifier type flags returned with AUTH_VFR_DATA (6949 = 11G verifier).
+    /// Verifier type flags returned with AUTH_VFR_DATA（11G verifier：0x1B25 / 0xB152）。
     verifier_type: u32,
 }
 
@@ -300,7 +300,9 @@ impl AuthMessage {
         let password = client.config().get_password_bytes();
         let mut key = match self.verifier_type {
             // 11G verifier: SHA1(password || salt), padded to a 24-byte key.
-            6949 => {
+            // 不同 11g 版本返回两种标志：0x1B25（11.2 XE 等）与 0xB152；
+            // 不识别会跳过 AUTH_PASSWORD，服务端报 ORA-01005（空口令）。
+            0x1B25 | 0xB152 => {
                 let mut hasher = Sha1::new();
                 hasher.update(&password);
                 hasher.update(&salt);
